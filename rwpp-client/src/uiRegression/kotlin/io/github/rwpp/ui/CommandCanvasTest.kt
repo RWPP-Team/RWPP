@@ -548,7 +548,14 @@ class CommandCanvasTest : DesktopComposeGraphicsTest() {
     }
 
     @Test
-    fun scrollbarTrackJumpsAndMouseDragScrollsWithoutStealingProductionClicks() {
+    fun scrollbarTrackJumpsAndMouseDragScrollsWithoutStealingProductionClicks() =
+        checkScrollbarDrag(PointerType.Mouse, gutterX = 254f)
+
+    @Test
+    fun touchDragsScrollbarInWiderGutterWithoutActivatingProduction() =
+        checkScrollbarDrag(PointerType.Touch, gutterX = 239f)
+
+    private fun checkScrollbarDrag(pointerType: PointerType, gutterX: Float) {
         val dispatcher = RenderThreadDispatcher()
         val recomposer = FrameRecomposer(dispatcher)
         val scene = CanvasLayersComposeScene(recomposer, size = IntSize(260, 356))
@@ -568,25 +575,26 @@ class CommandCanvasTest : DesktopComposeGraphicsTest() {
         }
 
         fun press(point: Offset) = scene.sendPointerEvent(
-            PointerEventType.Press, point, button = PointerButton.Primary
+            PointerEventType.Press, point, type = pointerType, button = PointerButton.Primary
         )
 
         fun release(point: Offset) = scene.sendPointerEvent(
-            PointerEventType.Release, point, button = PointerButton.Primary
+            PointerEventType.Release, point, type = pointerType, button = PointerButton.Primary
         )
         try {
-            scene.setContent { CommandSurface(model, modifier = Modifier.fillMaxSize()) }
+            scene.setContent { CommandSurface(model, modifier = Modifier.fillMaxSize(), touch = pointerType == PointerType.Touch) }
             repeat(4) { render() }
 
             press(Offset(180f, 40f)); release(Offset(180f, 40f))
             assertEquals(1, selected, "Right-column production remains clickable beside the reserved gutter")
 
-            press(Offset(254f, 240f)); release(Offset(254f, 240f))
+            press(Offset(gutterX, 240f)); release(Offset(gutterX, 240f))
             assertEquals(1, selected, "Track interaction must not activate a production action")
             render()
-            press(Offset(254f, 180f))
-            scene.sendPointerEvent(PointerEventType.Move, Offset(254f, 350f))
-            release(Offset(254f, 350f))
+            press(Offset(gutterX, 180f))
+            scene.sendPointerEvent(PointerEventType.Move, Offset(180f, 350f), type = pointerType)
+            release(Offset(180f, 350f))
+            assertEquals(1, selected, "Dragging from the scrollbar into the grid must not activate production")
             render()
 
             press(Offset(20f, 110f)); release(Offset(20f, 110f))
@@ -626,6 +634,11 @@ class CommandCanvasTest : DesktopComposeGraphicsTest() {
         assertEquals(current.maxOffset, geometry.offset)
         geometry.dragScrollbar(geometry.top, thumbGrabOffset, minimumThumb)
         assertEquals(0f, geometry.offset)
+
+        geometry.height = geometry.top + 24f
+        val compactThumb = geometry.scrollbar(32f)!!
+        geometry.dragScrollbar(geometry.height, compactThumb.thumbHeight / 2f, 32f)
+        assertEquals(compactThumb.maxOffset, geometry.offset, "A short touch track must leave room to drag")
     }
 
     @Test

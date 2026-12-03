@@ -261,7 +261,8 @@ fun AeroSettingSlider(
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
     valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
-    valueFormat: (Float) -> String = { "%.2f".format(it) }
+    valueFormat: (Float) -> String = { "%.2f".format(it) },
+    onValueChangeFinished: (() -> Unit)? = null,
 ) {
     AeroSettingRow(
         label = label,
@@ -275,7 +276,8 @@ fun AeroSettingSlider(
                 value = value,
                 onValueChange = onValueChange,
                 valueRange = valueRange,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f),
+                onValueChangeFinished = onValueChangeFinished,
             )
             AeroBadge(
                 text = valueFormat(value),

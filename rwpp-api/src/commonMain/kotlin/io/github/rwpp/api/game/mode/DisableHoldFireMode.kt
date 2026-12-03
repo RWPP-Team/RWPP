@@ -17,6 +17,7 @@ object DisableHoldFireMode : GameMode {
     override val id: String = ID
     override val displayName: String = "Disable hold fire"
     override val requiresHostAuthority: Boolean = true
+    override val requiresRwppRoom: Boolean = true
 
     override fun onEnable(context: GameModeContext) {
         GlobalEventChannel.filter(CommandQueueEvent::class).subscribeAlways(context.eventOwner) { event ->

@@ -12,6 +12,7 @@ import com.corrodinggames.rts.game.units.WaypointType
 import com.corrodinggames.rts.gameFramework.CommandControllerCommand
 import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.network.OutputNetStream
+import io.github.rwpp.api.game.impl.RwppCommandOperation
 import io.github.rwpp.mixin.hud.NativeInterfaceAccess
 import kotlin.math.abs
 
@@ -85,7 +86,7 @@ internal object NativeMoveQueue {
                     pathfindingQueued = true
                     addUnit(unit)
                 }
-            }
+            }.also(RwppCommandOperation.AssistedMove::track)
         } catch (_: Throwable) {
             // getPlayerCommand registers immediately, including before a later configuration fails.
             // Only outgoing commands created inside this locked transaction are ours to remove.

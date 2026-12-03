@@ -16,8 +16,8 @@ import io.github.rwpp.game.replay.parseReplay
 import io.github.rwpp.game.room.PresetTeamMode
 import io.github.rwpp.game.room.findPresetMap
 import io.github.rwpp.mixin.graphics.*
-import kim.der.asm.AsmRegistry
-import kim.der.asm.transformer.AsmProcessor
+import kim.der.relaycn.asm.AsmRegistry
+import kim.der.relaycn.asm.transformer.AsmProcessor
 import net.peanuuutz.tomlkt.Toml
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.tree.ClassNode

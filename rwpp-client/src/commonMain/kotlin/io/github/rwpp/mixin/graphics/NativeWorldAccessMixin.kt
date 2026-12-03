@@ -9,10 +9,10 @@ package io.github.rwpp.mixin.graphics
 
 import com.corrodinggames.rts.gameFramework.render.CanvasLike
 import com.corrodinggames.rts.gameFramework.utility.GameObjectList
-import kim.der.asm.api.annotation.Accessor
-import kim.der.asm.api.annotation.AddInterface
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.Invoker
+import kim.der.relaycn.asm.api.annotation.Accessor
+import kim.der.relaycn.asm.api.annotation.AddInterface
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.Invoker
 
 @AsmMixin("com/corrodinggames/rts/game/RWGameEngine")
 @AddInterface("io/github/rwpp/graphics/NativeWorldAccess")

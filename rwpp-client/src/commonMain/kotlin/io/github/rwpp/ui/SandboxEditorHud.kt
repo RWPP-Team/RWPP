@@ -7,10 +7,15 @@
 
 package io.github.rwpp.ui
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.*
+import androidx.compose.ui.unit.dp
+import com.corrodinggames.rts.game.units.EditorUnit
 import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.game.sandbox.SandboxUnitDataSnapshot
 import io.github.rwpp.game.sandbox.requestSandboxUnitDataSnapshot
+import io.github.rwpp.game.sandbox.sandboxNativeEditorActionsAllowed
 import io.github.rwpp.game.sandbox.sandboxUnitDataUiAllowed
 import com.corrodinggames.rts.game.units.Unit as GameUnit
 
@@ -27,7 +32,14 @@ internal fun GameScreen.SandboxEditorHud() {
         val next = source.update(GameEngine.getInstance(), selectedUnits)
         if (next !== snapshot) snapshot = next
     }
-    snapshot?.let { SandboxUnitEditorControls(it) { open -> sandboxEditorDialogOpen = open } }
+    val engine = GameEngine.getInstance()
+    val localSandbox = sandboxUnitDataUiAllowed(engine)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (localSandbox || (sandboxNativeEditorActionsAllowed(engine) && selectedUnits.any { it is EditorUnit })) {
+            SandboxEditorActions(showMapEditor = localSandbox)
+        }
+        snapshot?.let { SandboxUnitEditorControls(it) { open -> sandboxEditorDialogOpen = open } }
+    }
 }
 
 /**
@@ -44,7 +56,7 @@ private class SandboxEditorSnapshotSource {
 
     fun update(engine: GameEngine, selection: List<GameUnit>): SandboxUnitDataSnapshot? {
         val editable = selection.isNotEmpty() &&
-                selection.none { it is com.corrodinggames.rts.game.units.EditorUnit }
+                selection.none { it is EditorUnit }
         if (!editable || !sandboxUnitDataUiAllowed(engine)) {
             reset()
             return null

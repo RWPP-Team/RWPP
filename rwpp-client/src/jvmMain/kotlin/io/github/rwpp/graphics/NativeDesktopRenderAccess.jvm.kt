@@ -10,6 +10,7 @@ package io.github.rwpp.graphics
 import com.corrodinggames.rts.game.InGameImage
 import com.corrodinggames.rts.game.map.MapLayerBufferBufferImage
 import com.corrodinggames.rts.gameFramework.render.PaintGLShader
+import com.corrodinggames.rts.gameFramework.render.GraphicsEngine
 
 internal interface NativeMapBufferAccess {
     fun rwppBufferScale(): Float
@@ -23,4 +24,5 @@ internal interface NativeDesktopWorldAccess {
 
 internal interface NativePostImageAccess {
     fun rwppPostShader(): PaintGLShader?
+    fun rwppPostGraphics(): GraphicsEngine?
 }

@@ -1,6 +1,6 @@
 <h1 align="center">RWPP</h1>
 
-<p align="center">Multiplatform client and headless server for Rusted Warfare.</p>
+<p align="center">Multiplatform client for Rusted Warfare.</p>
 
 <div align="center"><img alt="RWPP" src="./rwpp-client/src/commonMain/composeResources/drawable/logo.png" width="100"></div>
 
@@ -20,29 +20,30 @@
 
 ## Introduction
 
-RWPP adds an Aero client for desktop and Android and a headless server to Rusted Warfare. Both run as [RWML](https://github.com/RWPP-Team/RWML) extensions.
+RWPP adds an Aero client for desktop and Android to Rusted Warfare. It runs as a [RWML](https://github.com/RWPP-Team/RWML) extension.
 
 | Module | Role |
 |--------|------|
 | `rwpp-api` | Shared game and extension interfaces |
 | `rwpp-client` | Aero interface, configurable HUD, multiplayer tools and replay browser |
-| `rwpp-server` | Headless server with a console and extension loading |
+
+See [RWPP exclusive rooms and AOI](docs/rwpp-room-features.md) for hosting and extension development.
 
 ## Installation
 
-1. Install [RWML 1.0.3 or later](https://github.com/RWPP-Team/RWML/releases/latest).
-2. Import the desktop or Android pack from the [latest RWPP release](https://github.com/RWPP-Team/RWPP/releases/latest) into RWML.
-3. Restart the game. If importing individual JARs, use the API and client from the same release.
+1. Install a [version of RWML that supports split downloads](https://github.com/RWPP-Team/RWML/releases/latest).
+2. Open the RWML extension browser and install RWPP. RWML downloads the API, client, and libraries for your platform.
+3. Restart the game.
 
 [Installation guide](https://rwpp-team.top/rwpp/install/)
 
 ## Usage
 
-Use **Settings → Client** to configure gameplay options, **Extensions** to view settings for loaded extensions, and **Resource Browser** to find mods and maps. [Client guide](https://rwpp-team.top/rwpp/features/) · [Server guide](rwpp-server/README.md)
+Use **Settings → Client** to configure gameplay options, **Extensions** to view settings for loaded extensions, and **Resource Browser** to find mods and maps. [Client guide](https://rwpp-team.top/rwpp/features/)
 
 ## Build
 
-With JDK 25 and the Android SDK configured, run `./gradlew build` (`.\gradlew.bat build` on Windows). Packs and checksums are written to `build/release-assets`. To build only the release files, run `./gradlew :releasePackages`.
+With JDK 25, run `./gradlew :verifyJvmExtensionPack` for local desktop builds. With the Android SDK configured, `./gradlew :releasePackages` stages split archives and checksums in `build/release-assets`. Use `-PrwmlVersion=…` to build against a different compatible RWML version.
 
 ## Extensions
 

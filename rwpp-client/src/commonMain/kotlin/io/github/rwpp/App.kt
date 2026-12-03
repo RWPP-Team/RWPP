@@ -34,10 +34,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import coil3.ImageLoader
-import coil3.compose.setSingletonImageLoaderFactory
-import coil3.request.crossfade
-import coil3.size.Precision
 import io.github.rwpp.api.State
 import io.github.rwpp.api.event.GlobalEventChannel
 import io.github.rwpp.api.event.events.ModReloadFailedEvent
@@ -47,8 +43,6 @@ import io.github.rwpp.api.event.events.RoomReturnedEvent
 import io.github.rwpp.api.event.events.StateChangedEvent
 import io.github.rwpp.api.game.Game
 import io.github.rwpp.api.i18n.readI18n
-import io.github.rwpp.coil.ImageableFetcherFactory
-import io.github.rwpp.coil.ImageableKeyer
 import io.github.rwpp.config.CoreData
 import io.github.rwpp.event.OnDispose
 import io.github.rwpp.platform.BackHandler
@@ -74,24 +68,11 @@ fun App() {
         appKoin.get<CoreData>().lastPlayTime = System.currentTimeMillis()
     }
 
-    setSingletonImageLoaderFactory { context ->
-        ImageLoader.Builder(context)
-            .crossfade(true)
-            .components {
-                add(ImageableFetcherFactory())
-                add(ImageableKeyer())
-                add(io.github.rwpp.coil.MapPreviewFetcherFactory())
-                add(io.github.rwpp.coil.MapPreviewKeyer())
-            }
-            .precision(Precision.EXACT)
-            .build()
-    }
-
     val scope = currentKoinScope()
     val appSettings = remember(scope) { scope.get<io.github.rwpp.config.Settings>() }
     val globalUiScale = AeroUiScalePreference.multiplier
     SideEffect {
-        val configuredScale = appSettings.globalUiScale.coerceIn(0.6f, 1.5f)
+        val configuredScale = appSettings.globalUiScale.coerceIn(AERO_UI_SCALE_RANGE)
         if (AeroUiScalePreference.multiplier != configuredScale) {
             AeroUiScalePreference.multiplier = configuredScale
         }

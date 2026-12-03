@@ -15,6 +15,7 @@ import com.corrodinggames.rts.game.units.OrderableUnit
 import com.corrodinggames.rts.game.units.actions.ActionType
 import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.config.Settings
+import io.github.rwpp.game.camera.connectedMapPeriods
 import io.github.rwpp.game.hud.*
 import io.github.rwpp.game.units.comp.EntityRangeUnitComp
 import kotlin.math.min
@@ -43,9 +44,6 @@ internal class AeroWorldEffectsSampler(
     private val productionSampler = AeroProductionSampler()
     private val refresh = WorldVisualRefreshSchedule()
     private val visibleUnits = ArrayList<GameUnit>()
-    private val groupClusters = AeroUnitGroupClusters()
-    private var nextGroupSampleAt = 0L
-    private var sampledGroups: List<AeroUnitGroupVisual> = emptyList()
     private val trackedVisuals = ArrayList<Pair<GameUnit, SelectedVisual>>()
     private val animatedVisuals = ImmutableFrameListCache<Pair<GameUnit, SelectedVisual>>()
     private val lastAnimatedByUnit = java.util.IdentityHashMap<GameUnit, Pair<GameUnit, SelectedVisual>>()
@@ -60,9 +58,6 @@ internal class AeroWorldEffectsSampler(
         clearDamageTrails()
         productionSampler.clear()
         visibleUnits.clear()
-        nextGroupSampleAt = 0L
-        sampledGroups = emptyList()
-        groupClusters.clear()
         trackedVisuals.clear()
         animatedVisuals.publishStable(emptyList())
         lastAnimatedByUnit.clear()
@@ -156,6 +151,7 @@ internal class AeroWorldEffectsSampler(
     ): WorldVisuals {
         val engine = world.engine
         val viewer = world.viewer
+        val mapPeriods = connectedMapPeriods(engine)
         AeroDamageSignals.enabled = settings.aeroDamageNumbers
         if (!settings.aeroDamageNumbers) AeroDamageSignals.clear()
         if (settings.aeroProductionLabels) productionSampler.beginFrame() else productionSampler.clear()
@@ -168,15 +164,10 @@ internal class AeroWorldEffectsSampler(
         val showAllOrders = replaying && showAllReplayOrders
         val showUnitGroups = settings.exclusiveUnitGroups && settings.aeroWorldUnitGroups && !replaying
         val now = System.nanoTime()
-        if (!showUnitGroups) {
-            nextGroupSampleAt = 0L
-            sampledGroups = emptyList()
-        } else if (nextGroupSampleAt == 0L || now >= nextGroupSampleAt) {
-            val next = sampleUnitGroups(world)
-            if (next != sampledGroups) sampledGroups = next
-            nextGroupSampleAt = now + AERO_GROUP_REFRESH_NANOS
-        }
         val aeroBars = settings.aeroSelection
+        val selectionStyle = if (aeroBars || settings.aeroUnitGlowHighlight) {
+            AeroSelectionStyle(accent, settings.aeroUnitGlowHighlight, observing, replay)
+        } else null
         val animateDamage = aeroBars && settings.aeroDamageAnimation
         if (!animateDamage && lastTrailSampleAt != 0L) clearDamageTrails()
         if (!aeroBars && !settings.showCollisionBoxes && !settings.showUnitTargetLine && !settings.aeroHoverEffects && !settings.aeroUnitGlowHighlight &&
@@ -189,11 +180,12 @@ internal class AeroWorldEffectsSampler(
             animatedVisuals.publishStable(emptyList())
             lastAnimatedByUnit.clear()
             selectedViewFor(emptyList())
-            val groupSnapshot = if (sampledGroups.isEmpty()) {
+            val groupSnapshot = if (!showUnitGroups) {
                 if (currentSnapshot.hasDrawableEffects) WorldVisuals() else currentSnapshot
             } else WorldVisuals(
-                unitGroups = sampledGroups, camera = Offset(engine.cameraRenderX, engine.cameraRenderY),
+                trackUnitGroups = true, camera = Offset(engine.cameraRenderX, engine.cameraRenderY),
                 zoom = engine.zoomScale, width = engine.screenWidth, height = engine.screenHeight,
+                mapPeriods = mapPeriods,
             )
             presentation.publishFrameSnapshot(groupSnapshot, emptyList(), emptyList())
             return groupSnapshot
@@ -201,7 +193,6 @@ internal class AeroWorldEffectsSampler(
 
         val ui = engine.interfaceEngine
         val selectedUnitCount = ui.getSelectedUnitCount()
-        val bulkSelection = aeroBars && selectedUnitCount >= AERO_BULK_SELECTION_COUNT
         val startingTrail = animateDamage && lastTrailSampleAt == 0L
         val trailElapsed = if (animateDamage && !startingTrail) (now - lastTrailSampleAt) / 1_000_000_000f else 0f
         if (animateDamage) lastTrailSampleAt = now
@@ -223,16 +214,16 @@ internal class AeroWorldEffectsSampler(
                 val trail = sampleTrail(unit, hp)
                 val center = Offset(unit.x, unit.y - unit.height)
                 val shield = unitHealthRatio(unit.shield, unit.maxShield)
+                val shieldVisible = aeroShieldVisible(aeroBars, unit.shield, unit.maxShield)
                 val secondary = if (aeroBars) aeroNonShieldSecondary(unit) else -1f
                 val recharging = secondary >= 0f && unit.isRechargingEnergy
-                val selected = aeroBars && !bulkSelection && unit.selected
                 val radius = unit.radius
                 val scaledDown = unit.drawnScaledDown
                 val (transportUsed, transportCapacity) = transportSlots(
                     unit, aeroBars && visual.transportCapacity > 0
                 )
                 val next = if (visual.center == center && visual.hp == hp && visual.trail == trail &&
-                    visual.shield == shield && visual.selected == selected && visual.barRadius == radius &&
+                    visual.shield == shield && visual.shieldVisible == shieldVisible && visual.barRadius == radius &&
                     visual.barScaledDown == scaledDown && visual.transportUsed == transportUsed &&
                     visual.transportCapacity == transportCapacity && visual.secondary == secondary &&
                     visual.secondaryRecharging == recharging
@@ -240,8 +231,8 @@ internal class AeroWorldEffectsSampler(
                     lastAnimatedByUnit[unit] ?: (unit to visual)
                 } else {
                     unit to visual.copy(
-                        center = center, hp = hp, trail = trail, shield = shield,
-                        selected = selected, barRadius = radius, barScaledDown = scaledDown,
+                        center = center, hp = hp, trail = trail, shield = shield, shieldVisible = shieldVisible,
+                        barRadius = radius, barScaledDown = scaledDown,
                         transportUsed = transportUsed, transportCapacity = transportCapacity,
                         secondary = secondary, secondaryRecharging = recharging
                     )
@@ -252,8 +243,9 @@ internal class AeroWorldEffectsSampler(
             val selectedView = selectedViewFor(animatedTracking)
             val nextSnapshot = currentSnapshot.copy(
                 selected = selectedView,
-                unitGroups = sampledGroups,
-                bulkSelectionBounds = currentSnapshot.bulkSelectionBounds.takeIf { bulkSelection },
+                selectionStyle = selectionStyle,
+                trackUnitGroups = showUnitGroups,
+                mapPeriods = mapPeriods,
                 ranges = trackedRanges.frame { unit ->
                     if (unit.dead || unit.transportedBy != null || !nativeUnitVisibleInFrame(
                             world,
@@ -290,7 +282,7 @@ internal class AeroWorldEffectsSampler(
         if (settings.aeroHoverEffects && hoverAllowed) {
             var nearest = Float.POSITIVE_INFINITY
             for (unit in allVisible) {
-                val distance = (Offset(unit.x, unit.y - unit.height) - mouse).getDistanceSquared()
+                val distance = (mapPeriods.imageNear(Offset(unit.x, unit.y - unit.height), mouse) - mouse).getDistanceSquared()
                 val radius = unit.radius + 4f / engine.zoomScale
                 if (distance <= radius * radius && distance < nearest) {
                     hovered = unit
@@ -307,14 +299,12 @@ internal class AeroWorldEffectsSampler(
         val top = engine.cameraRenderY
         val right = left + engine.screenWidth / engine.zoomScale
         val bottom = top + engine.screenHeight / engine.zoomScale
-        var selectionLeft = Float.POSITIVE_INFINITY
-        var selectionTop = Float.POSITIVE_INFINITY
-        var selectionRight = Float.NEGATIVE_INFINITY
-        var selectionBottom = Float.NEGATIVE_INFINITY
+        val viewCenter = Offset((left + right) * .5f, (top + bottom) * .5f)
         liveTrailIds.clear()
         allVisible.forEach { unit ->
-            val inView = unit.x + unit.radius >= left && unit.y + unit.radius >= top &&
-                    unit.x - unit.radius <= right && unit.y - unit.radius <= bottom
+            val coords = mapPeriods.imageNear(Offset(unit.x, unit.y), viewCenter)
+            val inView = coords.x + unit.radius >= left && coords.y + unit.radius >= top &&
+                    coords.x - unit.radius <= right && coords.y - unit.radius <= bottom
             if (inView && collisionBounds != null && unit.collisionEnabled) {
                 val footprint = if (unit.isBuilding) {
                     unit.getMinimapRect(world.map, footprintScratch)
@@ -330,16 +320,7 @@ internal class AeroWorldEffectsSampler(
                     targetLines += Offset(unit.x, unit.y) to Offset(target.x, target.y)
                 }
             }
-            val bulkMember = bulkSelection && unit.selected
-            if (bulkMember && unit.selectionRadius.isFinite() && unit.height.isFinite()) {
-                val radius = unit.selectionRadius.coerceIn(8f, 96f)
-                val centerY = unit.y - unit.height
-                selectionLeft = minOf(selectionLeft, unit.x - radius)
-                selectionRight = maxOf(selectionRight, unit.x + radius)
-                selectionTop = minOf(selectionTop, centerY - radius)
-                selectionBottom = maxOf(selectionBottom, centerY + radius)
-            }
-            if (inView && (aeroBars || unit === hovered || settings.aeroUnitGlowHighlight && unit.selected)) {
+            if (inView && (aeroBars || unit === hovered)) {
                 val hp = unitHealthRatio(unit.hp, unit.maxHp)
                 val trail = if (animateDamage && inView) {
                     // A healthy unselected unit may get a visible bar only after taking damage.
@@ -349,35 +330,30 @@ internal class AeroWorldEffectsSampler(
                 val construction = unit.constructionProgress
                 val secondary = if (inView && aeroBars) aeroNonShieldSecondary(unit) else -1f
                 val isHovered = unit === hovered
-                val health = nativeUnitHealthBarAllowed(unit) &&
-                        aeroHealthVisible(unit.selected, isHovered, engine.settings.showHp, hp, selectedUnitCount)
-                val individuallySelected = unit.selected && !bulkMember
-                val glowHighlight = settings.aeroUnitGlowHighlight && (individuallySelected || isHovered)
+                val health = aeroHealthVisible(unit.selected, isHovered, engine.settings.showHp, hp, selectedUnitCount) &&
+                        nativeUnitHealthBarAllowed(unit)
+                val glowHighlight = settings.aeroUnitGlowHighlight && isHovered
                 val shieldVisible =
-                    aeroShieldVisible(aeroBars, unit.selected, isHovered, unit.shield, unit.maxShield)
-                val enemy = viewer != null && unit.team.isEnemy(viewer)
-                val selectionColor = aeroSelectionHighlightColor(
-                    ownTeam = unit.team === engine.playerTeam,
-                    enemy = enemy,
-                    observing = observing,
-                    replay = replay,
-                    accent = accent,
-                )
+                    aeroShieldVisible(aeroBars, unit.shield, unit.maxShield)
                 val (transportUsed, transportCapacity) = transportSlots(
                     unit, aeroBars && inView &&
                             (unit.selected || isHovered || engine.settings.showHp)
                 )
                 if (inView && (aeroBars &&
-                            (individuallySelected || health || shieldVisible || construction >= 0f || secondary >= 0f ||
+                            (health || shieldVisible || construction >= 0f || secondary >= 0f ||
                                     transportCapacity > 0) || isHovered || glowHighlight)
                 ) {
+                    val enemy = unit.team.isEnemy(viewer)
+                    val selectionColor = aeroSelectionHighlightColor(
+                        unit.team === engine.playerTeam, enemy, observing, replay, accent
+                    )
                     val visual = SelectedVisual(
                         Offset(unit.x, unit.y - unit.height),
                         unit.selectionRadius.coerceAtLeast(8f),
                         hp,
                         unitHealthRatio(unit.shield, unit.maxShield),
                         if (enemy) AeroEnemyHighlight else accent,
-                        selected = aeroBars && individuallySelected,
+                        selected = false,
                         hovered = isHovered,
                         healthVisible = aeroBars && health,
                         construction = if (aeroBars) construction else -1f,
@@ -393,7 +369,8 @@ internal class AeroWorldEffectsSampler(
                         transportCapacity = transportCapacity,
                         trail = trail,
                     )
-                    trackedVisuals += unit to visual
+                    val last = lastAnimatedByUnit[unit]
+                    trackedVisuals += if (last?.second == visual) last else unit to visual
                 }
             }
             if (settings.aeroProductionLabels && inView && unit.isBuilding &&
@@ -559,8 +536,7 @@ internal class AeroWorldEffectsSampler(
 
         if (animateDamage) trails.keys.retainAll(liveTrailIds)
         productionSampler.endFrame()
-        val immutableTracking = trackedVisuals.toList()
-        animatedVisuals.publishStable(immutableTracking)
+        val immutableTracking = animatedVisuals.update(trackedVisuals) { it }
         lastAnimatedByUnit.clear()
         immutableTracking.forEach { lastAnimatedByUnit[it.first] = it }
         val selectedView = selectedViewFor(immutableTracking)
@@ -580,38 +556,14 @@ internal class AeroWorldEffectsSampler(
             productionWaitingLabel,
             collisionBounds = collisionBounds.orEmpty(),
             targetLines = targetLines.orEmpty(),
-            unitGroups = sampledGroups,
-            bulkSelectionBounds = if (selectionLeft < selectionRight && selectionTop < selectionBottom) {
-                Rect(selectionLeft, selectionTop, selectionRight, selectionBottom).inflate(5f)
-            } else null,
+            selectionStyle = selectionStyle,
+            trackUnitGroups = showUnitGroups,
+            mapPeriods = mapPeriods,
         )
         presentation.publishFrameSnapshot(snapshot, immutableTracking, trackedRanges.snapshot())
         return snapshot
     }
 
-    private fun sampleUnitGroups(world: NativeWorldFrame): List<AeroUnitGroupVisual> {
-        val engine = world.engine
-        val zoom = engine.zoomScale
-        if (!zoom.isFinite() || zoom <= 0f) return emptyList()
-
-        val area = Rect(
-            engine.cameraRenderX,
-            engine.cameraRenderY,
-            engine.cameraRenderX + engine.screenWidth / zoom,
-            engine.cameraRenderY + engine.screenHeight / zoom
-        ).inflate(AERO_GROUP_SAMPLE_MARGIN)
-        groupClusters.clear()
-        NativeHudGroups.forEachMember(engine) { number, unit ->
-            if (unit !is OrderableUnit || unit.dead || unit.transportedBy != null) return@forEachMember
-            val center = Offset(unit.x, unit.y - unit.height)
-            if (center !in area || !nativeUnitVisibleInFrame(world, unit) ||
-                !engine.interfaceEngine.canPlayerControlUnit(unit)
-            ) return@forEachMember
-            val radius = if (unit.radius.isFinite()) unit.radius.coerceIn(6f, 26f) else 6f
-            groupClusters.add(number, center.x, center.y, radius)
-        }
-        return groupClusters.build()
-    }
 }
 
 /** A transport with an unreasonable slot count must not stall the HUD frame. */

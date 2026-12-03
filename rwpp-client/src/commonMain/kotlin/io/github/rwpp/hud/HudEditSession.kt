@@ -78,7 +78,7 @@ internal class HudEditSession(components: List<HudComponentState>, settings: Set
 
 /** Absolute coordinates follow viewport changes; anchors carry the user's layout intent. */
 private fun layoutValue(state: HudComponentState, data: HudComponentData) = listOf(
-    data.instanceId, data.id, state.layoutPosition(data), data.scale,
+    data.instanceId, data.id, data.dockToConsole, state.layoutPosition(data).takeUnless { data.dockToConsole }, data.scale,
 )
 
 private interface SavedHudOption {

@@ -14,12 +14,14 @@ import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.render.BitmapOrTexture
 import com.corrodinggames.rts.gameFramework.render.GraphicsEngine
 import io.github.rwpp.game.replay.withAeroPresentationTeam
+import io.github.rwpp.game.camera.ConnectedMapDraw
+import io.github.rwpp.game.camera.roomMapEdges
 import io.github.rwpp.graphics.NativeWorldPresentation
 import io.github.rwpp.graphics.WorldGraphicsEnhancements
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.At
-import kim.der.asm.api.annotation.InjectionPoint
-import kim.der.asm.api.annotation.Redirect
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.At
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.Redirect
 
 /** Restore native world flags before drawAll moves on to the GUI pass. */
 @AsmMixin("com/corrodinggames/rts/game/RWGameEngine")
@@ -34,11 +36,30 @@ object WorldGraphicsDrawMixin {
     )
     fun drawWorld(self: Any, canvas: Any?, frameDelta: Float) {
         withAeroPresentationTeam(self as GameEngine) {
-            WorldGraphicsEnhancements.withEnhancedWorldDraw(self, canvas, frameDelta)
+            ConnectedMapDraw.draw(self, roomMapEdges(self), frameDelta) { delta ->
+                WorldGraphicsEnhancements.withEnhancedWorldDraw(self, canvas, delta)
+            }
             io.github.rwpp.ui.flushPendingHudFrame()
             NativeWorldPresentation.capture(self)
             io.github.rwpp.ui.drawNativeWorldCanvases(self)
         }
+    }
+
+    @Redirect(
+        method = "drawGame(Lcom/corrodinggames/rts/gameFramework/render/CanvasLike;F)V",
+        target = "com.corrodinggames.rts.gameFramework.render.GraphicsEngine.clipRect(Landroid/graphics/Rect;)V",
+        require = 2,
+    )
+    fun clipWorld(graphics: GraphicsEngine, rect: Rect) = ConnectedMapDraw.clip(graphics, rect)
+
+    @Redirect(
+        method = "drawGame(Lcom/corrodinggames/rts/gameFramework/render/CanvasLike;F)V",
+        target = "com.corrodinggames.rts.game.RWGameEngine.fillBackground(F)V",
+        require = 1,
+    )
+    fun fillWorld(receiver: Any, delta: Float) {
+        val engine = receiver as com.corrodinggames.rts.game.RWGameEngine
+        if (!ConnectedMapDraw.clearSlice(engine)) engine.fillBackground(delta)
     }
 }
 

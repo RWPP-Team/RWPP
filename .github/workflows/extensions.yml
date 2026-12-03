@@ -22,9 +22,19 @@ permissions:
 
 jobs:
   build:
-    if: github.event_name != 'workflow_dispatch' || inputs.central_tag == ''
+    if: (github.event_name != 'release' || github.event.release.tag_name != 'rwpp-runtimes') && (github.event_name != 'workflow_dispatch' || inputs.central_tag == '')
     runs-on: ubuntu-24.04
+    concurrency:
+      group: ${{ github.event.release.prerelease && 'rwpp-extension-repository' || format('rwpp-extension-build-{0}', github.run_id) }}
+      cancel-in-progress: false
     steps:
+      - name: Validate the stable release version
+        if: github.event_name == 'release' && !github.event.release.prerelease
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+(\.[0-9]+)+$ ]]
       - name: Check the release selected for rebuilding
         if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
         env:
@@ -63,42 +73,46 @@ jobs:
           fi
           test -f "$platforms/android-37/android.jar"
       - uses: gradle/actions/setup-gradle@v4
-      - name: Build and verify JVM and Android packs
-        run: >-
-          ./gradlew
-          verifyJvmExtensionPack verifyAndroidExtensionPack
-      - name: Collect packs and individual extension archives
-        shell: bash
+      - name: Verify the standalone packs and stage the split release
+        if: '!github.event.release.prerelease'
+        env:
+          ORG_GRADLE_PROJECT_rwmlVersion: ${{ vars.RWML_VERSION }}
+        run: ./gradlew releasePackages
+      - name: Verify and stage the preview packages
+        if: github.event.release.prerelease
+        env:
+          ORG_GRADLE_PROJECT_rwmlVersion: ${{ vars.RWML_VERSION }}
+          RELEASE_CHANNEL: preview
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           set -euo pipefail
-          mkdir -p release-assets
-          python3 - <<'PY'
-          import glob, pathlib, shutil
-          patterns = [
-              'build/distributions/rwpp-*-jvm-extensions.zip',
-              'build/distributions/rwpp-*-android-extensions.zip',
-              'rwpp-api/build/extensions/rwpp-api-*-jvm.jar',
-              'rwpp-api/build/extensions/rwpp-api-*-android.jar',
-              'rwpp-client/build/extensions/rwpp-client-*-jvm.jar',
-              'rwpp-client/build/extensions/rwpp-client-*-android.jar',
-          ]
-          for pattern in patterns:
-              matches = glob.glob(pattern)
-              if len(matches) != 1:
-                  raise SystemExit(f'Expected exactly one artifact for {pattern}: {matches}')
-              shutil.copy2(matches[0], pathlib.Path('release-assets') / pathlib.Path(matches[0]).name)
-          PY
-          sha256sum release-assets/* > release-assets/SHA256SUMS.txt
+          version=$(python3 scripts/publish-r2.py --print-version)
+          ./gradlew releasePackages "-PrwppPreviewVersion=$version"
       - uses: actions/upload-artifact@v4
+        if: '!github.event.release.prerelease'
         with:
           name: rwpp-extensions-${{ github.sha }}
-          path: release-assets/*
+          path: build/release-assets/*
           if-no-files-found: error
+      - name: Publish preview archives only to Cloudflare R2
+        if: github.event.release.prerelease
+        env:
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ vars.R2_BUCKET || 'rwpp' }}
+          ASSETS_DIR: build/release-assets
+          RELEASE_CHANNEL: preview
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: python3 scripts/publish-r2.py
 
   publish:
-    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && inputs.central_tag == '')
+    if: (github.event_name == 'release' && !github.event.release.prerelease) || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && inputs.central_tag == '')
     needs: build
     runs-on: ubuntu-24.04
+    concurrency:
+      group: rwpp-extension-repository
+      cancel-in-progress: false
     permissions:
       contents: write
     env:
@@ -114,20 +128,54 @@ jobs:
         with:
           name: rwpp-extensions-${{ github.sha }}
           path: release-assets
-      - name: Upload verified assets to this release
+      - name: Upload the application archives and library manifest
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release upload "$RELEASE_TAG" release-assets/* --clobber
-      - name: Check out the publishing script from the release commit
+        run: |
+          set -euo pipefail
+          if [[ ! -f release-assets/rwpp-parts.json ]]; then
+            gh release upload "$RELEASE_TAG" release-assets/* --clobber
+            exit 0
+          fi
+          gh release upload "$RELEASE_TAG" release-assets/rwpp-api-*.jar release-assets/rwpp-client-*.jar \
+            release-assets/rwpp-parts.json release-assets/SHA256SUMS.txt --clobber
+          if ! gh release view rwpp-runtimes >/dev/null 2>&1; then
+            gh release create rwpp-runtimes --target "$GITHUB_SHA" --prerelease --title 'RWPP shared runtimes'
+          fi
+          existing=$(gh release view rwpp-runtimes --json assets --jq '.assets[].name')
+          for archive in release-assets/rwpp-{compose,skia,skiko}-*.jar; do
+            [[ -f "$archive" ]] || continue
+            if ! grep -Fxq "${archive##*/}" <<<"$existing"; then
+              gh release upload rwpp-runtimes "$archive"
+            fi
+          done
+      - name: Check out the current registry publisher
         uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ env.RELEASE_TAG }}
+          ref: ${{ github.workflow_sha }}
           path: .ci/repo
           clean: false
           persist-credentials: false
-      - name: Publish the same archives to R2 and refresh the registry
+      - name: Publish archives to R2 and refresh the registry
+        if: hashFiles('release-assets/rwpp-parts.json') != ''
+        env:
+          OBSOLETE_ARCHIVES: ${{ runner.temp }}/rwpp-obsolete-assets.json
         run: python3 .ci/repo/scripts/publish-r2.py
+      - name: Remove superseded downloads after registry verification
+        if: hashFiles('release-assets/rwpp-parts.json') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OBSOLETE_ARCHIVES: ${{ runner.temp }}/rwpp-obsolete-assets.json
+        run: |
+          set -euo pipefail
+          jq -r '.[] | [.tag,.file] | @tsv' "$OBSOLETE_ARCHIVES" |
+            while IFS=$'\t' read -r tag file; do
+              if gh release view "$tag" --json assets --jq '.assets[].name' | grep -Fx "$file" >/dev/null; then
+                gh release delete-asset "$tag" "$file" --yes
+              fi
+            done
 
   publish-central:
     if: >-
@@ -199,6 +247,7 @@ jobs:
       - name: Build separate signed Maven bundles for the API and client
         id: bundle
         env:
+          ORG_GRADLE_PROJECT_rwmlVersion: ${{ vars.RWML_VERSION }}
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |

@@ -11,13 +11,13 @@ import com.corrodinggames.rts.game.units.OrderableUnit
 import io.github.rwpp.graphics.replacesNativeProjectedShadow
 import io.github.rwpp.logic.GameVisualSettings
 
-@kim.der.asm.api.annotation.AsmMixin("com/corrodinggames/rts/game/units/OrderableUnit")
+@kim.der.relaycn.asm.api.annotation.AsmMixin("com/corrodinggames/rts/game/units/OrderableUnit")
 object WorldProjectedShadowMixin {
-    @kim.der.asm.api.annotation.AsmInject(
-        method = "drawTurretImage()Z", target = kim.der.asm.api.annotation.InjectionPoint.HEAD,
+    @kim.der.relaycn.asm.api.annotation.AsmInject(
+        method = "drawTurretImage()Z", target = kim.der.relaycn.asm.api.annotation.InjectionPoint.HEAD,
         cancellable = true, require = 1
     )
-    fun shadow(callback: kim.der.asm.api.annotation.CallbackInfo, self: Any) {
+    fun shadow(callback: kim.der.relaycn.asm.api.annotation.CallbackInfo, self: Any) {
         if (GameVisualSettings.get()?.drawUnitShadows == false) callback.setReturnValue(false)
         else if (replacesNativeProjectedShadow(self as OrderableUnit)) callback.setReturnValue(true)
     }

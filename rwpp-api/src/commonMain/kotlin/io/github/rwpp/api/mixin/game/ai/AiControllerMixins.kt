@@ -9,7 +9,7 @@ package io.github.rwpp.api.mixin.game.ai
 
 import io.github.rwpp.api.game.ai.AiControllerRuntime
 import io.github.rwpp.api.game.ai.NativeModMutationGate
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 
 /** Runs custom AI controllers after the native per-team AI update. */
 @AsmMixin("com/corrodinggames/rts/game/ai/AI")

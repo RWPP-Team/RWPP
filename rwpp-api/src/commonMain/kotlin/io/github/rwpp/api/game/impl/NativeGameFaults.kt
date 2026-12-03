@@ -8,6 +8,7 @@
 package io.github.rwpp.api.game.impl
 
 import com.corrodinggames.rts.gameFramework.GameEngine
+import com.corrodinggames.rts.gameFramework.network.Packet
 import io.github.rwpp.api.coroutines.GameScope
 import io.github.rwpp.api.event.events.GameRecoveryEvent
 import io.github.rwpp.api.event.events.GameRecoveryStage
@@ -80,6 +81,25 @@ internal object NativeGameFaults {
             operation()
         } catch (failure: Throwable) {
             report(engine, failure, source)
+        }
+    }
+
+    fun runSystemPacket(engine: GameEngine, packet: Packet, operation: () -> Unit) {
+        val network = engine.networkEngine
+        val kickGeneration = if (packet.type == 150 && !network.isServer) ClientPacketSessionGuard.generation(network) else null
+        if (ClientPacketSessionGuard.isStale(network, packet)) return
+        val source = "system packet ${packet.type}"
+        if (kickGeneration == null) {
+            runPacket(engine, source, operation)
+            return
+        }
+        // Native kicks stop the receiver before publishing disconnect and showing the reason.
+        // Process the validated kick on the game owner unless a newer join has replaced it.
+        GameScope.launch {
+            if (GameEngine.getInstance() === engine && !network.isServer &&
+                ClientPacketSessionGuard.generation(network) == kickGeneration) {
+                runPacket(engine, source, operation)
+            }
         }
     }
 

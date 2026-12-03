@@ -8,7 +8,7 @@
 package io.github.rwpp.api.mixin.network
 
 import io.github.rwpp.api.net.impl.NativeTcpCallbacks
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 import java.net.ServerSocket
 import java.net.Socket
 

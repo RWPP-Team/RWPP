@@ -1,9 +1,9 @@
 package io.github.rwpp.mixin
 
 import io.github.rwpp.game.NativeModLoadProgress
-import kim.der.asm.api.annotation.AsmInject
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.AsmInject
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
 
 @AsmMixin("com/corrodinggames/rts/gameFramework/GameEngine")
 object NativeModProgressMixin {

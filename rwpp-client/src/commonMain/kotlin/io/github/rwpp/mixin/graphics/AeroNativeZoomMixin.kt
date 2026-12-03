@@ -11,10 +11,10 @@ import android.graphics.Paint
 import com.corrodinggames.rts.gameFramework.render.BitmapOrTexture
 import com.corrodinggames.rts.gameFramework.render.GraphicsEngine
 import io.github.rwpp.graphics.AeroNativeZoomPainter
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.At
-import kim.der.asm.api.annotation.InjectionPoint
-import kim.der.asm.api.annotation.Redirect
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.At
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.Redirect
 
 /** Replaces artwork only; the game's hit rectangle, drag gesture and zoom limits stay native. */
 @AsmMixin("com/corrodinggames/rts/gameFramework/gui/BattleInterface")

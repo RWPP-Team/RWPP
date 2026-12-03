@@ -7,6 +7,28 @@ import kotlin.test.*
 
 class KcpTest {
     @Test
+    fun idleTimerSleepsAfterAckAndWakesToAdvertiseAReopenedWindow() {
+        val packets = mutableListOf<ByteArray>()
+        val replies = mutableListOf<ByteArray>()
+        val sender = Kcp(17, output = packets::add)
+        val receiver = Kcp(17, receiveWindow = 1, output = replies::add)
+        assertFalse(sender.needsTimer)
+        assertTrue(sender.send(byteArrayOf(7)))
+        assertTrue(sender.needsTimer)
+        sender.update(0)
+        assertTrue(receiver.input(packets.single(), 1))
+        assertTrue(sender.input(replies.single(), 2))
+        assertTrue(sender.needsTimer, "The peer advertised a zero window in its ACK")
+        val data = receiver.receive()
+        assertContentEquals(byteArrayOf(7), data)
+        assertTrue(receiver.needsTimer)
+        receiver.update(3)
+        assertFalse(receiver.needsTimer)
+        assertTrue(sender.input(replies.last(), 4))
+        assertFalse(sender.needsTimer)
+    }
+
+    @Test
     fun standardWireHeaderAndAtomicMalformedInput() {
         val datagrams = mutableListOf<ByteArray>()
         val sender = Kcp(0x52575050, output = datagrams::add)

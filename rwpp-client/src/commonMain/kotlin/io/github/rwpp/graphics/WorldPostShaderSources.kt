@@ -10,7 +10,6 @@ package io.github.rwpp.graphics
 internal object WorldPostShaderSources {
     internal val FRAGMENT_SHADER: String = """
         #version 130
-        precision mediump float;
         varying vec4 v_color;
         varying vec2 v_texCoords;
         uniform sampler2D u_texture;

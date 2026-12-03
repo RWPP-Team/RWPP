@@ -21,7 +21,7 @@ import io.github.rwpp.game.sandbox.dispatchSandboxUnitEdit
 import io.github.rwpp.game.sandbox.sandboxNativeEditorActionsAllowed
 import io.github.rwpp.game.sandbox.shouldForceEditorBuild
 import io.github.rwpp.logic.GameVisualSettings
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 import com.corrodinggames.rts.game.units.Unit as GameUnit
 
 

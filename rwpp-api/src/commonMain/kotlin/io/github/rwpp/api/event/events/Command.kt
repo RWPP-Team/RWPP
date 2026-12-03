@@ -18,3 +18,8 @@ class CommandQueueEvent(val command: CommandControllerCommand) : GameEvent() {
 
 /** Native pathfinding completed for a command. */
 data class CommandPathsReadyEvent(val command: CommandControllerCommand) : AbstractEvent()
+
+/** Lifecycle of a local command handed to an extension-owned multiplayer transport. */
+data class LocalCommandTransportEvent(val command: CommandControllerCommand, val stage: Stage) : AbstractEvent() {
+    enum class Stage { Submitted, Accepted, Rejected }
+}

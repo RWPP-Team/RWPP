@@ -8,10 +8,10 @@
 package io.github.rwpp.mixin.hud
 
 import io.github.rwpp.logic.hud.NativeHudVisibility
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.At
-import kim.der.asm.api.annotation.InjectionPoint
-import kim.der.asm.api.annotation.ModifyExpressionValue
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.At
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.ModifyExpressionValue
 
 /** Desktop draws FPS in these two passes; Android has no corresponding GUI field access. */
 @AsmMixin("com/corrodinggames/rts/game/RWGameEngine")

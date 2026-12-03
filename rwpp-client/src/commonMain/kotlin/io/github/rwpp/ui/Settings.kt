@@ -90,7 +90,7 @@ class SettingsScreen(
             gameScreen.setOriginalHudHidden(settings.hideOriginalHud, persist = false)
             gameScreen.dataList.clear()
             gameScreen.dataList.addAll(originalHudComponents)
-            AeroUiScalePreference.multiplier = settings.globalUiScale
+            AeroUiScalePreference.multiplier = settings.globalUiScale.coerceIn(AERO_UI_SCALE_RANGE)
             HudOpacity.syncFrom(settings)
             UI.selectedColorSchemeName = originalTheme
             UI.backgroundImagePath = originalBackground
@@ -248,16 +248,13 @@ class SettingsScreen(
                                         title = "GRAPHICS",
                                         tag = "DISPLAY"
                                     ) {
-                                        AeroSettingSlider(
+                                        GlobalUiScaleSetting(
                                             label = readI18n("rwpp.settings.globalUiScale"),
-                                            value = settings.globalUiScale.coerceIn(0.6f, 1.5f),
-                                            onValueChange = { value ->
-                                                val scale = (value * 100f).roundToInt() / 100f
+                                            appliedScale = AeroUiScalePreference.multiplier,
+                                            onApply = { scale ->
                                                 settings.globalUiScale = scale
                                                 AeroUiScalePreference.multiplier = scale
                                             },
-                                            valueRange = 0.6f..1.5f,
-                                            valueFormat = { "${(it * 100f).roundToInt()}%" },
                                         )
                                         AeroSettingToggle(
                                             readI18n("rwpp.settings.smoothGameTextures"),
@@ -718,6 +715,19 @@ class SettingsScreen(
             }
         }
     }
+}
+
+@Composable
+internal fun GlobalUiScaleSetting(label: String, appliedScale: Float, onApply: (Float) -> Unit) {
+    var draft by remember(appliedScale) { mutableFloatStateOf(appliedScale.coerceIn(AERO_UI_SCALE_RANGE)) }
+    AeroSettingSlider(
+        label = label,
+        value = draft,
+        onValueChange = { draft = (it * 100f).roundToInt() / 100f },
+        valueRange = AERO_UI_SCALE_RANGE,
+        valueFormat = { "${(it * 100f).roundToInt()}%" },
+        onValueChangeFinished = { onApply(draft) },
+    )
 }
 
 @Composable

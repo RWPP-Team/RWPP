@@ -15,9 +15,11 @@ build/
 /.workbuddy/
 /docs/*
 !/docs/UI-CUSTOMIZATION.zh.md
+!/docs/rwpp-room-features.md
 /scripts/*
 !/scripts/install-client-extensions.ps1
 !/scripts/publish-r2.py
+!/scripts/split-release.py
 /AGENTS.md
 
 # 编辑器与 Python 临时文件

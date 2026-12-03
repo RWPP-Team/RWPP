@@ -16,6 +16,7 @@ import io.github.rwpp.api.coroutines.GameScope
 import io.github.rwpp.api.logging.logger
 import io.github.rwpp.appKoin
 import io.github.rwpp.config.Settings
+import io.github.rwpp.game.camera.connectedMapPeriods
 import io.github.rwpp.logic.hud.GameUiPauseState
 import io.github.rwpp.mixin.building.NativeBuildingPlanningCommandAccess
 import kotlinx.coroutines.CancellationException
@@ -213,6 +214,8 @@ internal object SingleUnitMoveController {
     }
 
     private fun processRegistrations(engine: GameEngine) {
+        if (registrations.isEmpty()) return
+        val periods = connectedMapPeriods(engine)
         val inputs = registrations.toList()
         registrations.clear()
         for (command in inputs) {
@@ -222,7 +225,12 @@ internal object SingleUnitMoveController {
             val units = (command as? NativeBuildingPlanningCommandAccess)?.rwppPlanningCommandUnits()
                 ?.filterIsInstance<OrderableUnit>().orEmpty()
             if (!changesMovement(command)) continue
-            val supported = units.size == 1 && isSupportedMoveInput(command)
+            val supported = units.size == 1 && isSupportedMoveInput(command) && command.waypoint.let { waypoint ->
+                val unit = units.single()
+                // A flat-map assist would replace the native seam route with waypoints through the map interior.
+                waypoint == null || !((periods.x > 0f && abs(unit.x - waypoint.targetX) > periods.x / 2f) ||
+                    (periods.y > 0f && abs(unit.y - waypoint.targetY) > periods.y / 2f))
+            }
             for (unit in units) {
                 val receipt = inputBarriers.getOrPut(unit, ::MoveInputBarrier).register(command)
                 var current = watches.firstOrNull { it.engine === engine && it.unit === unit }

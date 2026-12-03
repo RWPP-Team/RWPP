@@ -125,7 +125,7 @@ object Logic : Initialization {
                 modDownloadMutex.withLock {
                     val room = game.gameRoom
                     val queue = modQueue ?: return@withLock
-                    if (room.isHost) return@withLock
+                    if (room.isHost || !room.option.canTransferMod) return@withLock
                     runCatching {
                         require(name.isNotBlank() && '/' !in name && '\\' !in name && ':' !in name) { "Invalid mod name" }
                         // Consume by name, not by queue head. The host now sends in the requested

@@ -8,7 +8,7 @@
 package io.github.rwpp.api.mixin.game.ai
 
 import io.github.rwpp.api.game.ai.NativeModMutationGate
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 import java.util.Iterator
 
 /** Avoids fail-fast traversal when a third-party custom unit's action list is rebuilt concurrently. */

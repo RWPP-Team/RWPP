@@ -19,10 +19,12 @@ import io.github.rwpp.graphics.AERO_DRAG_SELECTION_STROKE_WIDTH
 import io.github.rwpp.graphics.AeroPlacementPromptPainter
 import io.github.rwpp.graphics.aeroPlacementPromptIcon
 import io.github.rwpp.logic.hud.NativeHudVisibility
+import io.github.rwpp.mixin.sandbox.SandboxModReloadMixin
 import io.github.rwpp.ui.UI
 import io.github.rwpp.ui.isSendingTeamChat
+import io.github.rwpp.ui.requestTouchPauseMenu
 import io.github.rwpp.ui.showSendMessageDialog
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 
 @AsmMixin("com/corrodinggames/rts/game/units/buildings/Factory")
 object AeroFactoryRallyMixin {
@@ -73,6 +75,20 @@ object NativeBattleHudMixin {
     @AsmInject(method = "handleTopButtons(FZ)V", target = InjectionPoint.HEAD, cancellable = true, require = 1)
     fun buttons(callback: CallbackInfo) {
         if (NativeHudVisibility.hidden) callback.cancel()
+    }
+
+    @AsmInject(
+        method = "handleTopButtons(FZ)V", target = InjectionPoint.INVOKE,
+        at = At(InjectionPoint.INVOKE, target = "com/corrodinggames/rts/gameFramework/gui/BattleInterface.getInGameMenu()Landroid/view/Menu;"),
+        cancellable = true, require = 1,
+    )
+    fun redirectAndroidPauseMenu(callback: CallbackInfo) {
+        if (GameEngine.isDesktopPlatform || GameEngine.isIOSPlatform) return
+        // The native control has already handled the tap and finished drawing its icon.
+        val ui = GameEngine.getInstance()?.interfaceEngine ?: return
+        ui.pauseMenuOpen = false
+        requestTouchPauseMenu()
+        callback.cancel()
     }
 }
 
@@ -256,6 +272,10 @@ object NativeCommandMessageBoxMixin {
         require = 1
     )
     fun duplicateAlert(callback: CallbackInfo, self: Any, message: String?, duration: Int) {
+        if (message != null && SandboxModReloadMixin.captureAlert(message)) {
+            callback.cancel()
+            return
+        }
         // Native kick handling emits both a message box and an alert for the identical result.
         if (message != null && (UI.warning?.nativeMessage == message || UI.briefing?.nativeMessage == message)) {
             callback.cancel()

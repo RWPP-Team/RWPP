@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import com.corrodinggames.rts.gameFramework.GameEngine
+import io.github.rwpp.graphics.WorldVisuals
 
 /** World-anchored effects share the game's presentation surface on Android. */
 @Composable
@@ -43,3 +44,8 @@ internal expect fun registerNativeWorldCanvas(
 ): AutoCloseable
 
 internal expect fun drawNativeWorldCanvases(engine: GameEngine)
+
+internal expect class WorldRangeShaderBinding() {
+    fun register(density: Density, frame: () -> WorldVisuals): AutoCloseable
+    fun drew(frame: WorldVisuals): Boolean
+}

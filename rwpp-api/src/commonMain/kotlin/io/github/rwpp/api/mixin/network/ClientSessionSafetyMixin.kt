@@ -13,7 +13,7 @@ import com.corrodinggames.rts.gameFramework.network.Packet
 import io.github.rwpp.api.game.impl.ClientPacketSessionGuard
 import io.github.rwpp.api.game.impl.ClientTimelineGuard
 import io.github.rwpp.api.game.impl.NativeGameFaults
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 import java.net.Socket
 
 @AsmMixin("com/corrodinggames/rts/gameFramework/network/NetworkEngine")
@@ -42,8 +42,6 @@ object ClientSessionSafetyMixin {
 
     @WrapMethod(method = "processSystemPacket(Lcom/corrodinggames/rts/gameFramework/network/Packet;)V", require = 1)
     fun systemPacket(packet: Packet, original: Operation<Unit>) {
-        val engine = GameEngine.getInstance()
-        if (ClientPacketSessionGuard.isStale(engine.networkEngine, packet)) return
-        NativeGameFaults.runPacket(engine, "system packet ${packet.type}") { original.call(packet) }
+        NativeGameFaults.runSystemPacket(GameEngine.getInstance(), packet) { original.call(packet) }
     }
 }

@@ -13,10 +13,10 @@ import android.graphics.RectF
 import com.corrodinggames.rts.gameFramework.render.BitmapOrTexture
 import com.corrodinggames.rts.java.JavaCanvas
 import io.github.rwpp.graphics.UnitAppearanceRenderBridge
-import kim.der.asm.api.annotation.AsmInject
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.CallbackInfo
-import kim.der.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.AsmInject
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.CallbackInfo
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
 
 /** JavaCanvas is the desktop renderer; CanvasDirect hooks do not see these native draw calls. */
 @AsmMixin("com/corrodinggames/rts/java/JavaCanvas")

@@ -4,9 +4,9 @@ import com.corrodinggames.rts.game.units.OrderableUnit
 import com.corrodinggames.rts.gameFramework.CommandControllerCommand
 import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.game.building.ConstructionAssistance
-import kim.der.asm.api.annotation.AsmInject
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.AsmInject
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
 
 @AsmMixin("com/corrodinggames/rts/gameFramework/CommandControllerCommand")
 object ConstructionAssistCommandMixin {

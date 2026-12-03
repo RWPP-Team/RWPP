@@ -9,10 +9,10 @@ package io.github.rwpp.api.mixin.network
 
 import io.github.rwpp.api.net.impl.clearNativePayloadCapabilities
 import io.github.rwpp.api.net.impl.forgetNativePayloadCapabilities
-import kim.der.asm.api.annotation.AsmInject
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.CallbackInfo
-import kim.der.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.AsmInject
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.CallbackInfo
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
 
 /** Drops negotiated connection capability state at native session teardown points. */
 @AsmMixin("com/corrodinggames/rts/gameFramework/network/NetworkEngine")

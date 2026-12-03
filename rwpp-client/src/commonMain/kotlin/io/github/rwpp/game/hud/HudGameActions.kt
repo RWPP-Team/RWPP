@@ -11,6 +11,7 @@ import com.corrodinggames.rts.game.units.OrderableUnit
 import com.corrodinggames.rts.game.units.Unit
 import com.corrodinggames.rts.game.units.actions.ActionType
 import com.corrodinggames.rts.game.units.actions.IndirectedAction
+import com.corrodinggames.rts.game.units.actions.QueueUnitAction
 import com.corrodinggames.rts.game.units.actions.SpecialAction
 import com.corrodinggames.rts.game.units.statusEffects.StatusEffectSpecialActionBlock
 import com.corrodinggames.rts.gameFramework.GameEngine
@@ -18,6 +19,7 @@ import com.corrodinggames.rts.gameFramework.gui.BattleInterface
 import com.corrodinggames.rts.gameFramework.gui.InterfaceEngine
 import com.corrodinggames.rts.gameFramework.sound.SoundEngine
 import io.github.rwpp.api.coroutines.GameScope
+import io.github.rwpp.api.game.impl.RwppCommandOperation
 import io.github.rwpp.game.nativeaccess.NativeCommandsAccess
 import io.github.rwpp.game.sandbox.sandboxNativeEditorActionsAllowed
 import io.github.rwpp.ui.CommandHover
@@ -128,7 +130,7 @@ internal fun executeHudAction(action: SpecialAction, units: List<Unit>, remove: 
                 )
                 val batch = if (route == HudActionRoute.RemoveTargetedOrder) 1 else
                     hudQueueBatch(action.canQueueMultiple(), ui.isShiftKeyDown(engine), ui.isCtrlKeyDown(engine))
-                repeat(batch) {
+                val commands = List(batch) {
                     val command = ui.playerCommandQueued
                     command.removeFromQueue = commandPlan.removeFromQueue
                     if (commandPlan.useUnitSpecificAction) {
@@ -138,7 +140,11 @@ internal fun executeHudAction(action: SpecialAction, units: List<Unit>, remove: 
                     }
                     command.setActionId(action.actionId)
                     if (commandPlan.queueExtraActionOrder) ui.queueExtraActionOrder(action, null, null, command)
+                    command
                 }
+                if (route != HudActionRoute.RemoveTargetedOrder &&
+                    primary.getSpecialAction(action.storedActionId) is QueueUnitAction
+                ) RwppCommandOperation.Production.track(commands)
             }
 
             HudActionRoute.PerformDirectAction -> {

@@ -5,8 +5,8 @@ import io.github.rwpp.game.hud.AeroDamageTimeline
 import io.github.rwpp.game.hud.aeroDamageLabel
 import io.github.rwpp.graphics.WorldVisualRefreshSchedule
 import io.github.rwpp.mixin.hud.AeroDamageNumbersMixin
-import kim.der.asm.AsmRegistry
-import kim.der.asm.transformer.AsmProcessor
+import kim.der.relaycn.asm.AsmRegistry
+import kim.der.relaycn.asm.transformer.AsmProcessor
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.tree.ClassNode
 import org.objectweb.asm.tree.MethodInsnNode

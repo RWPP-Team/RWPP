@@ -9,21 +9,21 @@ import kotlin.test.assertTrue
 class CameraOverscrollTest {
     @Test
     fun nativeClampCameraReceivesTheOptionalOverride() {
-        kim.der.asm.AsmRegistry.clear()
+        kim.der.relaycn.asm.AsmRegistry.clear()
         try {
-            kim.der.asm.AsmRegistry.register(CameraOverscrollMixin::class.java)
+            kim.der.relaycn.asm.AsmRegistry.register(CameraOverscrollMixin::class.java)
             val target = "com/corrodinggames/rts/gameFramework/GameEngine"
             val node = org.objectweb.asm.tree.ClassNode()
             javaClass.classLoader.getResourceAsStream("$target.class")!!.use {
                 org.objectweb.asm.ClassReader(it).accept(node, 0)
             }
-            assertTrue(kim.der.asm.transformer.AsmProcessor().applyAsms(target, node))
+            assertTrue(kim.der.relaycn.asm.transformer.AsmProcessor().applyAsms(target, node))
             val clamp = node.methods.single { it.name == "clampCamera" && it.desc == "()V" }
             assertTrue(clamp.instructions.toArray().filterIsInstance<org.objectweb.asm.tree.MethodInsnNode>().any {
                 it.owner == "io/github/rwpp/mixin/camera/CameraOverscrollMixin" && it.name == "clamp"
             })
         } finally {
-            kim.der.asm.AsmRegistry.clear()
+            kim.der.relaycn.asm.AsmRegistry.clear()
         }
     }
 

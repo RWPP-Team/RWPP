@@ -13,7 +13,10 @@ import io.github.rwpp.api.game.map.GameMap
 import io.github.rwpp.api.game.map.Mission
 import io.github.rwpp.api.game.map.MissionType
 import io.github.rwpp.api.game.map.Replay
+import io.github.rwpp.api.net.RoomListProtocol
+import io.github.rwpp.api.net.RoomPublicationStatus
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 
 /** The game service exposed by the host extension. */
 interface Game {
@@ -26,6 +29,27 @@ interface Game {
     fun startNewMissionGame(difficulty: Int, mission: Mission)
     suspend fun load(context: LoadingContext)
     fun hostStartWithPasswordAndMods(isPublic: Boolean, password: String?, useMods: Boolean)
+
+    /** Hosts directly and shares public rooms through the supplied directory. */
+    fun hostStartWithPasswordAndMods(isPublic: Boolean, password: String?, useMods: Boolean, protocol: RoomListProtocol) {
+        throw UnsupportedOperationException("Direct directory hosting is unavailable")
+    }
+
+    /** Hosts a native room with the supplied RWPP settings and optional direct directory. */
+    fun hostStartWithPasswordAndMods(
+        isPublic: Boolean,
+        password: String?,
+        useMods: Boolean,
+        rwppOptions: RwppRoomOptions,
+        protocol: RoomListProtocol? = null,
+    ) {
+        require(!rwppOptions.exclusive) { "RWPP exclusive hosting is unavailable" }
+        if (protocol == null) hostStartWithPasswordAndMods(isPublic, password, useMods)
+        else hostStartWithPasswordAndMods(isPublic, password, useMods, protocol)
+    }
+
+    val roomPublicationStatus: Flow<RoomPublicationStatus?> get() = flowOf(null)
+    fun publishRcnRoom(protocol: RoomListProtocol) {}
     fun hostNewSinglePlayer(sandbox: Boolean)
     fun setUserName(name: String)
 

@@ -17,8 +17,11 @@ import io.github.rwpp.api.coroutines.GameScope
 import io.github.rwpp.api.game.CatalogPage
 import io.github.rwpp.api.game.LoadingContext
 import io.github.rwpp.api.game.RoomJoinTimeoutException
+import io.github.rwpp.api.game.RoomConnectTransportException
 import io.github.rwpp.api.game.map.*
 import io.github.rwpp.api.net.impl.unwrapNativeInvocationFailure
+import io.github.rwpp.api.net.nativeServerAddress
+import io.github.rwpp.api.net.targetsLocalListener
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -167,11 +170,14 @@ internal object GamePlatform {
     ): Result<String> {
         val engine = GameEngine.getInstance()
         val network = engine.networkEngine
+        if (network.isServer && network.networked && targetsLocalListener(address, network.networkPort)) {
+            return Result.failure(IOException(io.github.rwpp.api.command.CommandText.text("rwpp.room.join.alreadyHosting")))
+        }
         val attempt = synchronized(connectionAttemptLock) {
             if (connectionAttempt != null) {
                 return Result.failure(IOException())
             }
-            ClientJoinAttempt(NativeGameLifecycle.beginClientRoomJoin()).also { connectionAttempt = it }
+            ClientJoinAttempt(NativeGameLifecycle.beginClientRoomJoin(address)).also { connectionAttempt = it }
         }
 
         fun failJoin(failure: Throwable): Result<String> {
@@ -206,7 +212,8 @@ internal object GamePlatform {
                 }
                 if (socket == null) {
                     attempt.socketResult.complete(
-                        Result.failure(IOException("Connection failed: target server may be unreachable.")),
+                        Result.failure(RoomConnectTransportException(runnable.PENDING_string_e?.takeIf(String::isNotBlank)
+                            ?: "Connection failed: target server may be unreachable.")),
                     )
                     return
                 }
@@ -256,7 +263,7 @@ internal object GamePlatform {
         }
 
         val runnable = try {
-            network.connectToServerAsync(address.trim(), true) {
+            network.connectToServerAsync(nativeServerAddress(address), true) {
                 val current = synchronized(attempt.callbackLock) {
                     attempt.socketRunnable.get().also { if (it == null) attempt.callbackArrivedEarly.set(true) }
                 }
@@ -293,7 +300,8 @@ internal object GamePlatform {
                     context.message("rwpp.multiplayer.join.waitingForRoom")
                 }) {
                 cancelJoinAttempt(attempt)
-                return Result.failure(RoomJoinTimeoutException())
+                return Result.failure(if (attempt.connectionStarted.get()) RoomJoinTimeoutException()
+                    else RoomConnectTransportException("Connection failed: target server may be unreachable."))
             }
 
             synchronized(connectionAttemptLock) {

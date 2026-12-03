@@ -11,8 +11,8 @@ import io.github.rwpp.mixin.graphics.AeroNativeZoomMixin
 import io.github.rwpp.mixin.network.NativeUnitSearchPromptMixin
 import io.github.rwpp.utils.isNativeUnitSearchPrompt
 import io.github.rwpp.utils.nativePromptText
-import kim.der.asm.AsmRegistry
-import kim.der.asm.transformer.AsmProcessor
+import kim.der.relaycn.asm.AsmRegistry
+import kim.der.relaycn.asm.transformer.AsmProcessor
 import java.lang.reflect.Proxy
 import java.util.*
 import kotlin.test.*
@@ -51,12 +51,14 @@ class AndroidEventPathRegressionTest {
     @Test
     fun lateNetworkInitializationRemovesOnlyTheLegacyQRoomListEntry() {
         val roomListProviders = mutableMapOf<String, Any>()
+        val roomListProtocols = mutableMapOf<String, Any>()
         val net = Proxy.newProxyInstance(Net::class.java.classLoader, arrayOf(Net::class.java)) { proxy, method, args ->
             when (method.name) {
                 "hashCode" -> System.identityHashCode(proxy)
                 "equals" -> proxy === args?.get(0)
                 "toString" -> "offline network fixture"
                 "getRoomListProvider" -> roomListProviders
+                "getRoomListProtocols" -> roomListProtocols
                 else -> error("unexpected native network call ${method.name}")
             }
         } as Net
@@ -85,6 +87,14 @@ class AndroidEventPathRegressionTest {
         initialization.init()
         assertEquals(1, preferences.allServerConfig.count { it.name == "Official Room List" })
         assertTrue(roomListProviders.containsKey(io.github.rwpp.net.RcnRoomList.PROVIDER))
+        assertTrue(roomListProtocols.containsKey(io.github.rwpp.net.Ipv6RoomDirectory.PROVIDER))
+        val defaultList = preferences.allServerConfig.single { it.useAsDefaultList }
+        assertTrue(io.github.rwpp.net.Ipv6RoomDirectory.matches(defaultList))
+        assertEquals(defaultList, preferences.allServerConfig.first())
+        defaultList.useAsDefaultList = false
+        userRoomListWithSameName.useAsDefaultList = true
+        initialization.init()
+        assertEquals(userRoomListWithSameName, preferences.allServerConfig.single { it.useAsDefaultList })
         assertFalse(preferences.allServerConfig.contains(legacyQRoomList))
         assertTrue(preferences.allServerConfig.contains(userRoomListWithSameName))
         assertEquals(1, preferences.allServerConfig.count { it.name == "Q Room List" })

@@ -8,12 +8,11 @@
 package io.github.rwpp.graphics
 
 internal actual fun drawNativeWorld(engine: Any, canvas: Any?, frameDelta: Float) {
-    DesktopWorldPostShaderEnhancements.updateNativePostShader(engine)
     DesktopWorldProjectedShadows.beginDrawGame()
     try {
         try {
             invokeNativeWorld(engine, canvas, frameDelta)
-            DesktopWorldPostShaderEnhancements.updateNativePostShader(engine)
+            DesktopWorldPostShaderEnhancements.bindNativePostShader(engine)
         } catch (exception: java.lang.reflect.InvocationTargetException) {
             throw exception.targetException
         }

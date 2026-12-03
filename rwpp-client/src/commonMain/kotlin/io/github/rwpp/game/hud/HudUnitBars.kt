@@ -19,19 +19,12 @@ internal fun hideFullHealthBarDuringMultiSelection(
     maxHp: Float,
 ): Boolean = selected && selectedUnitCount > 1 && maxHp > 0f && hp >= maxHp
 
-/**
- * The Aero shield row is a replacement for the native unit bars, so its visibility must not
- * depend on selection, hover, health visibility, or the current shield amount. In particular,
- * this keeps full and depleted shields visible in the same way as partially depleted shields.
- */
-@Suppress("UNUSED_PARAMETER")
+/** A spent or partially depleted shield has a row regardless of selection and health. */
 internal fun aeroShieldVisible(
     aeroSelection: Boolean,
-    selected: Boolean,
-    hovered: Boolean,
     currentShield: Float,
     maxShield: Float,
-): Boolean = aeroSelection && maxShield > 0f
+): Boolean = aeroSelection && maxShield > 0f && currentShield < maxShield
 
 /**
  * Whether CustomUnit.getSecondaryBarFill() is using its shield branch.

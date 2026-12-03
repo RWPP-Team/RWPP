@@ -10,10 +10,10 @@ package io.github.rwpp.mixin.hud
 import androidx.compose.ui.geometry.Offset
 import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.game.hud.AeroDamageSignals
-import kim.der.asm.api.annotation.AsmInject
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.CallbackInfo
-import kim.der.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.AsmInject
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.CallbackInfo
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
 import kotlin.math.max
 import com.corrodinggames.rts.game.units.Unit as GameUnit
 

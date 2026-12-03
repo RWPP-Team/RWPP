@@ -13,10 +13,10 @@ import com.corrodinggames.rts.gameFramework.render.BitmapOrTexture
 import com.corrodinggames.rts.gameFramework.render.GraphicsEngine
 import com.corrodinggames.rts.gameFramework.render.GraphicsUtils
 import io.github.rwpp.graphics.WorldGraphicsEnhancements
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.At
-import kim.der.asm.api.annotation.InjectionPoint
-import kim.der.asm.api.annotation.Redirect
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.At
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.Redirect
 import kotlin.math.ceil
 
 /** Avoids the game's 2,000-patch abort when enhanced rendering exposes a very large tiled panel. */

@@ -8,9 +8,12 @@
 package io.github.rwpp.api.game.mode
 
 import com.corrodinggames.rts.game.units.WaypointType
+import com.corrodinggames.rts.gameFramework.CommandControllerCommand
 import com.corrodinggames.rts.gameFramework.GameObject
 import io.github.rwpp.api.event.GlobalEventChannel
 import io.github.rwpp.api.event.events.CommandQueueEvent
+import io.github.rwpp.api.event.events.SimulationBeforeTickEvent
+import io.github.rwpp.api.game.RwppRoomRules
 
 /**
  * Host-authoritative room rule for reclaim orders. Native commands remain the source of truth:
@@ -26,67 +29,53 @@ class RecyclingRulesMode(
     override val conflictsWith: Set<String> = emptySet(),
 ) : GameMode {
     override val requiresHostAuthority: Boolean = true
+    override val requiresRwppRoom: Boolean = true
     val disabledUnitNames: Set<String> = disabledUnitNames.map(::normalizeRecyclingUnitName)
         .filter(String::isNotBlank)
         .toSet()
+
+    init { RwppRoomRules.validateUnits(this.disabledUnitNames) }
 
     override fun onEnable(context: GameModeContext) {
         if (!disableAllRecycling && disabledUnitNames.isEmpty()) return
 
         GlobalEventChannel.filter(CommandQueueEvent::class).subscribeAlways(context.eventOwner) { event ->
-            if (!context.session.hasNativeAuthority()) return@subscribeAlways
-
-            val command = event.command
-            val waypoint = command.waypoint
-            val reclaimWaypoint = waypoint?.type == WaypointType.reclaim
-            val actionId = command.actionId?.getId()
-            val isReclaimAction = actionId == RECLAIM_TARGET_ACTION_ID
-            if (!reclaimWaypoint && !isReclaimAction) return@subscribeAlways
-            if (disableAllRecycling) {
-                event.cancel()
-                return@subscribeAlways
-            }
-            if (disabledUnitNames.isEmpty()) return@subscribeAlways
-
-            val actionTargetName = runCatching {
-                command.targetUnit?.getUnitTypeInterface()?.internalName
-            }.getOrNull()
-            val waypointTargetName = if (!reclaimWaypoint) {
-                null
-            } else {
-                runCatching {
-                    waypoint?.targetUnit?.getUnitTypeInterface()?.internalName ?: run {
-                        // Network-decoded Waypoints retain only the target ID until issueCommand().
-                        // Resolve through the same native lookup without mutating the Waypoint.
-                        val targetId = waypoint?.unitId ?: -1L
-                        if (targetId >= 0L) {
-                            GameObject.getUnitFromId(targetId, true)?.getUnitTypeInterface()?.internalName
-                        } else null
-                    }
-                }.getOrNull()
-            }
-
-            // Network-decoded waypoints retain only the target ID until issueCommand(). Resolve
-            // through the native lookup without mutation. A c_2 target action can also arrive
-            // without a resolvable target unit, so both native reclaim forms fail closed.
-            val unresolvedReclaimTarget =
-                (reclaimWaypoint && waypointTargetName == null) ||
-                        (isReclaimAction && actionTargetName == null)
-
-            if (
-                shouldCancelRecyclingCommand(
-                    actionId = actionId,
-                    isReclaimWaypoint = reclaimWaypoint,
-                    disableAllRecycling = disableAllRecycling,
-                    disabledUnitNames = disabledUnitNames,
-                    actionTargetName = actionTargetName,
-                    waypointTargetName = waypointTargetName,
-                    reclaimTargetUnresolved = unresolvedReclaimTarget,
-                )
-            ) {
-                event.cancel()
-            }
+            if (context.session.hasNativeAuthority() && blocks(event.command)) event.cancel()
         }
+        GlobalEventChannel.filter(SimulationBeforeTickEvent::class).subscribeAlways(context.eventOwner) { event ->
+            val engine = event.engine
+            if (engine.networkEngine.networked || !context.session.hasNativeAuthority(engine)) return@subscribeAlways
+            engine.commandController.localPendingCommands.removeAll { it is CommandControllerCommand && blocks(it) }
+        }
+    }
+
+    private fun blocks(command: CommandControllerCommand): Boolean {
+        val waypoint = command.waypoint
+        val reclaimWaypoint = waypoint?.type == WaypointType.reclaim
+        val actionId = command.actionId?.getId()
+        val isReclaimAction = actionId == RECLAIM_TARGET_ACTION_ID
+        if (!reclaimWaypoint && !isReclaimAction) return false
+        if (disableAllRecycling) return true
+        if (disabledUnitNames.isEmpty()) return false
+
+        val actionTargetName = runCatching {
+            command.targetUnit?.getUnitTypeInterface()?.internalName
+        }.getOrNull()
+        val waypointTargetName = if (reclaimWaypoint && waypoint != null) runCatching {
+            // Network-decoded waypoints may only carry a target ID at this point.
+            (waypoint.targetUnit ?: waypoint.unitId.takeIf { it >= 0L }?.let { GameObject.getUnitFromId(it, true) })
+                ?.getUnitTypeInterface()?.internalName
+        }.getOrNull() else null
+        return shouldCancelRecyclingCommand(
+            actionId = actionId,
+            isReclaimWaypoint = reclaimWaypoint,
+            disableAllRecycling = disableAllRecycling,
+            disabledUnitNames = disabledUnitNames,
+            actionTargetName = actionTargetName,
+            waypointTargetName = waypointTargetName,
+            reclaimTargetUnresolved = (reclaimWaypoint && waypointTargetName == null) ||
+                    (isReclaimAction && actionTargetName == null),
+        )
     }
 
     companion object {

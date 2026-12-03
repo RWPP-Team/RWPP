@@ -287,6 +287,7 @@ class ResourceBrowserScreen : Screen {
                                             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                                     ) {
                                         AsyncImage(
+                                            imageLoader = io.github.rwpp.coil.rwppImageLoader(),
                                             model = info.imageUrl,
                                             contentDescription = null,
                                             modifier = Modifier.fillMaxSize()

@@ -6,8 +6,8 @@ import io.github.rwpp.graphics.WorldTextureFrame
 import io.github.rwpp.graphics.worldSceneMaterialPixel
 import io.github.rwpp.mixin.graphics.WorldCanvasTextureMixin
 import io.github.rwpp.mixin.graphics.WorldWaterSurfaceDrawMixin
-import kim.der.asm.AsmRegistry
-import kim.der.asm.transformer.AsmProcessor
+import kim.der.relaycn.asm.AsmRegistry
+import kim.der.relaycn.asm.transformer.AsmProcessor
 import org.jetbrains.skia.RuntimeEffect
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.tree.ClassNode
@@ -29,7 +29,7 @@ class WorldCanvasPipelineTest : DesktopComposeGraphicsTest() {
                 it.owner == "io/github/rwpp/mixin/graphics/UnitAppearanceJavaCanvasMixin"
             })
             assertFalse(
-                calls.any { it.owner == "kim/der/asm/api/annotation/Operation" },
+                calls.any { it.owner == "kim/der/relaycn/asm/api/annotation/Operation" },
                 "Every sprite must retain a direct native fast path"
             )
         } finally {

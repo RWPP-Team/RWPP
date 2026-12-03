@@ -12,7 +12,7 @@ import android.graphics.Rect
 import android.graphics.RectF
 import com.corrodinggames.rts.gameFramework.render.BitmapOrTexture
 import io.github.rwpp.graphics.*
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 
 /** Final Canvas sampling covers cached terrain, units and buildings, not just MapLayer source tiles. */
 @AsmMixin("com/corrodinggames/rts/gameFramework/render/CanvasDirect")

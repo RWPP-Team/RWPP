@@ -33,10 +33,13 @@ import androidx.compose.ui.unit.sp
 import com.corrodinggames.rts.game.Team
 import com.corrodinggames.rts.game.ai.AI
 import com.corrodinggames.rts.game.units.UnitTypeInterface
+import com.corrodinggames.rts.gameFramework.GameEngine
+import com.corrodinggames.rts.gameFramework.mod.Mod
 import com.corrodinggames.rts.gameFramework.network.GameSetupMapType
 import io.github.rwpp.AppContext
 import io.github.rwpp.LocalWindowManager
 import io.github.rwpp.api.config.ConfigIO
+import io.github.rwpp.api.coroutines.GameMainDispatcher
 import io.github.rwpp.api.coroutines.GameScope
 import io.github.rwpp.api.event.GlobalEventChannel
 import io.github.rwpp.api.event.events.RefreshUIEvent
@@ -48,7 +51,11 @@ import io.github.rwpp.api.game.mode.*
 import io.github.rwpp.api.game.sendChatMessageOrCommand
 import io.github.rwpp.api.game.team.*
 import io.github.rwpp.api.i18n.readI18n
+import io.github.rwpp.api.io.SizeUtils
 import io.github.rwpp.api.logging.logger
+import io.github.rwpp.api.net.RoomPublicationStatus
+import io.github.rwpp.api.util.calculateSize
+import io.github.rwpp.maxModSize
 import io.github.rwpp.config.RoomPreset
 import io.github.rwpp.config.RoomPresetPlayer
 import io.github.rwpp.config.Settings
@@ -68,9 +75,14 @@ import io.github.rwpp.widget.v2.*
 import io.github.rwpp.widget.v2.scrollbar.LazyColumnScrollbar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import org.koin.core.annotation.Single
+import java.io.File
 import kotlin.math.roundToInt
 
 private fun addRoomAi(
@@ -192,6 +204,7 @@ class BattleRoomScreen : Screen {
         }
 
         val players = remember(update) { room.getPlayers().sortedBy { it.team } }
+        val publicationStatus by game.roomPublicationStatus.collectAsState(initial = null)
         // A server may temporarily send blank or duplicate client IDs (notably for bots).
         // Keep lazy-row identity local to the actual Team object, independent of that handshake.
         val rosterIds = remember { java.util.IdentityHashMap<Team, Int>() }
@@ -274,11 +287,13 @@ class BattleRoomScreen : Screen {
             onDismissRequest = { banUnitVisible = false },
             lastSelectedUnits = selectedBanUnits,
             onSelectedUnits = { selectedUnits ->
-                selectedBanUnits = selectedUnits
                 val unitNames = selectedUnits.map(UnitTypeInterface::getInternalName).toSet()
                 GameScope.launch {
-                    if (unitNames.isEmpty()) room.gameModes.deactivate(BanUnitsMode.ID)
-                    else room.gameModes.replace(BanUnitsMode(unitNames))
+                    if (!room.isHost || !room.rwppOptions.value.exclusive) return@launch
+                    runCatching {
+                        if (unitNames.isEmpty()) room.gameModes.deactivate(BanUnitsMode.ID)
+                        else room.gameModes.replace(BanUnitsMode(unitNames))
+                    }.onSuccess { selectedBanUnits = selectedUnits }.onFailure { UI.showWarning(it.message.orEmpty()) }
                 }
             }
         )
@@ -381,10 +396,43 @@ class BattleRoomScreen : Screen {
                         var details by remember(room) {
                             mutableStateOf(readI18n("rwpp.multiplayer.room.loadingDetails"))
                         }
+                        var roomAddresses by remember(room, isHost, gameState.multiplayer) {
+                            mutableStateOf<RoomNetworkAddresses?>(null)
+                        }
+                        val publishedEndpoint = (publicationStatus as? RoomPublicationStatus.Published)?.endpoint
+                        LaunchedEffect(room, isHost, gameState.multiplayer, publishedEndpoint) {
+                            if (!gameState.multiplayer) return@LaunchedEffect
+                            while (isActive) {
+                                roomAddresses = readRoomNetworkAddresses(publishedEndpoint)
+                                delay(15_000)
+                            }
+                        }
                         LaunchedEffect(update) {
                             details = room.roomDetails().split("\n")
                                 .filter { !it.startsWith("Map:") && it.isNotBlank() }
                                 .joinToString("\n")
+                        }
+                        val status = roomAddresses?.let { addresses ->
+                            val ipv4 = addresses.ipv4.joinToString(", ").ifEmpty { readI18n("rwpp.multiplayer.room.addressUnavailable") }
+                            val ipv6 = addresses.ipv6.joinToString(", ").ifEmpty { readI18n("rwpp.multiplayer.room.addressUnavailable") }
+                            val key = if (addresses.local) "rwpp.multiplayer.room.localAddress" else "rwpp.multiplayer.room.remoteAddress"
+                            val nativeDetails = details.lineSequence().filterNot {
+                                addresses.local && it.startsWith("Local IP address:")
+                            }
+                            (sequenceOf(readI18n(key, "IPv4", ipv4), readI18n(key, "IPv6", ipv6)) + nativeDetails)
+                                .joinToString("\n")
+                        } ?: details
+                        val publication = when (val current = publicationStatus) {
+                            null -> null
+                            is RoomPublicationStatus.Published -> readI18n("rwpp.multiplayer.ipv6.published", current.endpoint)
+                            RoomPublicationStatus.Paused -> readI18n("rwpp.multiplayer.ipv6.paused")
+                            RoomPublicationStatus.NoPublicIpv6 -> readI18n("rwpp.multiplayer.ipv6.noPublicInterface")
+                            RoomPublicationStatus.Ipv6DnsUnavailable -> readI18n("rwpp.multiplayer.ipv6.dnsUnavailable")
+                            RoomPublicationStatus.Ipv6ConnectionUnavailable -> readI18n("rwpp.multiplayer.ipv6.connectionUnavailable")
+                            RoomPublicationStatus.SourceAddressRejected -> readI18n("rwpp.multiplayer.ipv6.sourceRejected")
+                            RoomPublicationStatus.RegistrationRejected -> readI18n("rwpp.multiplayer.ipv6.registrationRejected")
+                            RoomPublicationStatus.Limited -> readI18n("rwpp.multiplayer.ipv6.limited")
+                            RoomPublicationStatus.Connecting, RoomPublicationStatus.Retrying -> null
                         }
                         RoomMapPane(
                             modifier = if (compact) Modifier.fillMaxWidth()
@@ -393,7 +441,7 @@ class BattleRoomScreen : Screen {
                             mapPreview = { AeroMapPreview(selectedMap, true) },
                             mapType = remember(update, selectedMap) { room.mapType }.displayName,
                             mapName = displayMapName,
-                            details = details,
+                            details = if (publication == null) status else "$publication\n$status",
                             isHost = isHost,
                             sectorInfoLabel = "SECTOR INFO",
                             hostAccessLabel = readI18n("rwpp.multiplayer.room.hostAccess"),
@@ -879,6 +927,29 @@ class BattleRoomScreen : Screen {
         }
         var sharedControl by remember { mutableStateOf(room.sharedControl) }
         var allowSpectators by remember { mutableStateOf(room.allowSpectators) }
+        val rwppOptions by room.rwppOptions.collectAsState()
+        val advertisedOptions by room.advertisedRoomOptions.collectAsState()
+        val canConfigureRwppRoom = room.isHost && rwppOptions.exclusive
+        var disableSurrender by remember(room) { mutableStateOf(rwppOptions.rules.surrenderDisabled) }
+        val canConfigureRwppNetworking = canConfigureRwppRoom && rwppOptions.hybridSync
+        val canConfigureScriptedInput = room.canConfigureScriptedInputLimit
+        var limitScriptedInput by remember(room, rwppOptions.limitScriptedInput) {
+            mutableStateOf(rwppOptions.limitScriptedInput)
+        }
+        val relayHost = GameEngine.getInstance()?.networkEngine?.usingRelayServer == true
+        val modsEnabled = canConfigureRwppNetworking && !relayHost && GameEngine.getInstance()?.networkEngine?.modsEnabled == true
+        var modSize by remember(room, visible, modsEnabled) { mutableStateOf<Long?>(null) }
+        LaunchedEffect(visible, modsEnabled) {
+            if (!visible || !modsEnabled) return@LaunchedEffect
+            val sources = withContext(GameMainDispatcher) {
+                GameEngine.getInstance().modManager.refreshModList().filterIsInstance<Mod>()
+                    .filter { it.isEnabled }
+                    .map { it.sourcePath ?: it.path.orEmpty() }
+            }
+            modSize = withContext(Dispatchers.IO) {
+                sources.sumOf { path -> runCatching { File(path).calculateSize() }.getOrDefault(0L) }
+            }
+        }
         var teamLock by remember { mutableStateOf(room.teamLock) }
         var fogMode by remember { mutableStateOf(room.fogMode) }
         var startingUnits by remember { mutableIntStateOf(room.startingUnits) }
@@ -899,7 +970,12 @@ class BattleRoomScreen : Screen {
             mutableStateOf(existingRecyclingMode?.disableAllRecycling ?: false)
         }
         var showPresetPanel by remember { mutableStateOf(false) }
-        val baseGameModes = remember { GameModes.registry.all().filter { it.kind == GameModeKind.BASE } }
+        val baseGameModes = remember(rwppOptions.exclusive, rwppOptions.aoiEnabled) {
+            GameModes.registry.all().filter {
+                rwppOptions.exclusive && it.kind == GameModeKind.BASE &&
+                    (!rwppOptions.aoiEnabled || it.id == SkirmishGameMode.ID)
+            }
+        }
         var baseGameMode by remember {
             mutableStateOf(room.gameModes.activeModes.firstOrNull { it.kind == GameModeKind.BASE })
         }
@@ -973,6 +1049,8 @@ class BattleRoomScreen : Screen {
                                         recyclingDisabled = disableRecycling,
                                         recyclingDisabledUnits = selectedRecyclingUnits.map { it.internalName },
                                         holdFireDisabled = disableHoldFire,
+                                        surrenderDisabled = canConfigureRwppRoom && disableSurrender,
+                                        limitScriptedInput = canConfigureScriptedInput && limitScriptedInput,
                                     )
                                     val previous = clientSettings.roomPresets
                                     val next = previous.filterNot { it.name.equals(name, ignoreCase = true) } + preset
@@ -1015,6 +1093,8 @@ class BattleRoomScreen : Screen {
                                             gameSpeed = preset.gameSpeed
                                             disableRecycling = preset.recyclingDisabled
                                             disableHoldFire = preset.holdFireDisabled
+                                            disableSurrender = preset.surrenderDisabled
+                                            limitScriptedInput = preset.limitScriptedInput
                                             onRecyclingUnitsChanged(
                                                 game.getAllUnitTypes().filter {
                                                     it.internalName in preset.recyclingDisabledUnits
@@ -1071,6 +1151,60 @@ class BattleRoomScreen : Screen {
                         modifier = Modifier.weight(1f).fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        if (canConfigureScriptedInput || rwppOptions.hybridSync) item {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                AeroToggleTile(
+                                    label = readI18n("rwpp.multiplayer.room.limitScriptedInput"),
+                                    checked = if (canConfigureScriptedInput) limitScriptedInput else rwppOptions.limitScriptedInput,
+                                    onCheckedChange = { limitScriptedInput = it },
+                                    enabled = canConfigureScriptedInput,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Text(
+                                    text = readI18n("rwpp.multiplayer.room.limitScriptedInputHelp"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        if (canConfigureRwppNetworking) {
+                            if (!relayHost) item {
+                                val size = modSize
+                                AeroToggleTile(
+                                    label = if (size != null && size > maxModSize) {
+                                        readI18n(
+                                            "rwpp.multiplayer.transferModDisabled",
+                                            SizeUtils.byteToMB(size),
+                                            SizeUtils.byteToMB(maxModSize),
+                                        )
+                                    } else readI18n("rwpp.multiplayer.transferMod"),
+                                    checked = advertisedOptions.canTransferMod,
+                                    enabled = modsEnabled &&
+                                        (advertisedOptions.canTransferMod || (size != null && size <= maxModSize)),
+                                    onCheckedChange = { enabled ->
+                                        GameScope.launch {
+                                            runCatching { room.setModTransferEnabled(enabled, size?.toInt() ?: 0) }
+                                                .onFailure { UI.showWarning(it.message.orEmpty()) }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            item {
+                                AeroToggleTile(
+                                    label = readI18n("rwpp.multiplayer.aoi"),
+                                    checked = rwppOptions.aoiEnabled,
+                                    onCheckedChange = { enabled ->
+                                        GameScope.launch {
+                                            runCatching { room.setAoiEnabled(enabled) }
+                                                .onFailure { UI.showWarning(it.message.orEmpty()) }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+
                         item {
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1208,15 +1342,6 @@ class BattleRoomScreen : Screen {
                                     label = readI18n("rwpp.multiplayer.room.maxPlayer"),
                                     valueFormat = { formatRoomMaxPlayerCount(it) },
                                 )
-                                if (room.isHost) {
-                                    AeroSettingSlider(
-                                        label = readI18n("rwpp.multiplayer.room.gameSpeed"),
-                                        value = gameSpeed,
-                                        onValueChange = { gameSpeed = (it.coerceIn(0f, 5f) * 20f).roundToInt() / 20f },
-                                        valueRange = 0f..5f,
-                                        valueFormat = { "${"%.2f".format(it)}x" },
-                                    )
-                                }
                             }
                         }
 
@@ -1251,12 +1376,15 @@ class BattleRoomScreen : Screen {
                             }
                         }
 
-                        if (room.isHost) {
+                        if (canConfigureRwppRoom) {
                             item {
                                 AeroDropdownMenu(
                                     label = readI18n("rwpp.multiplayer.room.gameMode"),
                                     items = listOf(readI18n("rwpp.multiplayer.room.gameModeFromMap")) +
-                                            baseGameModes.map { it.displayName },
+                                            baseGameModes.map { mode ->
+                                                if (mode.id.startsWith("rwpp:connected-map-")) readI18n("rwpp.multiplayer.room.${mode.id.substringAfter(':')}")
+                                                else mode.displayName
+                                            },
                                     selectedIndex = baseGameModes.indexOfFirst { it.id == baseGameMode?.id } + 1,
                                     onItemSelected = { baseGameMode = baseGameModes.getOrNull(it - 1) },
                                 )
@@ -1269,10 +1397,23 @@ class BattleRoomScreen : Screen {
                             }
                             item {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    AeroSettingSlider(
+                                        label = readI18n("rwpp.multiplayer.room.gameSpeed"),
+                                        value = gameSpeed,
+                                        onValueChange = { gameSpeed = (it.coerceIn(0f, 5f) * 20f).roundToInt() / 20f },
+                                        valueRange = 0f..5f,
+                                        valueFormat = { "${"%.2f".format(it)}x" },
+                                    )
                                     AeroToggleTile(
                                         label = readI18n("rwpp.multiplayer.room.disableHoldFire"),
                                         checked = disableHoldFire,
                                         onCheckedChange = { disableHoldFire = it },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    AeroToggleTile(
+                                        label = readI18n("rwpp.multiplayer.room.disableSurrender"),
+                                        checked = disableSurrender,
+                                        onCheckedChange = { disableSurrender = it },
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                     AeroToggleTile(
@@ -1327,10 +1468,15 @@ class BattleRoomScreen : Screen {
                                         teamLock,
                                         teamMode
                                     )
-                                    val selectedBase = baseGameMode
-                                    if (room.isHost) {
+                                    val selectedBase = baseGameMode?.takeIf { it in baseGameModes }
+                                    if (room.canConfigureScriptedInputLimit) {
+                                        room.setScriptedInputLimit(limitScriptedInput)
+                                    }
+                                    if (room.isHost && room.rwppOptions.value.exclusive) runCatching {
                                         if (disableHoldFire) room.gameModes.replace(DisableHoldFireMode)
                                         else room.gameModes.deactivate(DisableHoldFireMode.ID)
+                                        if (disableSurrender) room.gameModes.replace(DisableSurrenderMode)
+                                        else room.gameModes.deactivate(DisableSurrenderMode.ID)
                                         if (selectedBase == null) {
                                             room.gameModes.activeModes.filter { it.kind == GameModeKind.BASE }
                                                 .forEach { room.gameModes.deactivate(it.id) }
@@ -1350,7 +1496,7 @@ class BattleRoomScreen : Screen {
                                         } else if (room.gameModes.activeModes.any { it.id == RecyclingRulesMode.ID }) {
                                             room.gameModes.deactivate(RecyclingRulesMode.ID)
                                         }
-                                    }
+                                    }.onFailure { UI.showWarning(it.message.orEmpty()) }
                                 }
                                 dismiss()
                             }

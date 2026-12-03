@@ -7,9 +7,9 @@
 
 package io.github.rwpp.mixin.replay
 
-import kim.der.asm.api.annotation.Accessor
-import kim.der.asm.api.annotation.AddInterface
-import kim.der.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.Accessor
+import kim.der.relaycn.asm.api.annotation.AddInterface
+import kim.der.relaycn.asm.api.annotation.AsmMixin
 
 @AsmMixin("com/corrodinggames/rts/game/RWGameEngine")
 @AddInterface("io/github/rwpp/game/nativeaccess/NativeReplaySeekAccess")

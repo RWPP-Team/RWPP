@@ -28,7 +28,12 @@ fun File.calculateSize(): Long {
 }
 
 @JvmOverloads
-fun File.zipFolderToByte(maxBytes: Int = Int.MAX_VALUE): ByteArray {
+fun File.zipFolderToByte(maxBytes: Int = Int.MAX_VALUE): ByteArray = zipFolderToByte(maxBytes) { true }
+
+internal fun File.zipFolderToByte(maxBytes: Int, include: (String) -> Boolean): ByteArray =
+    boundedZipBytes(maxBytes) { zip -> zipRecursive(this, Paths.get(absolutePath), zip, include) }
+
+internal fun boundedZipBytes(maxBytes: Int, writeEntries: (ZipOutputStream) -> Unit): ByteArray {
     require(maxBytes > 0)
     val byteOut = object : ByteArrayOutputStream(minOf(1024 * 1024, maxBytes)) {
         override fun write(value: Int) {
@@ -41,19 +46,20 @@ fun File.zipFolderToByte(maxBytes: Int = Int.MAX_VALUE): ByteArray {
             super.write(bytes, offset, length)
         }
     }
-    ZipOutputStream(byteOut).use { zip -> zipRecursive(this, Paths.get(this.absolutePath), zip) }
+    ZipOutputStream(byteOut).use(writeEntries)
     return byteOut.toByteArray()
 }
 
-private fun zipRecursive(sourceFile: File, base: Path, zip: ZipOutputStream) {
+private fun zipRecursive(sourceFile: File, base: Path, zip: ZipOutputStream, include: (String) -> Boolean) {
     if (sourceFile.isDirectory) {
         val fileList = sourceFile.listFiles() ?: return
         for (file in fileList) {
-            zipRecursive(file, base, zip)
+            zipRecursive(file, base, zip, include)
         }
     } else {
-        val entryName = base.relativize(Paths.get(sourceFile.absolutePath)).toString()
-        zip.putNextEntry(ZipEntry(entryName.replace("\\", "/")))
+        val entryName = base.relativize(Paths.get(sourceFile.absolutePath)).toString().replace('\\', '/')
+        if (!include(entryName)) return
+        zip.putNextEntry(ZipEntry(entryName))
         sourceFile.inputStream().use { it.copyTo(zip) }
         zip.closeEntry()
     }

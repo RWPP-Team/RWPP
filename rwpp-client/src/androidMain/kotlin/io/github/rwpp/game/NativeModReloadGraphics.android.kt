@@ -11,9 +11,9 @@ import android.os.Looper
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.core.os.HandlerCompat
 import com.corrodinggames.rts.gameFramework.GameEngine
-import coil3.SingletonImageLoader
 import io.github.rwpp.api.coroutines.GameMainDispatcher
 import io.github.rwpp.api.i18n.readI18n
+import io.github.rwpp.coil.RwppImageLoader
 import io.github.rwpp.graphics.ActionImages
 
 internal actual suspend fun <T> runNativeModWork(reloadData: Boolean, action: () -> T): T =
@@ -39,7 +39,7 @@ internal actual fun reloadNativeMods(engine: GameEngine) {
     if (engine.gameJustLoaded) engine.updateGame()
     synchronized(engine.renderLock) {
         ActionImages.clear()
-        SingletonImageLoader.get(engine.context.applicationContext).memoryCache?.clear()
+        RwppImageLoader.clearMemoryCache()
         engine.modManager.reloadModDataInternal(false, false)
     }
 }

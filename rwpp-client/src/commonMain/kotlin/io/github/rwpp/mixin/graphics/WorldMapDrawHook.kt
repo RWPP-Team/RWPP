@@ -8,10 +8,10 @@
 package io.github.rwpp.mixin.graphics
 
 import io.github.rwpp.graphics.drawNativeMap
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.At
-import kim.der.asm.api.annotation.InjectionPoint
-import kim.der.asm.api.annotation.Redirect
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.At
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.Redirect
 import com.corrodinggames.rts.game.map.Map as NativeMap
 
 @AsmMixin("com/corrodinggames/rts/game/RWGameEngine")

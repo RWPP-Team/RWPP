@@ -7,7 +7,7 @@
 
 package io.github.rwpp.mixin.game
 
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 
 /** Shared Team state bridge used by both the Android and desktop clients. */
 @AsmMixin("com/corrodinggames/rts/game/Team")

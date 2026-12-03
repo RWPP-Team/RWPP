@@ -20,6 +20,7 @@ import com.corrodinggames.rts.game.units.buildings.FactoryBuildQueue
 import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.gui.InterfaceEngine
 import io.github.rwpp.api.coroutines.GameScope
+import io.github.rwpp.api.game.impl.RwppCommandOperation
 import io.github.rwpp.logic.GameVisualSettings
 import kotlinx.coroutines.launch
 import java.util.WeakHashMap
@@ -112,10 +113,11 @@ internal object AdvancedRally {
                     // Send the first point through the native rally command. It takes effect at
                     // the usual lockstep boundary and remains useful in saves and ordinary clients.
                     current.points.firstOrNull()?.let { first ->
-                        ui.getPlayerCommand().apply {
+                        val command = ui.getPlayerCommand().apply {
                             factories.forEach(::addUnit)
                             setFactoryRallyPoint(PointF(first.x, first.y))
                         }
+                        RwppCommandOperation.RallyRoute.track(listOf(command))
                     }
                 }
                 ui.cancelActiveAction()
@@ -168,7 +170,7 @@ internal object AdvancedRally {
                 return@launch
             }
             val count = minOf(points.size - 1, NATIVE_WAYPOINT_CAPACITY - unit.waypointCount)
-            for (index in 1..count) {
+            val commands = (1..count).map { index ->
                 val point = points[index]
                 engine.interfaceEngine.getPlayerCommand().apply {
                     addUnit(unit)
@@ -179,6 +181,7 @@ internal object AdvancedRally {
                     pathfindingQueued = true
                 }
             }
+            RwppCommandOperation.RallyRoute.track(commands)
         }
     }
 

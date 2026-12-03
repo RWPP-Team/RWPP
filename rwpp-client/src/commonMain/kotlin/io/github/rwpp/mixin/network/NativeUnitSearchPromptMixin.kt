@@ -14,10 +14,10 @@ import io.github.rwpp.api.i18n.readI18n
 import io.github.rwpp.ui.UI
 import io.github.rwpp.utils.isNativeUnitSearchPrompt
 import io.github.rwpp.utils.nativePromptText
-import kim.der.asm.api.annotation.AsmInject
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.CallbackInfo
-import kim.der.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.AsmInject
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.CallbackInfo
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
 import kotlinx.coroutines.launch
 
 /** Every native prompt uses one extension-owned surface and retains the original protocol callback. */

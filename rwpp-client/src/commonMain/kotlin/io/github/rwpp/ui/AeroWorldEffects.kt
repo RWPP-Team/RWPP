@@ -71,7 +71,7 @@ internal fun GameScreen.AeroWorldEffects() {
     val empty = remember { WorldVisuals() }
     AeroWorldEffectSurface(
         if (nativeWorldCanvas) empty else snapshot,
-        presentation = presentation.frame, selectionOverlay = presentation.selectionOverlay,
+        presentation = presentation.frame,
     )
 }
 
@@ -79,11 +79,20 @@ internal fun GameScreen.AeroWorldEffects() {
 internal fun AeroWorldEffectSurface(
     snapshot: WorldVisuals, modifier: Modifier = Modifier,
     presentation: State<WorldVisuals?>? = null,
-    selectionOverlay: State<AeroSelectionOverlayFrame?>? = null,
 ) {
     val text = rememberTextMeasurer(cacheSize = 256)
     val accent = MaterialTheme.colorScheme.primary
     val density = androidx.compose.ui.platform.LocalDensity.current
+    val brackets = remember { AeroSelectionBracketBatch() }
+    val bars = remember { AeroUnitBarBatch() }
+    val ranges = remember { AeroRangeContourRenderer(AeroRangeLayer()) }
+    val rangeShader = remember { WorldRangeShaderBinding() }
+    val latestFrame = rememberUpdatedState { presentation?.value ?: snapshot }
+    DisposableEffect(ranges, rangeShader, density) {
+        val binding = rangeShader.register(density) { latestFrame.value() }
+        onDispose { binding.close(); ranges.clear() }
+    }
+    val groupNumbers = remember(text, density) { AeroUnitGroupNumbers(text) }
     val damageStyle = remember(density) {
         TextStyle(
             color = Color(0xffffc18b), fontSize = 13.sp,
@@ -94,7 +103,8 @@ internal fun AeroWorldEffectSurface(
         )
     }
     WorldCanvas(modifier.fillMaxSize(), isActive = {
-        (presentation?.value ?: snapshot).hasWorldCanvasEffects
+        val frame = presentation?.value ?: snapshot
+        frame.hasWorldCanvasEffectsBesidesRanges || frame.ranges.isNotEmpty() && !rangeShader.drew(frame)
     }) {
         // Observe the native render-phase snapshot in draw, so HUD re-layout/recomposition
         // cannot pin world-space effects to an old update-phase camera while panning.
@@ -112,14 +122,19 @@ internal fun AeroWorldEffectSurface(
         // therefore has to stay inside a bounded multiple of the viewport.
         val maxScreenExtent = max(size.width, size.height) * 4f
         fun finite(value: Float) = value.isFinite() && abs(value) <= maxScreenExtent
-        fun project(point: Offset) = Offset(
+        val viewCenter = frame.camera + Offset(frame.width / (2f * frame.zoom), frame.height / (2f * frame.zoom))
+        fun projectRaw(point: Offset) = Offset(
             (point.x - frame.camera.x) * frame.zoom * sx,
             (point.y - frame.camera.y) * frame.zoom * sy
         )
-        drawAeroRangeContours(
-            frame.ranges, frame.camera, frame.zoom, frame.width, frame.height,
-            frame.phase, frame.detailedRangeStyle
-        )
+        fun project(point: Offset) = projectRaw(frame.mapPeriods.imageNear(point, viewCenter))
+        val seamMargin = 32.dp.toPx() / frame.zoom
+        val worldView = Rect(frame.camera.x - seamMargin, frame.camera.y - seamMargin,
+            frame.camera.x + frame.width / frame.zoom + seamMargin,
+            frame.camera.y + frame.height / frame.zoom + seamMargin)
+        if (!rangeShader.drew(frame)) {
+            ranges.draw(this, frame.ranges, frame.camera, frame.zoom, frame.width, frame.height, frame.detailedRangeStyle)
+        }
         if (frame.collisionBounds.isNotEmpty()) {
             val color = Color(0xdcffd24b)
             val stroke = Stroke(1.5.dp.toPx())
@@ -143,22 +158,33 @@ internal fun AeroWorldEffectSurface(
         if (frame.targetLines.isNotEmpty()) {
             val viewport = Rect(Offset.Zero, size)
             frame.targetLines.forEach { (origin, target) ->
-                val from = project(origin)
-                val to = project(target)
-                if (finite(from.x) && finite(from.y) && finite(to.x) && finite(to.y)) {
-                    clipAeroSegment(from, to, viewport)?.let { (start, end) ->
-                        drawLine(Color(0xccff775c), start, end, 1.5.dp.toPx())
+                frame.mapPeriods.forEachSegment(origin, target, worldView) { originImage, targetImage ->
+                    val from = projectRaw(originImage)
+                    val to = projectRaw(targetImage)
+                    if (finite(from.x) && finite(from.y) && finite(to.x) && finite(to.y)) {
+                        clipAeroSegment(from, to, viewport)?.let { (start, end) ->
+                            drawLine(Color(0xccff775c), start, end, 1.5.dp.toPx())
+                        }
                     }
                 }
             }
         }
-        frame.orders.forEach { order ->
-            val to = project(order.to)
+        val orders = if (!frame.mapPeriods.active) frame.orders else buildList {
+            for (order in frame.orders) frame.mapPeriods.forEachSegment(order.from, order.to, worldView) { from, to ->
+                val shift = to - order.to
+                add(order.copy(from = from, to = to, grid = order.grid?.let { grid ->
+                    grid.copy(left = grid.left + shift.x, right = grid.right + shift.x,
+                        top = grid.top + shift.y, bottom = grid.bottom + shift.y)
+                }))
+            }
+        }
+        orders.forEach { order ->
+            val to = projectRaw(order.to)
             if (!to.x.isFinite() || !to.y.isFinite()) return@forEach
             val margin = max(32.dp.toPx(), order.radius * frame.zoom * max(sx, sy))
                 .takeIf { it.isFinite() }?.coerceAtMost(maxScreenExtent) ?: 32.dp.toPx()
             val viewport = Rect(-margin, -margin, size.width + margin, size.height + margin)
-            val rawFrom = project(order.from)
+            val rawFrom = projectRaw(order.from)
             if (!rawFrom.x.isFinite() || !rawFrom.y.isFinite()) return@forEach
             val segment = clipAeroSegment(rawFrom, to, viewport) ?: return@forEach
             val from = segment.first
@@ -212,8 +238,8 @@ internal fun AeroWorldEffectSurface(
                     if (grid != null) {
                         // Draw over the native green squares with the same world-space bounds,
                         // keeping one Aero outline per tile.
-                        val topLeft = project(Offset(grid.left, grid.top))
-                        val bottomRight = project(Offset(grid.right, grid.bottom))
+                        val topLeft = projectRaw(Offset(grid.left, grid.top))
+                        val bottomRight = projectRaw(Offset(grid.right, grid.bottom))
                         if (!finite(topLeft.x) || !finite(topLeft.y) ||
                             !finite(bottomRight.x) || !finite(bottomRight.y)
                         ) return@forEach
@@ -330,95 +356,16 @@ internal fun AeroWorldEffectSurface(
             val label = text.measure(aeroDamageLabel(number.amount), damageStyle)
             drawText(label, topLeft = p - Offset(label.size.width / 2f, label.size.height.toFloat()), alpha = fade)
         }
-        frame.selected.forEach { unit ->
-            val p = project(unit.center)
-            if (!p.x.isFinite() || !p.y.isFinite()) return@forEach
-            val r = (unit.radius * frame.zoom * min(sx, sy)).coerceAtLeast(8.dp.toPx())
-            if (!r.isFinite() || r > maxScreenExtent) return@forEach
-            val bounds = nativeUnitHealthBarBounds(
-                p, unit.barRadius, frame.zoom, sx, sy,
-                unit.barScaledDown, unit.barMini
-            )
-            if (!bounds.left.isFinite() || !bounds.top.isFinite() ||
-                !bounds.right.isFinite() || !bounds.bottom.isFinite() ||
-                !bounds.width.isFinite() || !bounds.height.isFinite()
-            ) return@forEach
-            val selectionOutside = p.x + r < 0 || p.x - r > size.width || p.y + r < 0 || p.y - r > size.height
-            val barOutside = bounds.right < 0 || bounds.left > size.width || bounds.top > size.height ||
-                    bounds.bottom + 20f * max(1f, frame.zoom) * sy < 0
-            if (selectionOutside && barOutside) return@forEach
-            val arm = (r * 0.36f).coerceIn(4.dp.toPx(), 12.dp.toPx())
-            if (unit.selected || unit.hovered || unit.glowHighlight) for (x in -1..1 step 2) for (y in -1..1 step 2) {
-                val corner = p + Offset(x * r, y * r)
-                val width = if (unit.glowHighlight) 2.dp.toPx() else 1.5.dp.toPx()
-                // Native paints a selected unit of another team with the ally colour.
-                drawLine(unit.selectionColor, corner, corner - Offset(x * arm, 0f), width)
-                drawLine(unit.selectionColor, corner, corner - Offset(0f, y * arm), width)
-            }
-            // A modded unit can report an unbounded radius. Clamp the health-bar width so a
-            // single sample can never turn the overlay into a screen-sized filled rectangle.
-            val w = if (bounds.width.isFinite()) bounds.width.coerceIn(0f, size.width * 4f) else 0f
-            val origin = bounds.topLeft
-            val barScale = if (!unit.barScaledDown && frame.zoom < 1f) 1f else frame.zoom
-            val rowScale = barScale * sy
-            var barY = origin.y
-            if (unit.healthVisible) {
-                val fillHeight = if (unit.barMini) bounds.height else 3f * rowScale
-                drawRect(Color.Black.copy(alpha = 0.65f), origin, Size(w, bounds.height))
-                val filledWidth = w * unit.hp
-                if (unit.trail > unit.hp) {
-                    drawRect(
-                        Color(0xffffc66b), origin + Offset(filledWidth, 0f),
-                        Size(w * (unit.trail - unit.hp), fillHeight),
-                    )
-                }
-                val healthColor = if (unit.hp < 0.25f) Color(0xffff6565) else unit.color
-                drawRect(healthColor, origin, Size(filledWidth, fillHeight))
-                barY += 5f * rowScale
-            }
-            if (unit.transportCapacity > 0) {
-                // Aero replaces Unit.drawOverlay, which normally draws this slot grid after
-                // the health bar. Keep the native order, geometry and blue palette.
-                val capacity = unit.transportCapacity
-                val gridWidth = if (capacity > 10) w + 20f * rowScale else w
-                val cell = gridWidth / capacity
-                val fillWidth = (cell - 2f * rowScale).coerceAtLeast(1f)
-                val cellHeight = 3f * rowScale
-                val gridLeft = origin.x - (gridWidth - w) / 2f
-                val outline = Stroke((1f * rowScale).coerceAtLeast(0.5f))
-                for (slot in 0 until capacity) {
-                    val cellOrigin = Offset(gridLeft + slot * cell, barY)
-                    if (slot < unit.transportUsed) {
-                        drawRect(Color(0xF00000FF), cellOrigin, Size(fillWidth, cellHeight))
-                    }
-                    drawRect(Color(0x6E0000D2), cellOrigin, Size(fillWidth, cellHeight), style = outline)
-                }
-                barY += 5f * rowScale
-            }
-            if (unit.shieldVisible) {
-                drawRect(Color.Black.copy(alpha = 0.5f), Offset(origin.x, barY), Size(w, 3f * rowScale))
-                drawRect(Color(0xff64ccff), Offset(origin.x, barY), Size(w * unit.shield, 2f * rowScale))
-                barY += 4f * rowScale
-            }
-            for (index in 0..1) {
-                val amount = if (index == 0) unit.construction else unit.secondary
-                if (amount >= 0f) {
-                    val color = if (index == 0) Color(0xff72d8f5)
-                        else if (unit.secondaryRecharging) Color(0xff8b929b) else Color(0xffffcb74)
-                    drawRect(Color.Black.copy(alpha = 0.6f), Offset(origin.x, barY), Size(w, 3f * rowScale))
-                    drawRect(color, Offset(origin.x, barY), Size(w * amount.coerceIn(0f, 1f), 2f * rowScale))
-                    barY += 4f * rowScale
-                }
-            }
-        }
+        brackets.draw(this, frame, sx, sy)
+        bars.draw(this, frame.selected, frame.camera, frame.zoom, sx, sy, frame.mapPeriods, viewCenter)
         frame.production.forEach { item ->
             drawAeroProductionLabel(
                 item, project(item.center), item.radius * frame.zoom * min(sx, sy), text,
                 frame.pausedLabel, frame.waitingLabel
             )
         }
+        groupNumbers.draw(this, frame.unitGroups, frame.camera, Offset(frame.zoom * sx, frame.zoom * sy))
     }
-    AeroSelectionOverlayCanvas(modifier, snapshot, selectionOverlay, accent)
 }
 
 /** Request presentation of the latest native frame on the platform HUD surface. */

@@ -13,8 +13,8 @@ import io.github.rwpp.appKoin
 import io.github.rwpp.logic.hud.GameUiPauseState
 import io.github.rwpp.ui.UI
 import io.github.rwpp.ui.navigatorPausesGameplay
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.ModifyReturnValue
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.ModifyReturnValue
 
 /** Compose menus and mission briefings keep the single-player simulation paused. */
 @AsmMixin("com/corrodinggames/rts/game/RWGameEngine")

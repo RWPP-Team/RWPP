@@ -7,6 +7,7 @@
 
 package io.github.rwpp.api.game.mode
 
+import com.corrodinggames.rts.game.Team
 import io.github.rwpp.api.appKoin
 import io.github.rwpp.api.coroutines.GameScope
 import io.github.rwpp.api.event.EventOwner
@@ -47,6 +48,8 @@ interface GameMode : KoinComponent {
     /** Whether changing or applying this mode requires authority over the room's native game state. */
     val requiresHostAuthority: Boolean get() = false
 
+    val requiresRwppRoom: Boolean get() = false
+
     /** Native `map_info.type` identified by a base mode, if it has one. */
     val nativeMapInfoType: String? get() = null
 
@@ -72,7 +75,26 @@ class GameModeContext internal constructor(
     val session: GameModeSession,
     val eventOwner: EventOwner,
 ) {
+    private val matchResources = mutableListOf<AutoCloseable>()
+
+    init { eventOwner.own(AutoCloseable(::releaseMatchResources)) }
+
     fun <T : AutoCloseable> own(resource: T): T = eventOwner.own(resource)
+
+    /** Closes the resource when the current match returns to its lobby or the mode is disabled. */
+    fun <T : AutoCloseable> ownForMatch(resource: T): T {
+        synchronized(matchResources) { matchResources.add(resource) }
+        return resource
+    }
+
+    internal fun releaseMatchResources() {
+        val closing = synchronized(matchResources) { matchResources.asReversed().toList().also { matchResources.clear() } }
+        for (resource in closing) runCatching { resource.close() }
+            .onFailure { io.github.rwpp.api.logging.logger().warn("Could not close a game-mode match resource", it) }
+    }
+
+    fun registerRoomFeature(key: RoomFeatureKey, onAction: (Team, String) -> Unit = { _, _ -> }): HostedRoomFeature =
+        checkNotNull(gameRoom.features).register(key, eventOwner, onAction)
 
     fun onClose(action: () -> Unit) {
         eventOwner.own(AutoCloseable(action))

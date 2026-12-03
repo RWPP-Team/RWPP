@@ -7,12 +7,15 @@
 
 package io.github.rwpp.config
 
-
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import io.github.rwpp.api.config.Config
 import io.github.rwpp.game.building.BuildingPlanningBlueprintItem
 import io.github.rwpp.logic.selection.DEFAULT_SMART_SELECTION_EXTRA_BUILDER_TYPES
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import org.koin.core.annotation.Single
 
 @Serializable
@@ -117,10 +120,9 @@ data class Settings(
     @Volatile var unitAppearanceOutlineBrighteningEnabled: Boolean = false,
     var hideOriginalHud: Boolean = true,
     var hotkeyBindings: Map<String, String> = emptyMap(),
-    /** 0 follows native settings, 1 left button orders, 2 right button orders. */
-    var mouseOrderButton: Int = 0,
-    var mouseBuildConfirmButton: Int = 0,
-    var actionConfirmButtons: Map<String, Int> = emptyMap(),
+    @SerialName("mouseOrderButton") private var savedMouseOrderButton: Int = 0,
+    @SerialName("mouseBuildConfirmButton") private var savedMouseBuildConfirmButton: Int = 0,
+    @SerialName("actionConfirmButtons") private var savedActionConfirmButtons: Map<String, Int> = emptyMap(),
     /** One-time migration for RWPP hotkey defaults that changed after first release. */
     var hotkeyBindingsMigrationVersion: Int = 0,
     /** Match detail retention in days; zero disables automatic expiry. */
@@ -179,6 +181,32 @@ data class Settings(
      */
     var isFullscreen: Boolean = false,
 ) : Config {
+    @Transient private val mouseOrderButtonState = mutableIntStateOf(savedMouseOrderButton)
+    @Transient private val mouseBuildConfirmButtonState = mutableIntStateOf(savedMouseBuildConfirmButton)
+    @Transient private val actionConfirmButtonsState = mutableStateOf(savedActionConfirmButtons)
+
+    /** 0 follows native settings, 1 left button orders, 2 right button orders. */
+    var mouseOrderButton: Int
+        get() = mouseOrderButtonState.intValue
+        set(value) {
+            savedMouseOrderButton = value
+            mouseOrderButtonState.intValue = value
+        }
+
+    var mouseBuildConfirmButton: Int
+        get() = mouseBuildConfirmButtonState.intValue
+        set(value) {
+            savedMouseBuildConfirmButton = value
+            mouseBuildConfirmButtonState.intValue = value
+        }
+
+    var actionConfirmButtons: Map<String, Int>
+        get() = actionConfirmButtonsState.value
+        set(value) {
+            savedActionConfirmButtons = value
+            actionConfirmButtonsState.value = value
+        }
+
     companion object {
         val unitAttackRangeTypes = listOf("Never", "Land", "Air", "All")
     }

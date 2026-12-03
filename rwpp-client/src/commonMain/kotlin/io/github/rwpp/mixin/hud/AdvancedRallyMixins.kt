@@ -11,7 +11,7 @@ import com.corrodinggames.rts.game.units.buildings.FactoryBuildQueue
 import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.gui.InterfaceEngine
 import io.github.rwpp.game.hud.AdvancedRally
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 import com.corrodinggames.rts.game.units.Unit as GameUnit
 
 private const val HANDLE_ACTION = "handleActiveSpecialAction(FFFLandroid/graphics/Point;)V"

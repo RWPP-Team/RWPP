@@ -12,10 +12,10 @@ import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.render.GraphicsEngine
 import io.github.rwpp.game.hud.SurvivalWavePresentation
 import io.github.rwpp.logic.GameVisualSettings
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.At
-import kim.der.asm.api.annotation.InjectionPoint
-import kim.der.asm.api.annotation.Redirect
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.At
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.Redirect
 
 @AsmMixin("com/corrodinggames/rts/gameFramework/trigger/TriggerEngine")
 object SurvivalWaveTextMixin {

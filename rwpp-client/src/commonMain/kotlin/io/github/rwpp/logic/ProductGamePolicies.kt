@@ -10,6 +10,8 @@ package io.github.rwpp.logic
 import com.corrodinggames.rts.game.units.buildings.FactoryInterface
 import com.corrodinggames.rts.game.units.Unit as GameUnit
 import com.corrodinggames.rts.gameFramework.CommandControllerCommand
+import com.corrodinggames.rts.gameFramework.GameEngine
+import com.corrodinggames.rts.gameFramework.network.NetworkEngine
 import com.corrodinggames.rts.gameFramework.utility.FastArrayList
 import io.github.rwpp.RwppExtensionRuntime
 import io.github.rwpp.api.Initialization
@@ -18,6 +20,9 @@ import io.github.rwpp.api.event.EventOwner
 import io.github.rwpp.api.event.EventPriority
 import io.github.rwpp.api.event.GlobalEventChannel
 import io.github.rwpp.api.event.events.*
+import io.github.rwpp.api.game.Game
+import io.github.rwpp.api.game.RwppRoomRules
+import io.github.rwpp.api.i18n.readI18n
 import io.github.rwpp.appKoin
 import io.github.rwpp.config.Settings
 import io.github.rwpp.game.chat.shouldClearChatAfterGameQuit
@@ -38,6 +43,27 @@ class ProductGamePolicies(
 
     override fun init() {
         val owner = EventOwner(RwppExtensionRuntime.extensionContext)
+        val rulesFeedback = GameScope.launch(Dispatchers.Main) {
+            val room = appKoin.get<Game>().gameRoom
+            val defaults = RwppRoomRules()
+            var last = defaults
+            room.rwppOptions.collect { options ->
+                val rules = options.rules
+                if (options.exclusive && !room.isHost && rules != last) {
+                    val fields = roomRuleSummary(rules)
+                    val message = if (fields.isEmpty()) readI18n("rwpp.multiplayer.room.rulesReset")
+                    else readI18n("rwpp.multiplayer.room.rulesActive", fields.joinToString(" · "))
+                    UI.onReceiveChatMessage("", message, -1)
+                    val network = GameEngine.getInstance()?.networkEngine
+                    if (network?.gameStarted == true) NetworkEngine.showGameMessage(null, message)
+                }
+                last = if (options.exclusive) rules else defaults
+            }
+        }
+        owner.own(AutoCloseable { rulesFeedback.cancel() })
+        GlobalEventChannel.filter(LocalCommandTransportEvent::class).subscribeAlways(owner) {
+            OverflowProductionQueue.onTransport(it)
+        }
         GlobalEventChannel.filter(ReloadModEvent::class).subscribeAlways(owner) {
             // Pending recipes may refer to textures disposed by the native mod loader.
             io.github.rwpp.graphics.ActionImages.clear()
@@ -96,3 +122,17 @@ class ProductGamePolicies(
             }
     }
 }
+
+private fun roomRuleSummary(rules: RwppRoomRules): List<String> = buildList {
+    if (rules.gameSpeed != 1f) add(readI18n("rwpp.multiplayer.room.ruleSpeed", rules.gameSpeed))
+    if (rules.recyclingDisabled) add(readI18n("rwpp.multiplayer.room.disableRecycling"))
+    else if (rules.recyclingDisabledUnits.isNotEmpty()) {
+        add(readI18n("rwpp.multiplayer.room.ruleRecyclingUnits", summarizeUnitIds(rules.recyclingDisabledUnits)))
+    }
+    if (rules.holdFireDisabled) add(readI18n("rwpp.multiplayer.room.disableHoldFire"))
+    if (rules.surrenderDisabled) add(readI18n("rwpp.multiplayer.room.disableSurrender"))
+    if (rules.bannedUnits.isNotEmpty()) add(readI18n("rwpp.multiplayer.room.ruleBannedUnits", summarizeUnitIds(rules.bannedUnits)))
+}
+
+private fun summarizeUnitIds(units: Set<String>): String = units.sorted().take(12).joinToString(", ") +
+    if (units.size > 12) " (+${units.size - 12})" else ""

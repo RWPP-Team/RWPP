@@ -111,14 +111,13 @@ class HudUnitBarsTest {
     }
 
     @Test
-    fun shieldRowVisibilityDoesNotChangeWithSelectionOrShieldFill() {
-        for ((selected, hovered) in listOf(false to false, false to true, true to false, true to true)) {
-            assertTrue(aeroShieldVisible(true, selected, hovered, currentShield = 0f, maxShield = 100f))
-            assertTrue(aeroShieldVisible(true, selected, hovered, currentShield = 100f, maxShield = 100f))
-        }
-
-        assertFalse(aeroShieldVisible(false, selected = true, hovered = true, currentShield = 50f, maxShield = 100f))
-        assertFalse(aeroShieldVisible(true, selected = true, hovered = true, currentShield = 0f, maxShield = 0f))
+    fun shieldRowHidesOnlyWhenFullOrUnavailable() {
+        assertTrue(aeroShieldVisible(true, currentShield = 0f, maxShield = 100f))
+        assertTrue(aeroShieldVisible(true, currentShield = 99f, maxShield = 100f))
+        assertFalse(aeroShieldVisible(true, currentShield = 100f, maxShield = 100f))
+        assertFalse(aeroShieldVisible(true, currentShield = 120f, maxShield = 100f))
+        assertFalse(aeroShieldVisible(false, currentShield = 50f, maxShield = 100f))
+        assertFalse(aeroShieldVisible(true, currentShield = 0f, maxShield = 0f))
     }
 
     @Test

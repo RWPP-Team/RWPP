@@ -147,6 +147,7 @@ kotlin {
             api(libs.coil.network.okhttp)
             implementation(libs.minimal.json)
             implementation(libs.reorderable)
+            implementation("org.jitsi:ice4j:3.2-10-gfcadc70")
         }
 
         commonTest.dependencies {

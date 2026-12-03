@@ -12,7 +12,7 @@ import java.io.File
 import java.io.InputStream
 
 internal actual object GamePlatformHost {
-    actual val generatedMapDirectory: String = "maps"
+    actual val generatedMapDirectory: String = File("maps").absolutePath
     actual val savedGameDirectory: String = File("saves").absolutePath
 
     actual fun listGameAssetDirectory(path: String): List<String> =

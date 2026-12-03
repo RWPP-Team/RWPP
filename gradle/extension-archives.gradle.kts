@@ -15,6 +15,7 @@ val api = project(":rwpp-api")
 val extensionName = project.name
 val sourceDescriptor = file("src/commonMain/resources/META-INF/extension.properties")
 val catalog = extensions.getByType<VersionCatalogsExtension>().named("libs")
+val rwmlVersion = catalog.findVersion("rwml-core").get().requiredVersion
 // ServiceLoader runs in the provider's loader. Keep platform services beside
 // their API, but only in extension archives: server must not acquire Swing.
 if (isApi) listOf("jvm", "android").forEach { platform ->
@@ -43,20 +44,22 @@ val generateExtensionDescriptor = tasks.register("generateExtensionDescriptor") 
     inputs.file(sourceDescriptor)
     inputs.property("version", provider { project.version.toString() })
     inputs.property("apiVersion", provider { api.version.toString() })
+    inputs.property("rwmlVersion", rwmlVersion)
     outputs.dir(descriptorDirectory)
     doLast {
         descriptorDirectory.get().file("META-INF/extension.properties").asFile.apply {
             parentFile.mkdirs()
             writeText(
                 sourceDescriptor.readText().replace("\${version}", project.version.toString())
-                    .replace("\${apiVersion}", api.version.toString()), Charsets.UTF_8
+                    .replace("\${apiVersion}", api.version.toString())
+                    .replace("\${rwmlVersion}", rwmlVersion), Charsets.UTF_8
             )
         }
     }
 }
 tasks.withType<ProcessResources>().configureEach {
     filesMatching("META-INF/extension.properties") {
-        expand("version" to project.version.toString(), "apiVersion" to api.version.toString())
+        expand("version" to project.version.toString(), "apiVersion" to api.version.toString(), "rwmlVersion" to rwmlVersion)
     }
 }
 
@@ -66,6 +69,9 @@ fun moduleKey(id: ComponentIdentifier): String? =
 fun suppliedByHost(id: ComponentIdentifier): Boolean {
     val module = id as? ModuleComponentIdentifier ?: return false
     return module.group == "org.jetbrains.kotlin" && module.module.startsWith("kotlin-stdlib") ||
+            module.group == "org.jetbrains.kotlinx" &&
+                (module.module == "atomicfu" || module.module.startsWith("atomicfu-") ||
+                    module.module == "kotlinx-datetime" || module.module.startsWith("kotlinx-datetime-")) ||
             module.group == "io.github.rwpp-team" && module.module in setOf("rwml-core", "game-lib") ||
             module.group == "kim.der.relay-cn" || module.group == "org.ow2.asm"
 }
@@ -117,6 +123,7 @@ val verifyExtension: (File, Boolean) -> Unit = { archive, android ->
         check((zip.getEntry("classes.dex") != null) == android)
         check(zip.entries().asSequence().none {
             it.name.startsWith("io/github/rwml/") || it.name.startsWith("kim/der/") ||
+                it.name.startsWith("kotlinx/atomicfu/") || it.name.startsWith("kotlinx/datetime/") ||
                     it.name.startsWith("org/objectweb/asm/") || it.name.startsWith("kotlin/jvm/") ||
                     it.name.startsWith("com/corrodinggames/") || it.name.startsWith("io/netty/") || it.name.startsWith("kcp/")
         }) { "Host or server classes leaked into $archive" }
@@ -155,6 +162,7 @@ val verifyExtension: (File, Boolean) -> Unit = { archive, android ->
     }
 }
 
+val aoiPathAccessor = "io/github/rwpp/api/aoi/accessor/PathAccessor.class"
 val rwppJvmExtensionJar = tasks.register<Jar>("rwppJvmExtensionJar") {
     group = "distribution"
     description = "Build the standalone $extensionName JVM extension."
@@ -163,7 +171,10 @@ val rwppJvmExtensionJar = tasks.register<Jar>("rwppJvmExtensionJar") {
     archiveClassifier.set("jvm")
     destinationDirectory.set(layout.buildDirectory.dir("extensions"))
     dependsOn(jvmClasses, generateExtensionDescriptor)
-    from({ zipTree(jvmClasses.get().archiveFile.get().asFile) }) { exclude("META-INF/extension.properties") }
+    if (isApi) from({ zipTree(jvmClasses.get().archiveFile.get().asFile) }) { include(aoiPathAccessor) }
+    from({ zipTree(jvmClasses.get().archiveFile.get().asFile) }) {
+        exclude("META-INF/extension.properties", aoiPathAccessor)
+    }
     from({ jvmRuntime.files.map { zipTree(it) } }) { exclude("META-INF/extension.properties") }
     from(descriptorDirectory)
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
@@ -192,7 +203,10 @@ val androidProgram = tasks.register<Jar>("rwppAndroidProgramJar") {
     archiveFileName.set("$extensionName-android-program.jar")
     destinationDirectory.set(layout.buildDirectory.dir("intermediates/extension"))
     dependsOn(androidClassesName)
-    from({ androidClasses.get().outputs.files.files.map { zipTree(it) } }) { exclude("META-INF/extension.properties") }
+    if (isApi) from({ androidClasses.get().outputs.files.files.map { zipTree(it) } }) { include(aoiPathAccessor) }
+    from({ androidClasses.get().outputs.files.files.map { zipTree(it) } }) {
+        exclude("META-INF/extension.properties", aoiPathAccessor)
+    }
     from({ androidRuntimeJars.files.map { zipTree(it) } }) { exclude("META-INF/extension.properties") }
     from({ androidRuntimeAars.files.map { zipTree(it) } }) { exclude("META-INF/extension.properties") }
     from("src/commonMain/resources") { exclude("META-INF/extension.properties") }
@@ -259,6 +273,58 @@ val androidDex = tasks.register<JavaExec>("rwppAndroidExtensionDex") {
             compileFiles.forEach { addAll(listOf("--classpath", it.absolutePath)) }
             add(androidProgram.get().archiveFile.get().asFile.absolutePath)
         })
+    }
+}
+
+// The downloadable client uses independent DEX groups so an unchanged Compose
+// runtime is reusable. The standalone extension remains the local-install artifact.
+if (!isApi) {
+    fun partition(name: String): String = when {
+        name.startsWith("org/jetbrains/skia/") || name.startsWith("org/jetbrains/skiko/") -> "skia"
+        name.startsWith("androidx/") || name.startsWith("org/jetbrains/compose/") -> "compose"
+        else -> "client"
+    }
+    val programs = listOf("client", "compose", "skia").associateWith { kind ->
+        tasks.register<Jar>("rwppAndroidSplitProgram${kind.replaceFirstChar(Char::uppercaseChar)}") {
+            dependsOn(androidProgram)
+            archiveFileName.set("$kind.jar")
+            destinationDirectory.set(layout.buildDirectory.dir("intermediates/android-release-parts"))
+            from({ zipTree(androidProgram.get().archiveFile.get().asFile) }) {
+                include { it.path.endsWith(".class") && partition(it.path) == kind }
+            }
+            isPreserveFileTimestamps = false
+            isReproducibleFileOrder = true
+            includeEmptyDirs = false
+        }
+    }
+    val splitDex = tasks.register("rwppAndroidSplitDex")
+    for ((kind, input) in programs) {
+        val output = layout.buildDirectory.dir("dex/android-release-parts/$kind")
+        val compile = tasks.register<JavaExec>("rwppAndroidSplitDex${kind.replaceFirstChar(Char::uppercaseChar)}") {
+            dependsOn(programs.values, ":rwpp-api:rwppAndroidProgramJar")
+            classpath = d8
+            mainClass.set("com.android.tools.r8.D8")
+            val archives = programs.values.map { it.flatMap { jar -> jar.archiveFile } }
+            inputs.files(archives, androidCompileJars, androidCompileAars, androidSdkJar)
+            outputs.dir(output)
+            doFirst {
+                val directory = output.get().asFile
+                directory.mkdirs()
+                directory.listFiles().orEmpty().filter { it.isFile && it.extension == "dex" }.forEach { it.delete() }
+                val program = input.get().archiveFile.get().asFile
+                val compileFiles = (androidCompileJars.files + androidCompileAars.files +
+                    api.tasks.named<Jar>("rwppAndroidProgramJar").get().archiveFile.get().asFile +
+                    archives.map { it.get().asFile }.filter { it != program })
+                    .filter { it.isFile && it.extension == "jar" }.toSet()
+                setArgs(buildList {
+                    addAll(listOf("--release", "--min-api", "26", "--output", directory.absolutePath,
+                        "--lib", androidSdkJar.get().absolutePath))
+                    compileFiles.forEach { addAll(listOf("--classpath", it.absolutePath)) }
+                    add(program.absolutePath)
+                })
+            }
+        }
+        splitDex.configure { dependsOn(compile) }
     }
 }
 val androidServicesDirectory = layout.buildDirectory.dir("generated/extension-android-services")

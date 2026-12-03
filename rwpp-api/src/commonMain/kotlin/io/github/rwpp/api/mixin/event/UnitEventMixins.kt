@@ -11,10 +11,10 @@ import io.github.rwpp.api.event.hooks.FactoryUnitCreationEventCallbacks
 import io.github.rwpp.api.event.hooks.UnitEventCallbacks
 import io.github.rwpp.api.event.hooks.UnitSpawnRegistryCallbacks
 import io.github.rwpp.api.event.hooks.UnitUpgradeEventCallbacks
-import kim.der.asm.api.annotation.AsmInject
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.CallbackInfo
-import kim.der.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.AsmInject
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.CallbackInfo
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
 
 @AsmMixin("com/corrodinggames/rts/game/units/Unit")
 object UnitEventMixin {

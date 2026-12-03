@@ -13,6 +13,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -20,6 +21,8 @@ import androidx.compose.ui.unit.dp
 import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.appKoin
 import io.github.rwpp.config.Settings
+import io.github.rwpp.game.camera.ConnectedMapPeriods
+import io.github.rwpp.game.camera.connectedMapPeriods
 import io.github.rwpp.game.graphics.AeroOrderClick
 import io.github.rwpp.game.graphics.AeroOrderClicks
 
@@ -34,7 +37,8 @@ internal fun DrawScope.drawAeroOrderPulse(point: Offset, age: Float, color: Colo
 
 private data class ClickFrame(
     val events: List<AeroOrderClick> = emptyList(), val now: Long = 0,
-    val camera: Offset = Offset.Zero, val zoom: Float = 1f, val width: Float = 1f, val height: Float = 1f
+    val camera: Offset = Offset.Zero, val zoom: Float = 1f, val width: Float = 1f, val height: Float = 1f,
+    val periods: ConnectedMapPeriods = ConnectedMapPeriods.Closed,
 )
 
 @Composable
@@ -54,18 +58,26 @@ internal fun GameScreen.AeroOrderClickEffects() {
                 val engine = GameEngine.getInstance()
                 frame = ClickFrame(
                     events, now, Offset(engine.cameraRenderX, engine.cameraRenderY), engine.zoomScale,
-                    engine.screenWidth.coerceAtLeast(1f), engine.screenHeight.coerceAtLeast(1f)
+                    engine.screenWidth.coerceAtLeast(1f), engine.screenHeight.coerceAtLeast(1f), connectedMapPeriods(engine)
                 )
             }
         }
     }
     WorldCanvas(Modifier.fillMaxSize(), isActive = { frame.events.isNotEmpty() }) {
-        frame.events.forEach {
-            val point = Offset(
-                (it.x - frame.camera.x) * frame.zoom * size.width / frame.width,
-                (it.y - frame.camera.y) * frame.zoom * size.height / frame.height
-            )
-            drawAeroOrderPulse(point, (frame.now - it.time) / 700f, if (it.attack) attack else accent)
+        val current = frame
+        val zoom = current.zoom
+        if (!zoom.isFinite() || zoom <= 0f) return@WorldCanvas
+        val margin = 24.dp.toPx() / zoom
+        val camera = current.camera
+        val view = Rect(camera.x - margin, camera.y - margin, camera.x + current.width / zoom + margin,
+            camera.y + current.height / zoom + margin)
+        current.events.forEach { click ->
+            val location = Offset(click.x, click.y)
+            current.periods.forEachSegment(location, location, view) { copy, _ ->
+                val point = Offset((copy.x - camera.x) * zoom * size.width / current.width,
+                    (copy.y - camera.y) * zoom * size.height / current.height)
+                drawAeroOrderPulse(point, (current.now - click.time) / 700f, if (click.attack) attack else accent)
+            }
         }
     }
 }

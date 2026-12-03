@@ -8,7 +8,7 @@
 package io.github.rwpp.mixin.hud
 
 import io.github.rwpp.game.hotkeys.MouseControlPreferencesController
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 
 
 /** Virtualizes only native mouse-order reads and the placement confirmation predicates. */

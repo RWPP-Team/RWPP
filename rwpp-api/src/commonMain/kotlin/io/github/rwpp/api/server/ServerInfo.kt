@@ -10,6 +10,7 @@ package io.github.rwpp.api.server
 import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.mod.Mod
 import com.corrodinggames.rts.gameFramework.network.InputNetStream
+import com.corrodinggames.rts.game.Team
 import io.github.rwpp.api.config.ServerConfig
 import io.github.rwpp.api.config.ServerType
 import io.github.rwpp.api.coroutines.GameScope
@@ -17,6 +18,7 @@ import io.github.rwpp.api.event.EventOwner
 import io.github.rwpp.api.game.Game
 import io.github.rwpp.api.logging.logger
 import io.github.rwpp.api.net.*
+import io.github.rwpp.api.net.impl.NativeCommandPayload
 import io.github.rwpp.api.net.packets.ServerInfoPackets
 import io.github.rwpp.api.net.packets.ServerPacket
 import kotlinx.coroutines.launch
@@ -25,6 +27,9 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
+import java.io.EOFException
+import com.corrodinggames.rts.gameFramework.network.Packet as GamePacket
 
 private val log = logger()
 
@@ -48,19 +53,29 @@ class SocketServerInfoQuery(
     private val timeoutMillis: Int = DEFAULT_TIMEOUT_MILLIS,
 ) : ServerInfoQuery {
     override fun query(config: ServerConfig): ServerPacket.ServerInfoReceivePacket {
-        val parts = config.ip.split(":")
-        val address = parts[0]
-        val port = parts.getOrNull(1)?.toIntOrNull() ?: DEFAULT_PORT
+        val (address, port) = parseServerEndpoint(config.ip, DEFAULT_PORT)
+        val endpoint = InetSocketAddress(address, port)
+        val query = ServerPacket.ServerInfoGetPacket().toBytes()
+        val legacyType = InternalPacketType.PRE_GET_SERVER_INFO_FROM_LIST.type
+        try {
+            return query(endpoint, NativeCommandPayload.guestPacket(Team.grayTeam, legacyType, query))
+        } catch (_: SocketTimeoutException) {
+            // A saved server entry may still point to a host running the earlier discovery protocol.
+        } catch (_: EOFException) {
+            // An earlier host may close when it receives a command before registration.
+        }
+        return query(endpoint, GamePacket(legacyType).apply { data = query })
+    }
 
+    private fun query(endpoint: InetSocketAddress, query: GamePacket): ServerPacket.ServerInfoReceivePacket {
         Socket().use { socket ->
             socket.soTimeout = timeoutMillis
-            socket.connect(InetSocketAddress(address, port), timeoutMillis)
+            socket.connect(endpoint, timeoutMillis)
 
-            val query = ServerPacket.ServerInfoGetPacket().toBytes()
             DataOutputStream(socket.getOutputStream()).apply {
-                writeInt(query.size)
-                writeInt(InternalPacketType.PRE_GET_SERVER_INFO_FROM_LIST.type)
-                write(query)
+                writeInt(query.data.size)
+                writeInt(query.type)
+                write(query.data)
                 flush()
             }
 
@@ -68,12 +83,14 @@ class SocketServerInfoQuery(
             while (true) {
                 val size = answer.readInt()
                 val type = answer.readInt()
-                require(size >= 0) { "Negative server-info answer length: $size" }
-                val body = ByteArray(size.coerceAtMost(MAX_ANSWER_BYTES))
+                require(size in 0..MAX_ANSWER_BYTES) { "Invalid server-info answer length: $size" }
+                val body = ByteArray(size)
                 answer.readFully(body)
-                if (type == InternalPacketType.RECEIVE_SERVER_INFO_FROM_LIST.type) {
+                val frame = GamePacket(type).apply { data = body }
+                val info = NativeCommandPayload.unpack(frame, fromServer = true) ?: frame
+                if (info.type == InternalPacketType.RECEIVE_SERVER_INFO_FROM_LIST.type) {
                     return ServerPacket.ServerInfoReceivePacket().apply {
-                        readPacket(InputNetStream(DataInputStream(ByteArrayInputStream(body))))
+                        readPacket(InputNetStream(DataInputStream(ByteArrayInputStream(info.data))))
                     }
                 }
             }
@@ -81,9 +98,9 @@ class SocketServerInfoQuery(
     }
 
     companion object {
-        const val DEFAULT_PORT = 5123
+        const val DEFAULT_PORT = DEFAULT_SERVER_PORT
         const val DEFAULT_TIMEOUT_MILLIS = 5000
-        const val MAX_ANSWER_BYTES = 10 * 1024
+        const val MAX_ANSWER_BYTES = 65 * 1024
     }
 }
 

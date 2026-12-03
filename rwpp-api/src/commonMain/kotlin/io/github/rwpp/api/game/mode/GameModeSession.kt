@@ -9,10 +9,12 @@ package io.github.rwpp.api.game.mode
 
 import com.corrodinggames.rts.game.RWGameEngine
 import com.corrodinggames.rts.gameFramework.GameEngine
+import io.github.rwpp.api.aoi.api.i18n.AoiText
 import io.github.rwpp.api.event.EventOwner
 import io.github.rwpp.api.event.GlobalEventChannel
 import io.github.rwpp.api.event.events.DisconnectEvent
 import io.github.rwpp.api.game.GameRoom
+import io.github.rwpp.api.game.impl.GameRoomImpl
 import io.github.rwpp.api.map.XMLMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -103,6 +105,7 @@ class GameModeSession(
             changing = false
         }
         ownActivation(mode, owner)
+        publishRoomRules()
         mode
     }
 
@@ -124,6 +127,7 @@ class GameModeSession(
             changing = false
         }
         ownActivation(mode, owner)
+        publishRoomRules()
         mode
     }
 
@@ -155,6 +159,7 @@ class GameModeSession(
             } catch (speedFailure: Throwable) {
                 failure = failure.append(speedFailure)
             }
+            publishRoomRules()
             failure?.let { throw GameModeException("Could not fully deactivate '$modeId'.", it) }
             true
         } finally {
@@ -180,6 +185,7 @@ class GameModeSession(
                 } catch (speedFailure: Throwable) {
                     failure = failure.append(speedFailure)
                 }
+                publishRoomRules()
                 failure?.let {
                     throw GameModeException(
                         "One or more game modes failed to release their resources.",
@@ -253,6 +259,9 @@ class GameModeSession(
         val unaffected = active.values.filterNot { it.mode.id in replacing }
         val plan = resolvePlan(mode, unaffected.map { it.mode.id }.toSet(), replacing)
         val combined = unaffected.map { it.mode } + plan
+        if (gameRoom.rwppOptions.value.aoiEnabled && combined.any { !it.supportsVisibilityFiltering() }) {
+            throw GameModeConflictException(AoiText.text("veil.nativeRoom.visibilitySkirmishOnly"))
+        }
         validateCombined(combined)
         validateObservedBaseConflicts(combined, nativeBaseMode)
         val removedDependents = affected.flatMap { old ->
@@ -621,12 +630,25 @@ class GameModeSession(
     }
 
     private fun requireAuthority(modes: List<GameMode>) {
+        val exclusive = modes.firstOrNull { it.requiresRwppRoom }
+        if (exclusive != null && (!gameRoom.isHost || !gameRoom.rwppOptions.value.exclusive)) {
+            throw GameModeAuthorityException("Game mode '${exclusive.id}' requires an RWPP exclusive room.")
+        }
         val protected = modes.firstOrNull { it.requiresHostAuthority } ?: return
         if (!hasNativeAuthority()) {
             throw GameModeAuthorityException(
                 "Game mode '${protected.id}' requires authority over the native simulation; clients and replay playback cannot change it.",
             )
         }
+    }
+
+    internal fun releaseMatchResources() {
+        val contexts = synchronized(lock) { active.values.map { it.context } }
+        contexts.forEach(GameModeContext::releaseMatchResources)
+    }
+
+    private fun publishRoomRules() {
+        (gameRoom as? GameRoomImpl)?.updateSpecialRoomRules(active.values.map(ActiveMode::mode))
     }
 
     private fun Throwable?.append(next: Throwable?): Throwable? {

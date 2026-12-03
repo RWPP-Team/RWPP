@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -115,6 +116,7 @@ internal fun GameScreen.AeroGameTelemetry() {
     val horizontal = settings.hudCustomResourcesLayout == "horizontal"
     val resourcesAbove = settings.hudCustomResourcesPosition == "above"
     Column(
+        modifier = Modifier.testTag("rwpp.hud.telemetry"),
         horizontalAlignment = androidx.compose.ui.Alignment.End,
         verticalArrangement = Arrangement.spacedBy(1.dp),
     ) {

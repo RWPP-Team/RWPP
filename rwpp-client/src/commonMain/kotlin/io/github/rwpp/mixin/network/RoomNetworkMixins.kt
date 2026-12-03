@@ -7,6 +7,7 @@
 
 package io.github.rwpp.mixin.network
 
+import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.network.Connection
 import com.corrodinggames.rts.gameFramework.network.OutputNetStream
 import io.github.rwpp.api.game.Game
@@ -19,7 +20,7 @@ import io.github.rwpp.config.Settings
 import io.github.rwpp.net.PreregisterPacketResult
 import io.github.rwpp.net.applyPreregisterRoomOption
 import io.github.rwpp.ui.UI
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 import net.peanuuutz.tomlkt.Toml
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
@@ -41,7 +42,7 @@ object RoomOptionHandshakeMixin {
     )
     fun includeServerRoomOption(output: Any, gamePackage: String) {
         val value =
-            if (gamePackage == "com.corrodinggames.rts") {
+            if (gamePackage == "com.corrodinggames.rts" && GameEngine.getInstance()?.networkEngine?.usingRelayServer != true) {
                 val option = appKoin.get<Game>().gameRoom.option
                 io.github.rwpp.packageName + Toml.encodeToString(RoomOption.serializer(), option)
             } else {

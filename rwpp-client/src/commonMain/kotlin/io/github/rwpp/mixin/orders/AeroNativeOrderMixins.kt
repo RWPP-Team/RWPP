@@ -13,7 +13,7 @@ import com.corrodinggames.rts.gameFramework.effects.EffectObject
 import com.corrodinggames.rts.gameFramework.effects.EffectType
 import com.corrodinggames.rts.gameFramework.effects.Priority
 import io.github.rwpp.game.graphics.AeroOrderCapture
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 import com.corrodinggames.rts.game.units.Unit as NativeUnit
 
 // Rewrite spawn calls before WrapMethod moves the original command body to its continuation.

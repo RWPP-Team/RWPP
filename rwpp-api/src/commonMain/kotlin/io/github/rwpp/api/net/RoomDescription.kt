@@ -36,7 +36,7 @@ data class RoomDescription(
 ) {
     fun addressProvider(): String {
         if (this.roomId == 0) {
-            return customIp ?: "$netWorkAddress:$port"
+            return customIp ?: "${formatServerHost(netWorkAddress)}:$port"
         }
         return "get|" + uuid2.replace("|", ".") + "|" + roomId + "|" + requiredPassword + "|" + port
     }

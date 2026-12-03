@@ -8,9 +8,9 @@ package io.github.rwpp.mixin.hud
 import com.corrodinggames.rts.gameFramework.gui.BattleInterface
 import com.corrodinggames.rts.gameFramework.gui.UnitHotSelectionGroup
 import io.github.rwpp.game.hud.NativeHudGroups
-import kim.der.asm.api.annotation.AsmInject
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.AsmInject
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
 
 @AsmMixin("com/corrodinggames/rts/gameFramework/gui/UnitHotSelectionGroup")
 object ExclusiveUnitGroupAssignmentMixin {

@@ -9,7 +9,7 @@ package io.github.rwpp.mixin.building
 
 import com.corrodinggames.rts.gameFramework.utility.FastArrayList
 import io.github.rwpp.game.building.BuildingPlanningController
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 
 internal interface NativeBuildingPlanningCommandAccess {
     fun rwppPlanningCommandUnits(): FastArrayList

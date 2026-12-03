@@ -7,6 +7,7 @@
 
 package io.github.rwpp.mixin.hud
 
+import com.corrodinggames.rts.game.units.OrderableUnit
 import com.corrodinggames.rts.game.units.actions.AttackModeToggle
 import com.corrodinggames.rts.game.units.actions.CutSpecialAction
 import com.corrodinggames.rts.gameFramework.GameEngine
@@ -16,63 +17,66 @@ import io.github.rwpp.config.Settings
 import io.github.rwpp.game.hud.HoldFireAction
 import io.github.rwpp.game.hud.ShowSelectedUnitAttackRangeAction
 import io.github.rwpp.game.hud.isAeroLiveObserver
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.ModifyReturnValue
-import kim.der.asm.api.annotation.Operation
-import kim.der.asm.api.annotation.WrapMethod
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.ModifyReturnValue
+import kim.der.relaycn.asm.api.annotation.Operation
+import kim.der.relaycn.asm.api.annotation.WrapMethod
 import com.corrodinggames.rts.game.units.Unit as GameUnit
 
-/** Adds the optional attack-range actions on both native clients. */
 @AsmMixin("com/corrodinggames/rts/gameFramework/gui/BattleInterface")
-object NativeAttackRangeActionsMixin {
+object NativeBattleUiMixin {
     @ModifyReturnValue(
         method = "getSpecialActionsForSelection(Lcom/corrodinggames/rts/game/units/Unit;Ljava/util/ArrayList;)Ljava/util/ArrayList;",
         require = 1,
     )
-    fun appendAttackRangeActions(
+    fun updateSelectionActions(
         result: ArrayList<*>?,
         selectedUnit: GameUnit?,
-        @Suppress("UNUSED_PARAMETER") selectedUnits: ArrayList<*>?,
+        selectedUnits: ArrayList<*>?,
     ): ArrayList<*>? {
-        if (result == null || !appKoin.get<Settings>().showExtraButton) return result
+        if (result == null) return null
         @Suppress("UNCHECKED_CAST")
         val actions = result as ArrayList<Any>
+        appendAttackRangeActions(actions, selectedUnit)
+        if (selectedUnit != null && selectedUnits != null) restoreHoldFire(actions, selectedUnits)
+        return actions
+    }
+
+    private fun appendAttackRangeActions(actions: ArrayList<Any>, selectedUnit: GameUnit?) {
+        if (!appKoin.get<Settings>().showExtraButton) return
         if (selectedUnit == null) {
             actions.addIfMissing(ShowBuildingAttackRangeAction)
             actions.addIfMissing(ShowUnitAttackRangeAction)
-        } else if (selectedUnit is com.corrodinggames.rts.game.units.OrderableUnit && selectedUnit.maxAttackRange > 0f) {
+        } else if (selectedUnit is OrderableUnit && selectedUnit.maxAttackRange > 0f) {
             actions.addIfMissing(ShowSelectedUnitAttackRangeAction)
         }
-        return actions
     }
 
     private fun ArrayList<Any>.addIfMissing(action: CutSpecialAction) {
         if (none { it is CutSpecialAction && it.actionIdString == action.actionIdString }) add(action)
     }
-}
 
-@AsmMixin("com/corrodinggames/rts/gameFramework/gui/BattleInterface")
-object NativeHoldFireActionMixin {
-    @ModifyReturnValue(
-        method = "getSpecialActionsForSelection(Lcom/corrodinggames/rts/game/units/Unit;Ljava/util/ArrayList;)Ljava/util/ArrayList;",
-        require = 1,
-    )
-    fun restoreHoldFire(
-        result: ArrayList<*>?,
-        primary: GameUnit?,
-        selection: ArrayList<*>?,
-    ): ArrayList<*>? {
-        if (result == null || primary == null || selection == null) return result
+    private fun restoreHoldFire(actions: ArrayList<Any>, selection: ArrayList<*>) {
         val engine = GameEngine.getInstance()
         if (engine.replayEngine.isPlayingReplay || isAeroLiveObserver(engine) ||
             !HoldFireAction.isAvailable(engine, selection)
-        ) return result
-        @Suppress("UNCHECKED_CAST")
-        val actions = result as ArrayList<Any>
+        ) return
         val existing = actions.indexOfFirst { it is AttackModeToggle }
         if (existing >= 0) actions[existing] = HoldFireAction
         else actions.add(0, HoldFireAction)
-        return actions
+    }
+
+    /** Retains native group selection and hotkeys while the Aero HUD draws the visible group row. */
+    @WrapMethod(method = "handleUnitGroups(F)V", require = 1)
+    fun updateNativeGroups(deltaTime: Float, operation: Operation<*>) {
+        val engine = GameEngine.getInstance()
+        val nativeShowGroups = engine.settings.showUnitGroups
+        if (nativeShowGroups) engine.settings.showUnitGroups = false
+        try {
+            operation.call(deltaTime)
+        } finally {
+            engine.settings.showUnitGroups = nativeShowGroups
+        }
     }
 }
 
@@ -104,20 +108,4 @@ private object ShowUnitAttackRangeAction : CutSpecialAction("c_show_attack_range
     }
 
     override fun compareTo(other: Any?): Int = 0
-}
-
-/** Retains native group selection and hotkeys while the Aero HUD draws the visible group row. */
-@AsmMixin("com/corrodinggames/rts/gameFramework/gui/BattleInterface")
-object NativeUnitGroupUiMixin {
-    @WrapMethod(method = "handleUnitGroups(F)V", require = 1)
-    fun updateNativeGroups(deltaTime: Float, operation: Operation<*>) {
-        val engine = GameEngine.getInstance()
-        val nativeShowGroups = engine.settings.showUnitGroups
-        if (nativeShowGroups) engine.settings.showUnitGroups = false
-        try {
-            operation.call(deltaTime)
-        } finally {
-            engine.settings.showUnitGroups = nativeShowGroups
-        }
-    }
 }

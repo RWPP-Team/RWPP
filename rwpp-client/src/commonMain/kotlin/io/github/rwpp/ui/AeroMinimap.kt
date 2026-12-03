@@ -9,8 +9,9 @@ package io.github.rwpp.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -26,16 +27,19 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.gui.MinimapHandlerNotificationType
 import io.github.rwpp.api.coroutines.GameScope
+import io.github.rwpp.api.game.Game
 import io.github.rwpp.config.Settings
+import io.github.rwpp.game.camera.mapViewSpans
 import io.github.rwpp.game.minimap.*
 import io.github.rwpp.graphics.hudImageFromPixels
-import io.github.rwpp.widget.v2.AeroPanel
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import kotlin.math.roundToInt
@@ -60,6 +64,13 @@ internal data class MinimapProjection(
             ((position.y - top) / scale).coerceIn(0f, worldHeight)
         )
     }
+}
+
+internal fun flatMinimapHeight(width: Float, availableHeight: Float, terrain: Size): Float {
+    val ratio = if (terrain.width.isFinite() && terrain.height.isFinite() && terrain.width > 0f && terrain.height > 0f) {
+        terrain.height / terrain.width
+    } else 1f
+    return minOf(width * ratio, availableHeight).coerceAtLeast(0f)
 }
 
 private data class MinimapFrame(
@@ -95,10 +106,11 @@ private class MinimapDotBatches {
 }
 
 @Composable
-internal fun GameScreen.AeroMinimap() {
+internal fun GameScreen.AeroMinimap(reservedControlsHeight: Dp) {
     val sampler = remember { NativeMinimapSampler() }
     val dotBatches = remember { MinimapDotBatches() }
     val settings = koinInject<Settings>()
+    val roomOptions by koinInject<Game>().gameRoom.rwppOptions.collectAsState()
     var frame by remember { mutableStateOf<MinimapFrame?>(null) }
     val schedule = remember { MinimapRefreshSchedule() }
     val camera = remember { mutableStateOf(MinimapCamera(0f, 0f, 0f, 0f)) }
@@ -139,9 +151,11 @@ internal fun GameScreen.AeroMinimap() {
         }
     }
     val accent = MaterialTheme.colorScheme.primary
-    AeroPanel(Modifier.fillMaxSize()) {
+    val terrain = frame?.let { Size(it.worldWidth, it.worldHeight) } ?: Size(1f, 1f)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val height = flatMinimapHeight(maxWidth.value, (maxHeight - reservedControlsHeight).value, terrain)
         Canvas(
-            Modifier.fillMaxSize().padding(5.dp).background(Color.Black)
+            Modifier.fillMaxWidth().height(height.dp).testTag("rwpp.console.minimap").background(Color.Black)
                 .pointerInput(isEditMode) {
                     if (!isEditMode) {
                         val touchSlop = viewConfiguration.touchSlop
@@ -255,10 +269,22 @@ internal fun GameScreen.AeroMinimap() {
                         drawAeroOrderPulse(p, age, accent)
                     }
                     val view = camera.value
-                    drawRect(
-                        accent, projection.worldToMap(view.x, view.y),
-                        Size(view.width * projection.scale, view.height * projection.scale), style = Stroke(1.dp.toPx())
-                    )
+                    val edges = roomOptions.mapEdges
+                    if (!edges.horizontal && !edges.vertical) {
+                        drawRect(accent, projection.worldToMap(view.x, view.y),
+                            Size(view.width * projection.scale, view.height * projection.scale), style = Stroke(1.dp.toPx()))
+                    } else {
+                        val xs = if (edges.horizontal && view.width >= snapshot.worldWidth) {
+                            mapViewSpans(0f, snapshot.worldWidth, snapshot.worldWidth, true)
+                        } else mapViewSpans(view.x, view.width, snapshot.worldWidth, edges.horizontal)
+                        val ys = if (edges.vertical && view.height >= snapshot.worldHeight) {
+                            mapViewSpans(0f, snapshot.worldHeight, snapshot.worldHeight, true)
+                        } else mapViewSpans(view.y, view.height, snapshot.worldHeight, edges.vertical)
+                        for (y in ys) for (x in xs) {
+                            drawRect(accent, projection.worldToMap(x.start, y.start),
+                                Size(x.length * projection.scale, y.length * projection.scale), style = Stroke(1.dp.toPx()))
+                        }
+                    }
                     // Preserve native X/plus alerts; unit damage adds the requested ring on that same pulse/fade.
                     snapshot.native.alerts.forEach { alert ->
                         val position = projection.worldToMap(alert.x, alert.y)
@@ -293,9 +319,16 @@ internal fun GameScreen.AeroMinimap() {
                     }
                 }
                 val flash = snapshot.native.borderFlashColor
+                val strokeWidth = (if (flash == null) 1.dp else 2.dp).toPx()
+                val inset = strokeWidth / 2f
                 drawRect(
-                    flash?.let { Color(it) } ?: accent.copy(alpha = 0.5f), origin, extent,
-                    style = Stroke(if (flash == null) 1.dp.toPx() else 2.dp.toPx())
+                    flash?.let { Color(it) } ?: accent.copy(alpha = 0.5f),
+                    Offset(inset, inset),
+                    Size(
+                        (size.width - strokeWidth).coerceAtLeast(0f),
+                        (size.height - strokeWidth).coerceAtLeast(0f),
+                    ),
+                    style = Stroke(strokeWidth),
                 )
             }
         }

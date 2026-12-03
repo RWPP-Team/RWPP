@@ -9,7 +9,7 @@ package io.github.rwpp.api.mixin.event
 
 import io.github.rwpp.api.event.hooks.PersistenceEventCallbacks
 import io.github.rwpp.api.event.hooks.markReplaySnapshotSave
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 import java.io.File
 import io.github.rwpp.api.event.hooks.trackFileCommit as trackNativeFileCommit
 

@@ -9,9 +9,9 @@ package io.github.rwpp.api.mixin.event
 
 import io.github.rwpp.api.event.hooks.publishNativeAfterTick
 import io.github.rwpp.api.event.hooks.publishNativeBeforeTick
-import kim.der.asm.api.annotation.AsmInject
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.AsmInject
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
 
 @AsmMixin("com/corrodinggames/rts/game/RWGameEngine")
 object SimulationEventMixin {

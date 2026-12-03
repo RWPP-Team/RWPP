@@ -24,6 +24,8 @@ import com.corrodinggames.rts.gameFramework.CommandControllerCommand
 import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.gui.InterfaceEngine
 import io.github.rwpp.api.coroutines.GameMainDispatcher
+import io.github.rwpp.api.event.events.LocalCommandTransportEvent
+import io.github.rwpp.api.game.impl.RwppCommandOperation
 import io.github.rwpp.api.i18n.readI18n
 import io.github.rwpp.api.logging.logger
 import io.github.rwpp.logic.GameVisualSettings
@@ -48,6 +50,8 @@ internal object OverflowProductionQueue {
         val queuedBefore = IntArray(owners.size)
         var recheckAt: Long? = null
         var confirmation: PointF? = null
+        var projected = false
+        val cancelled = HashSet<OrderableUnit>()
     }
 
     private class ReadyBatch(val action: SpecialAction) {
@@ -156,12 +160,14 @@ internal object OverflowProductionQueue {
             // A mixed group click issues the affordable portion now. Deferred owners must
             // appear only in their waiting queues, even if their funds change before execution.
             val affordable = candidates.filter { it.second == Admission.Ready }.map { it.first }
-            repeat(batch) {
+            val commands = List(batch) {
                 val command = ui.playerCommandQueued
                 affordable.forEach(command::addUnit)
                 command.setActionId(action.actionId)
                 ui.queueExtraActionOrder(action, null, null, command)
+                command
             }
+            RwppCommandOperation.Production.track(commands)
         }
         return true
     }
@@ -172,7 +178,13 @@ internal object OverflowProductionQueue {
         for (owner in owners(action, units)) {
             val queue = pending[owner] ?: continue
             val index = queue.indexOfLast { it == action.storedActionId }
-            if (index < 0 || index == 0 && inFlight.values.any { owner in it.owners }) continue
+            if (index < 0) continue
+            val flight = if (index == 0) inFlight[action.storedActionId]?.takeIf { owner in it.owners } else null
+            if (flight != null) {
+                if (flight.cancelled.add(owner)) removed = true
+                if (action.isUnitSpecificAction && removed) break
+                continue
+            }
             queue.removeAt(index)
             if (queue.isEmpty()) pending.remove(owner)
             removed = true
@@ -187,6 +199,7 @@ internal object OverflowProductionQueue {
         val controller = engine.commandController
         for (flight in inFlight.values.toList()) {
             val controllable = flight.owners.any { canControl(engine, it) }
+            if (controllable && flight.projected) continue
             val recheckAt = flight.recheckAt
             if (controllable && recheckAt != null) {
                 if (now >= recheckAt) requestNetworkConfirmation(engine, flight, now)
@@ -231,16 +244,18 @@ internal object OverflowProductionQueue {
             }
             if (requests.isEmpty()) factories.remove()
         }
+        val submitted = ArrayList<CommandControllerCommand>(ready.size)
         for ((id, batch) in ready) {
-            if (!dispatch(engine, id, batch)) continue
+            submitted.add(dispatch(engine, id, batch) ?: continue)
             // Move submitted factories behind the others for the next pass. If owners share
             // resources, the engine charges each accepted purchase in native command order.
             for (owner in batch.owners) pending.remove(owner)?.let { pending[owner] = it }
         }
+        submitted.chunked(RwppCommandOperation.Production.maxOrders).forEach(RwppCommandOperation.Production::track)
         if (pending.isEmpty()) stopUpdating()
     }
 
-    private fun dispatch(engine: GameEngine, id: ActionId, batch: ReadyBatch): Boolean {
+    private fun dispatch(engine: GameEngine, id: ActionId, batch: ReadyBatch): CommandControllerCommand? {
         val ui = engine.interfaceEngine
         val command = ui.playerCommand
         return try {
@@ -251,12 +266,12 @@ internal object OverflowProductionQueue {
             command.cancelDuplicateWaypoint = true
             ui.queueExtraActionOrder(batch.action, null, null, command)
             inFlight[command.actionId] = Dispatch(batch.owners, id, command)
-            true
+            command
         } catch (failure: Exception) {
             engine.commandController.localPendingCommands.remove(command)
             engine.commandController.networkPendingCommands.remove(command)
             logger().warn("Could not submit a deferred production order", failure)
-            false
+            null
         }
     }
 
@@ -287,7 +302,7 @@ internal object OverflowProductionQueue {
         val flight = inFlight[command.actionId] ?: return
         if (command !== flight.command) {
             val engine = GameEngine.getInstance() ?: return
-            if (flight.recheckAt == null || !isLocalDeferredCommand(engine, command)) return
+            if ((!flight.projected && flight.recheckAt == null) || !isLocalDeferredCommand(engine, command)) return
             val target = command.targetPoint
             if (command.unitCount == 0 && target != null) {
                 val confirmation = flight.confirmation
@@ -313,11 +328,42 @@ internal object OverflowProductionQueue {
     fun afterApplication(command: CommandControllerCommand) {
         val flight = inFlight[command.actionId] ?: return
         if (flight.executing !== command) return
+        finishApplied(flight)
+    }
+
+    fun onTransport(event: LocalCommandTransportEvent) {
+        val flight = inFlight[event.command.actionId]?.takeIf { it.command === event.command } ?: return
+        when (event.stage) {
+            LocalCommandTransportEvent.Stage.Submitted -> {
+                flight.projected = true
+                flight.owners.forEachIndexed { index, owner ->
+                    flight.queuedBefore[index] = (owner as FactoryInterface).getQueuedCountOf(flight.actionId, false)
+                }
+            }
+            LocalCommandTransportEvent.Stage.Accepted -> finishApplied(flight)
+            LocalCommandTransportEvent.Stage.Rejected -> finishDispatch(flight) { owner, _ ->
+                resolveQueueAction(owner, flight.actionId)?.let { admission(owner, it, useLagHiding = false) }
+                    .let { it == Admission.Resources || it == Admission.Waiting || it == Admission.Ready }
+            }
+        }
+    }
+
+    private fun finishApplied(flight: Dispatch) {
+        val cancellations = ArrayList<OrderableUnit>()
         finishDispatch(flight) { owner, index ->
             val accepted = (owner as FactoryInterface).getQueuedCountOf(flight.actionId, false) > flight.queuedBefore[index]
+            if (accepted && owner in flight.cancelled) cancellations.add(owner)
             val action = if (accepted) null else resolveQueueAction(owner, flight.actionId)
             val state = action?.let { admission(owner, it, useLagHiding = false) }
             state == Admission.Resources || state == Admission.Waiting
+        }
+        if (cancellations.isNotEmpty()) {
+            val ui = GameEngine.getInstance()?.interfaceEngine ?: return
+            val command = ui.playerCommand
+            cancellations.forEach(command::addUnit)
+            command.setActionId(flight.actionId)
+            command.removeFromQueue = true
+            RwppCommandOperation.Production.track(listOf(command))
         }
     }
 
@@ -337,7 +383,7 @@ internal object OverflowProductionQueue {
     private inline fun finishDispatch(flight: Dispatch, keepWaiting: (OrderableUnit, Int) -> Boolean) {
         inFlight.remove(flight.command.actionId)
         flight.owners.forEachIndexed { index, owner ->
-            if (keepWaiting(owner, index)) return@forEachIndexed
+            if (keepWaiting(owner, index) && owner !in flight.cancelled) return@forEachIndexed
             val queue = pending.remove(owner) ?: return@forEachIndexed
             queue.removeFirst()
             if (queue.isNotEmpty()) pending[owner] = queue

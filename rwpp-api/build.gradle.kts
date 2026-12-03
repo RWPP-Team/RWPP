@@ -5,6 +5,8 @@
  * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
  */
 
+import java.util.Properties
+
 plugins {
     kotlin("multiplatform")
     kotlin("plugin.serialization")
@@ -27,6 +29,75 @@ group = "io.github.rwpp-team"
 // 版本跟随 RWPP 项目本身，扩展作者据此判断宿主能力。
 version = rootProject.version
 
+val androidCompileStubs = tasks.register<Zip>("androidCompileStubs") {
+    archiveFileName.set("android-compile-stubs.jar")
+    destinationDirectory.set(layout.buildDirectory.dir("compile-stubs"))
+    from(zipTree(rootProject.file("lib/android.jar"))) { include("android/**") }
+}
+
+val generateAoiCatalog =
+    tasks.register("generateAoiCatalog") {
+        val catalogs = layout.projectDirectory.dir("src/commonMain/resources/aoiveil/i18n")
+        val output = layout.buildDirectory.dir("generated/sources/aoi-catalog/kotlin")
+        inputs.files(catalogs.file("en.properties"), catalogs.file("zh.properties"))
+        outputs.dir(output)
+        doLast {
+            val target = output.get().file("io/github/rwpp/api/aoi/api/i18n/AoiCatalogData.kt").asFile
+            target.parentFile.mkdirs()
+
+            fun literal(value: String) = buildString {
+                append('"')
+                for (character in value) {
+                    when (character) {
+                        '\\' -> append("\\\\")
+
+                        '"' -> append("\\\"")
+
+                        '\n' -> append("\\n")
+
+                        '\r' -> append("\\r")
+
+                        '\t' -> append("\\t")
+
+                        // A dollar sign would otherwise start a template in the generated literal.
+                        '$' -> append('\\').append('$')
+
+                        else -> append(character)
+                    }
+                }
+                append('"')
+            }
+
+            fun bundle(language: String): String {
+                val properties = Properties()
+                catalogs.file("$language.properties").asFile.reader(Charsets.UTF_8).use(properties::load)
+                return properties.stringPropertyNames().sorted().joinToString("\n") {
+                    "        put(${literal(it)}, ${literal(properties.getProperty(it))})"
+                }
+            }
+
+            target.writeText(
+                """
+                |package io.github.rwpp.api.aoi.api.i18n
+                |
+                |/** Compiled from the properties files under `aoiveil/i18n`, which stay the source of truth. */
+                |internal object AoiCatalogData {
+                |    val english: Map<String, String> = buildMap {
+                |${bundle("en")}
+                |    }
+                |
+                |    val chinese: Map<String, String> = buildMap {
+                |${bundle("zh")}
+                |    }
+                |}
+                |
+                """.trimMargin(),
+                Charsets.UTF_8,
+            )
+        }
+    }
+
+
 kotlin {
     jvm {
         compilerOptions {
@@ -45,6 +116,8 @@ kotlin {
     }
 
     sourceSets {
+        commonMain { kotlin.srcDir(generateAoiCatalog) }
+        jvmMain.dependencies { compileOnly(files(androidCompileStubs.flatMap { it.archiveFile })) }
         commonMain.dependencies {
             api(libs.rwml.core)
             api(libs.kotlinx.coroutines.core)
@@ -92,7 +165,7 @@ tasks.named("check") { dependsOn(verifyApiDependencies) }
 
 tasks.withType<ProcessResources>().configureEach {
     filesMatching("META-INF/extension.properties") {
-        expand("version" to project.version.toString())
+        expand("version" to project.version.toString(), "rwmlVersion" to libs.rwml.core.get().versionConstraint.requiredVersion)
     }
 }
 
@@ -100,7 +173,7 @@ tasks.named<ProcessResources>("jvmProcessResources") {
     // 内置扩展使用独占路径，避免类路径中其他扩展的通用描述符遮蔽本模块。
     from("src/commonMain/resources/META-INF/extension.properties") {
         into("META-INF/rwpp-api")
-        expand("version" to project.version.toString())
+        expand("version" to project.version.toString(), "rwmlVersion" to libs.rwml.core.get().versionConstraint.requiredVersion)
     }
 }
 

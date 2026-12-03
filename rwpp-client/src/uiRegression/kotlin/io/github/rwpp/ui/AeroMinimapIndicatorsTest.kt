@@ -1,11 +1,28 @@
 package io.github.rwpp.ui
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import com.corrodinggames.rts.gameFramework.CommonUtils
 import com.corrodinggames.rts.gameFramework.gui.MinimapHandlerNotificationType
 import io.github.rwpp.game.minimap.*
 import kotlin.test.*
 
 class AeroMinimapIndicatorsTest {
+    @Test
+    fun flatMapUsesConsoleWidthAndScalesHeightWithinTheRemainingSpace() {
+        val height = flatMinimapHeight(228f, 500f, Size(4000f, 2000f))
+        assertEquals(114f, height)
+        assertEquals(456f, flatMinimapHeight(228f, 500f, Size(1000f, 2000f)))
+        assertEquals(160f, flatMinimapHeight(228f, 160f, Size(1000f, 2000f)))
+        assertEquals(228f, flatMinimapHeight(228f, 500f, Size(4000f, 4000f)))
+
+        val projection = MinimapProjection(4000f, 2000f, 228f, height)
+        assertEquals(Offset.Zero, projection.worldToMap(0f, 0f))
+        val world = assertNotNull(projection.mapToWorld(Offset(171f, 85.5f)))
+        assertEquals(3000f, world.x, 0.001f)
+        assertEquals(1500f, world.y, 0.001f)
+    }
+
     @Test
     fun nativeOrderSignalsStayBoundedAndExpireAcrossClockResets() {
         AeroMinimapOrders.clear()

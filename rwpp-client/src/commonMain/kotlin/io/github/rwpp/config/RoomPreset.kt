@@ -32,6 +32,8 @@ data class RoomPreset(
     val recyclingDisabled: Boolean = false,
     val recyclingDisabledUnits: List<String> = emptyList(),
     val holdFireDisabled: Boolean = false,
+    val surrenderDisabled: Boolean = false,
+    val limitScriptedInput: Boolean = false,
 )
 
 @Serializable

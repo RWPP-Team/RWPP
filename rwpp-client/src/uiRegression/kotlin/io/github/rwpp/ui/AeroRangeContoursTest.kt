@@ -168,6 +168,22 @@ class AeroRangeContoursTest : DesktopComposeGraphicsTest() {
     }
 
     @Test
+    fun intersectingRangesPreserveHolesAndHideCoveredArcs() {
+        val circles = listOf(Offset(50f, 30f), Offset(70f, 50f), Offset(50f, 70f), Offset(30f, 50f)).map {
+            AeroRangeCircle(it, 16f, team = 1, color = Color.Cyan)
+        }
+        val groups = buildAeroRangeGroups(circles + circles.first().copy(radius = 5f) + circles.first())
+        withRasterPixels(100, 100, groups, detailed = false) { pixel ->
+            val fill = pixel(50, 30)
+            assertTrue(fill ushr 24 in 5..7)
+            assertEquals(fill, pixel(55, 30))
+            assertEquals(fill, pixel(60, 40))
+            assertEquals(0, pixel(50, 50))
+            assertTrue(pixel(50, 46) ushr 24 > 20)
+        }
+    }
+
+    @Test
     fun cameraAndZoomAreAppliedInScreenSpaceWithoutRebuildingRangeGeometry() {
         val width = 80
         val height = 48

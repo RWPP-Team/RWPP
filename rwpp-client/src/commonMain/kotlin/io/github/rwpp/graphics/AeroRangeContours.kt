@@ -9,12 +9,14 @@ package io.github.rwpp.graphics
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.unit.dp
 import kotlin.math.max
 
@@ -106,7 +108,7 @@ internal class AeroRangeTracker<T> {
 
     fun snapshot(): List<Pair<T, AeroRangeCircle>> {
         if (dirty) {
-            cachedSamples = samples.toList()
+            if (cachedSamples != samples) cachedSamples = samples.toList()
             dirty = false
         }
         return cachedSamples
@@ -127,108 +129,143 @@ internal class AeroRangeTracker<T> {
     }
 }
 
-/**
- * Range masks are drawn as ordinary Compose vector geometry on every platform.
- *
- * Both platform renderers originally composited the same mask shader into a native layer: the
- * JVM used Skia saveLayer with an ImageFilter.makeRuntimeShader, Android used saveLayer or a
- * RenderNode with a RuntimeShader RenderEffect. Compose keeps its own save/restore state on the
- * same canvas, so a layer checkpoint could restore Compose's state instead of the layer and leak
- * a team-tinted rectangle. The JVM implementation was already replaced with vector geometry in
- * 2.0.0-beta03, before the desktop screenshots behind this fix were taken. The remaining desktop
- * failure is the geometry itself: a valid placement preview adds a build or attack range whose
- * radius can be unlimited, and expanding that radius into a screen-space path produces a huge
- * oval that the GPU tessellates into a solid team-coloured arc, rectangle or wedge. The radius
- * guards below reject that geometry on both the sampling and drawing paths; the single vector
- * union removes every native layer, render node and shader from both platforms.
- */
-internal fun DrawScope.drawAeroRangeGroupMask(
-    group: AeroRangeGroup,
-    camera: Offset,
-    worldToScreen: Offset,
-    worldPerPixel: Offset,
-    phase: Float,
-    detailed: Boolean,
-) {
-    if (group.circles.isEmpty()) return
-    val viewportWidth = size.width
-    val viewportHeight = size.height
-    if (viewportWidth <= 0f || viewportHeight <= 0f) return
-    if (!worldToScreen.x.isFinite() || !worldToScreen.y.isFinite() ||
-        worldToScreen.x <= 0f || worldToScreen.y <= 0f
-    ) return
-    val maxProjectedRadius =
-        max(viewportWidth, viewportHeight) * AERO_RANGE_MAX_PROJECTED_RADIUS_FACTOR
-    var union: Path? = null
-    for ((center1, radius) in group.circles) {
-        if (radius > AERO_RANGE_MAX_WORLD_RADIUS) continue
-        val x = (center1.x - camera.x) * worldToScreen.x
-        val y = (center1.y - camera.y) * worldToScreen.y
-        val rx = radius * worldToScreen.x
-        val ry = radius * worldToScreen.y
-        if (!x.isFinite() || !y.isFinite() || !rx.isFinite() || !ry.isFinite() || rx <= 0f || ry <= 0f) continue
-        if (rx > maxProjectedRadius || ry > maxProjectedRadius) continue
-        val left = x - rx
-        val top = y - ry
-        val right = x + rx
-        val bottom = y + ry
-        if (!left.isFinite() || !top.isFinite() || !right.isFinite() || !bottom.isFinite()) continue
-        if (right < 0f || bottom < 0f || left > viewportWidth || top > viewportHeight) continue
-        // Never clamp the oval bounds to the viewport: squeezing each edge of the bounding box
-        // turns a partially visible circle into an ellipse. Off-screen parts are clipped by the
-        // canvas below, which keeps the visible arc circular.
-        val oval = Path().apply {
-            addOval(Rect(left, top, right, bottom))
+internal data class AeroRangeContour(val path: Path, val color: Color)
+
+internal fun DrawScope.drawAeroRangePaths(contours: List<AeroRangeContour>, strokeWidth: Float, alpha: Float) {
+    val stroke = Stroke(strokeWidth)
+    for ((path, color) in contours) {
+        drawPath(path, color.copy(alpha = 0.025f))
+        drawPath(path, color.copy(alpha = color.alpha * alpha), style = stroke)
+    }
+}
+
+internal expect class AeroRangeLayer() {
+    fun draw(scope: DrawScope, contours: List<AeroRangeContour>, dx: Float, dy: Float, stroke: Float, alpha: Float): Boolean
+    fun clear()
+}
+
+/** Exact vector unions cached across stationary frames and short pans. */
+internal class AeroRangeContourRenderer(private val layer: AeroRangeLayer? = null) {
+    private data class Shape(val path: Path, val bounds: Rect)
+
+    private var source: List<AeroRangeGroup> = emptyList()
+    private var projection = Offset.Zero
+    private var viewport = Size.Zero
+    private var anchor = Offset.Zero
+    private var contours: List<AeroRangeContour> = emptyList()
+
+    fun clear() {
+        source = emptyList()
+        contours = emptyList()
+        layer?.clear()
+    }
+
+    fun draw(
+        scope: DrawScope, groups: List<AeroRangeGroup>, camera: Offset, zoom: Float,
+        worldWidth: Float, worldHeight: Float, detailed: Boolean,
+    ) = with(scope) {
+        if (!(zoom > 0f) || !zoom.isFinite() || !(worldWidth > 0f) || !worldWidth.isFinite() ||
+            !(worldHeight > 0f) || !worldHeight.isFinite()
+        ) return
+        drawProjected(this, groups, camera, Offset(zoom * size.width / worldWidth, zoom * size.height / worldHeight), detailed)
+    }
+
+    fun drawProjected(
+        scope: DrawScope, groups: List<AeroRangeGroup>, camera: Offset, scale: Offset, detailed: Boolean,
+    ) = with(scope) {
+        if (groups.isEmpty()) {
+            if (source.isNotEmpty()) clear()
+            return
         }
-        val previous = union
-        union = if (previous == null) oval else Path().apply {
-            op(previous, oval, PathOperation.Union)
+        if (size.width <= 0f || size.height <= 0f || !camera.x.isFinite() || !camera.y.isFinite() ||
+            !scale.x.isFinite() || !scale.y.isFinite() || scale.x <= 0f || scale.y <= 0f
+        ) return
+        val marginX = size.width * 0.5f
+        val marginY = size.height * 0.5f
+        var dx = (anchor.x - camera.x) * scale.x
+        var dy = (anchor.y - camera.y) * scale.y
+        if (source !== groups || projection != scale || viewport != size ||
+            kotlin.math.abs(dx) >= marginX || kotlin.math.abs(dy) >= marginY
+        ) {
+            val paddedView = Rect(-marginX, -marginY, size.width + marginX, size.height + marginY)
+            val maxRadius = max(size.width, size.height) * AERO_RANGE_MAX_PROJECTED_RADIUS_FACTOR
+            contours = groups.mapNotNull { group ->
+                val path = buildContour(group.circles, paddedView, camera, scale, maxRadius)
+                path?.let { AeroRangeContour(it, group.color) }
+            }
+            source = groups
+            projection = scale
+            viewport = size
+            anchor = camera
+            dx = 0f
+            dy = 0f
+        }
+        if (contours.isEmpty()) return
+        val stroke = if (detailed) 1.4.dp.toPx() else 1.dp.toPx()
+        val alpha = if (detailed) 0.8f else 0.76f
+        clipRect {
+            if (layer?.draw(this, contours, dx, dy, stroke, alpha) == true) return@clipRect
+            translate(dx, dy) {
+                drawAeroRangePaths(contours, stroke, alpha)
+            }
         }
     }
-    val merged = union ?: return
-    // One filled union keeps overlaps from darkening each other and keeps a single outline,
-    // matching the native mask composite that this replaced. The viewport clip is a plain canvas
-    // clip, not a layer, so no saveLayer checkpoint can leak a tinted rectangle.
-    clipRect(0f, 0f, viewportWidth, viewportHeight) {
-        drawPath(merged, group.color.copy(alpha = 0.025f))
-        val outlineAlpha = group.color.alpha * if (detailed) 0.8f else 0.76f
-        drawPath(
-            merged,
-            group.color.copy(alpha = outlineAlpha.coerceIn(0f, 1f)),
-            style = Stroke(width = if (detailed) 1.4.dp.toPx() else 1.dp.toPx()),
+
+    private fun buildContour(
+        circles: List<AeroRangeCircle>, view: Rect, camera: Offset, scale: Offset, maxRadius: Float,
+    ): Path? {
+        val ovals = ArrayList<AeroProjectedRange>()
+        val seen = HashSet<Rect>()
+        for (circle in circles) {
+            if (!circle.hasUsableBounds()) continue
+            val rx = circle.radius * scale.x
+            val ry = circle.radius * scale.y
+            if (rx > maxRadius || ry > maxRadius || rx <= 0f || ry <= 0f) continue
+            val x = (circle.center.x - camera.x) * scale.x
+            val y = (circle.center.y - camera.y) * scale.y
+            val bounds = Rect(x - rx, y - ry, x + rx, y + ry)
+            if (bounds.left.isFinite() && bounds.top.isFinite() && bounds.right.isFinite() &&
+                bounds.bottom.isFinite() && view.overlaps(bounds) && seen.add(bounds)
+            ) ovals += AeroProjectedRange(circle.center, circle.radius, bounds)
+        }
+        if (ovals.isEmpty()) return null
+        aeroExposedRangeContour(ovals)?.let { return it }
+        // Combine nearby ovals first, then merge balanced subtrees instead of unioning every
+        // circle with an ever-growing contour when intersections cannot be joined unambiguously.
+        val horizontal = view.width >= view.height
+        ovals.sortBy { if (horizontal) it.center.x else it.center.y }
+        return merge(ovals, 0, ovals.size).path
+    }
+
+    private fun merge(ovals: List<AeroProjectedRange>, from: Int, until: Int): Shape {
+        if (until - from == 1) {
+            val bounds = ovals[from].bounds
+            return Shape(Path().apply { addOval(bounds) }, bounds)
+        }
+        val mid = (from + until) / 2
+        val a = merge(ovals, from, mid)
+        val b = merge(ovals, mid, until)
+        val path = if (!a.bounds.overlaps(b.bounds)) {
+            a.path.apply { addPath(b.path) }
+        } else Path.combine(PathOperation.Union, a.path, b.path)
+        val bounds = Rect(
+            minOf(a.bounds.left, b.bounds.left), minOf(a.bounds.top, b.bounds.top),
+            maxOf(a.bounds.right, b.bounds.right), maxOf(a.bounds.bottom, b.bounds.bottom),
         )
+        return Shape(path, bounds)
     }
 }
 
-/**
- * Screen-space renderer entry point. Sampling is fresh each frame, so moving units never
- * visibly jump between throttled geometry rebuilds. One vector union per team and range
- * kind replaces the native opaque mask pass and its tint/edge composite.
- */
+@Suppress("UNUSED_PARAMETER")
+internal fun DrawScope.drawAeroRangeGroupMask(
+    group: AeroRangeGroup, camera: Offset, worldToScreen: Offset, worldPerPixel: Offset, phase: Float, detailed: Boolean,
+) = AeroRangeContourRenderer().drawProjected(this, listOf(group), camera, worldToScreen, detailed)
+
+@Suppress("UNUSED_PARAMETER")
 internal fun DrawScope.drawAeroRangeContours(
-    groups: List<AeroRangeGroup>,
-    camera: Offset,
-    zoom: Float,
-    worldWidth: Float,
-    worldHeight: Float,
-    phase: Float,
+    groups: List<AeroRangeGroup>, camera: Offset, zoom: Float, worldWidth: Float, worldHeight: Float, phase: Float,
     detailed: Boolean,
-) {
-    if (!zoom.isFinite() || zoom <= 0f ||
-        !worldWidth.isFinite() || worldWidth <= 0f || !worldHeight.isFinite() || worldHeight <= 0f ||
-        size.width <= 0f || size.height <= 0f
-    ) return
-    if (groups.isEmpty()) return
-
-    val worldToScreen = Offset(zoom * size.width / worldWidth, zoom * size.height / worldHeight)
-    if (!worldToScreen.x.isFinite() || !worldToScreen.y.isFinite() ||
-        worldToScreen.x <= 0f || worldToScreen.y <= 0f
-    ) return
-    val worldPerPixel = Offset(1f / worldToScreen.x, 1f / worldToScreen.y)
-    groups.forEach { group ->
-        drawAeroRangeGroupMask(group, camera, worldToScreen, worldPerPixel, phase, detailed)
-    }
-}
+) = AeroRangeContourRenderer().draw(this, groups, camera, zoom, worldWidth, worldHeight, detailed)
 
 /** Reject unlimited radii before they reach either the update-phase or render-phase cache. */
 internal fun AeroRangeCircle.hasUsableBounds(): Boolean {

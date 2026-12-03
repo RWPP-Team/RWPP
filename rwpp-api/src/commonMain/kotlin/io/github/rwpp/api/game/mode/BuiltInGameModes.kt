@@ -13,6 +13,37 @@ import io.github.rwpp.api.event.GlobalEventChannel
 import io.github.rwpp.api.event.events.CommandQueueEvent
 import io.github.rwpp.api.event.events.SimulationBeforeTickEvent
 import io.github.rwpp.api.map.XMLMap
+import io.github.rwpp.api.game.impl.GameRoomImpl
+import io.github.rwpp.api.game.RwppRoomRules
+import io.github.rwpp.api.game.map.MapEdges
+
+internal fun GameMode.supportsVisibilityFiltering(): Boolean =
+    this is SkirmishGameMode || this is BanUnitsMode || this is RecyclingRulesMode ||
+        this is GameSpeedMode || this === DisableHoldFireMode || this === DisableSurrenderMode
+
+object DisableSurrenderMode : GameMode {
+    const val ID = "rwpp:disable-surrender"
+    override val id: String = ID
+    override val displayName = "Disable surrender"
+    override val requiresHostAuthority = true
+    override val requiresRwppRoom = true
+}
+
+internal class ConnectedMapMode(
+    private val edges: MapEdges,
+    axis: String,
+    override val displayName: String,
+) : GameMode {
+    override val id = "rwpp:connected-map-$axis"
+    override val kind = GameModeKind.BASE
+    override val requiresHostAuthority = true
+    override val requiresRwppRoom = true
+
+    override fun onEnable(context: GameModeContext) {
+        val room = context.gameRoom as? GameRoomImpl ?: error("This room does not support connected maps")
+        context.own(room.connectMapEdges(edges))
+    }
+}
 
 /** Native skirmish rules. It preserves the selected map directory and writes the native rules type. */
 class SkirmishGameMode : GameMode {
@@ -127,7 +158,10 @@ class BanUnitsMode(
     override val conflictsWith: Set<String> = emptySet(),
 ) : GameMode {
     override val requiresHostAuthority: Boolean = true
+    override val requiresRwppRoom: Boolean = true
     val units: Set<String> = units.map(::normalizeUnitName).filter(String::isNotBlank).toSet()
+
+    init { RwppRoomRules.validateUnits(this.units) }
 
     override fun onEnable(context: GameModeContext) {
         val banned = units
@@ -179,6 +213,7 @@ class GameSpeedMode(
     override val conflictsWith: Set<String> = emptySet(),
 ) : GameMode {
     override val requiresHostAuthority: Boolean = true
+    override val requiresRwppRoom: Boolean = true
 
     init {
         require(multiplier.isFinite() && multiplier >= 0f) { "Game speed multiplier must be finite and at least zero." }

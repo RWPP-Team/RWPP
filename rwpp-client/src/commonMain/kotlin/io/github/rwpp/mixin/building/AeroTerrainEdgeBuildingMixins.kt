@@ -10,11 +10,13 @@ package io.github.rwpp.mixin.building
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PointF
+import androidx.compose.ui.geometry.Offset
 import com.corrodinggames.rts.game.units.OrderableUnit
 import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.game.building.*
+import io.github.rwpp.game.camera.connectedMapPeriods
 import io.github.rwpp.logic.GameVisualSettings
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 import com.corrodinggames.rts.game.units.Unit as GameUnit
 
 private fun terrainEdgeBuildingEnabled(): Boolean = GameVisualSettings.get()?.terrainEdgeBuilding == true
@@ -27,7 +29,6 @@ private val placementCountPaint by lazy {
     }
 }
 
-private const val HANDLE_BUILDING_PLACEMENT = "handleBuildingPlacement(FFLandroid/graphics/Point;)V"
 private const val FIND_PLACEMENTS =
     "com/corrodinggames/rts/gameFramework/gui/InterfaceEngine.findPlacementPositionsAlongLine(" +
             "Lcom/corrodinggames/rts/game/units/OrderableUnit;FFFFZLjava/util/ArrayList;Lcom/corrodinggames/rts/game/units/Unit;)V"
@@ -44,17 +45,19 @@ private fun placeAlongTerrainEdge(
     rangeUnit: GameUnit?,
     original: Operation<kotlin.Unit>,
 ) {
+    val engine = GameEngine.getInstance()
+    val periods = connectedMapPeriods(engine)
+    val end = periods.imageNear(Offset(endX, endY), placementPointerWorld(engine))
     val aligned = if (terrainEdgeBuildingEnabled()) {
-        TerrainEdgeBuildAlignment.samples(GameEngine.getInstance(), building, startX, startY, endX, endY)
+        TerrainEdgeBuildAlignment.samples(engine, building, startX, startY, end.x, end.y)
     } else null
     if (aligned == null) {
-        original.call(self, building, startX, startY, endX, endY, drawPreview, positions, rangeUnit)
+        original.call(self, building, startX, startY, end.x, end.y, drawPreview, positions, rangeUnit)
     } else {
-        val engine = GameEngine.getInstance()
         val map = engine.map
         val footprint = building.constructionFootprint
         if (map == null || footprint == null) {
-            original.call(self, building, startX, startY, endX, endY, drawPreview, positions, rangeUnit)
+            original.call(self, building, startX, startY, end.x, end.y, drawPreview, positions, rangeUnit)
             return
         }
 
@@ -90,11 +93,11 @@ private fun placeAlongTerrainEdge(
             gridStep = aligned.gridStep,
             validateNativePlacement = { point ->
                 nativeCandidateBuffer.clear()
+                val tile = periods.canonical(Offset(point.x - originX, point.y - originY))
                 // Native findPlacementPositionsAlongLine delegates to checkPlacementPosition,
                 // which applies canPlaceAt, Blueprint conflicts, fog, footprint and builder range.
                 callNative(
-                    point.x - originX, point.y - originY,
-                    point.x - originX, point.y - originY,
+                    tile.x, tile.y, tile.x, tile.y,
                     false, nativeCandidateBuffer, candidateRangeUnit,
                 )
                 nativeCandidateBuffer.firstOrNull()?.let { PointF(it.x, it.y) }
@@ -118,9 +121,9 @@ private fun placeAlongTerrainEdge(
             }
             val paint = placementCountPaint
             paint.textSize = 18f * engine.dipScale
-            val x = ((endX - engine.cameraRenderX) * engine.zoomScale)
+            val x = ((end.x - engine.cameraRenderX) * engine.zoomScale)
                 .coerceIn(paint.textSize, maxOf(paint.textSize, engine.gameAreaWidth - paint.textSize))
-            val y = ((endY - engine.cameraRenderY) * engine.zoomScale - paint.textSize)
+            val y = ((end.y - engine.cameraRenderY) * engine.zoomScale - paint.textSize)
                 .coerceIn(paint.textSize, maxOf(paint.textSize, engine.screenHeight - paint.textSize))
             engine.graphics.drawText(candidates.size.toString(), x, y, paint)
         }

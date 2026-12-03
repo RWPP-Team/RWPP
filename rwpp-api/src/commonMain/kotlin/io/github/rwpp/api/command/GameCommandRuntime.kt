@@ -44,6 +44,9 @@ fun interface ChatCommandPermissionPolicy {
     fun hasPermission(permission: String, context: ChatCommandContext): Boolean
 }
 
+/** This permission is reserved for commands entered on the authoritative host's own client. */
+const val LOCAL_HOST_COMMAND_PERMISSION = "rwpp.local-authoritative-host"
+
 /**
  * Decides whether a locally submitted command line belongs to RWML's local command router.
  * Returning false leaves the line to the platform's normal chat path. This is useful for clients
@@ -204,7 +207,8 @@ object GameCommandRuntime {
                 }
 
                 override fun hasPermission(permission: String): Boolean =
-                    permissionPolicy.hasPermission(permission, commandContext)
+                    if (permission == LOCAL_HOST_COMMAND_PERMISSION) commandContext.isLocalAuthoritativeHost
+                    else permissionPolicy.hasPermission(permission, commandContext)
 
                 override fun hasVisibility(visibility: String): Boolean = visibility == CommandVisibility.CLIENT
             }

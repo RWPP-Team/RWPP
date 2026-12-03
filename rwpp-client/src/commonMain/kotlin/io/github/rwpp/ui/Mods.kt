@@ -94,11 +94,11 @@ class ModsScreen : Screen {
         }
 
         val enabledMods = remember(enabledChanged, filteredMods, updated) {
-            filteredMods.filter { it.mod.isEnabled }
+            filteredMods.filter { !it.mod.disabled }
         }
 
         val disabledMods = remember(enabledChanged, filteredMods, updated) {
-            filteredMods.filter { !it.mod.isEnabled }
+            filteredMods.filter { it.mod.disabled }
         }
 
         LaunchedEffect(Unit) {

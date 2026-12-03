@@ -10,8 +10,8 @@ import io.github.rwpp.game.nativeaccess.NativeFactoryQueueAccess
 import io.github.rwpp.graphics.productionTimeLabel
 import io.github.rwpp.mixin.hud.AeroCustomRallyMixin
 import io.github.rwpp.mixin.hud.AeroFactoryRallyMixin
-import kim.der.asm.AsmRegistry
-import kim.der.asm.transformer.AsmProcessor
+import kim.der.relaycn.asm.AsmRegistry
+import kim.der.relaycn.asm.transformer.AsmProcessor
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.tree.ClassNode
 import org.objectweb.asm.tree.MethodInsnNode

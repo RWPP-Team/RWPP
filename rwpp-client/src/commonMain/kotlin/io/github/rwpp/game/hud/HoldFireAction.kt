@@ -7,6 +7,7 @@
 
 package io.github.rwpp.game.hud
 
+import io.github.rwpp.api.game.impl.RwppCommandOperation
 import com.corrodinggames.rts.game.units.AttackMode
 import com.corrodinggames.rts.game.units.EditorUnit
 import com.corrodinggames.rts.game.units.OrderableUnit
@@ -14,7 +15,6 @@ import com.corrodinggames.rts.game.units.UnitTypeInterface
 import com.corrodinggames.rts.game.units.actions.AttackModeToggle
 import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.api.game.Game
-import io.github.rwpp.api.game.mode.DisableHoldFireMode
 import io.github.rwpp.api.i18n.readI18n
 import io.github.rwpp.appKoin
 import io.github.rwpp.config.Settings
@@ -30,7 +30,7 @@ internal object HoldFireAction : AttackModeToggle() {
     private fun isEnabled(): Boolean = appKoin.get<Settings>().holdFireEnabled
 
     private fun roomAllowsHoldFire(): Boolean =
-        appKoin.get<Game>().gameRoom.gameModes.activeModes.none { it.id == DisableHoldFireMode.ID }
+        !appKoin.get<Game>().gameRoom.rwppOptions.value.rules.holdFireDisabled
 
     fun isAvailable(engine: GameEngine, selection: Iterable<*>): Boolean =
         isEnabled() && when (state(engine, selection)) {
@@ -86,5 +86,6 @@ internal object HoldFireAction : AttackModeToggle() {
         val command = engine.interfaceEngine.playerCommand
         for (unit in targets) if (unit.attackMode != mode) command.addUnit(unit)
         command.setAttackMode(mode)
+        RwppCommandOperation.HoldFire.track(listOf(command))
     }
 }

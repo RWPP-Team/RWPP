@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """Publish the verified release archives to Cloudflare R2 and refresh the runtime registry.
 
-This runs inside the GitHub Actions release job, after the same four archives have
-been attached to the GitHub release. One build therefore supplies both download
-sources. No second build, local workstation, or manual download is involved.
+Stable releases also have GitHub fallback links. Preview archives are uploaded
+to R2 only. Shared runtime fragments retain their content-addressed names.
 
 Required environment:
     R2_ENDPOINT           https://<account>.r2.cloudflarestorage.com
@@ -13,6 +12,7 @@ Required environment:
     GITHUB_REPOSITORY     owner/repo, used for the fallback address
 
 Optional environment:
+    RELEASE_CHANNEL       stable (default) or preview
     R2_BUCKET             defaults to rwpp
     ASSETS_DIR            defaults to release-assets
     REGISTRY_KEY          defaults to extensions/registry.json
@@ -30,6 +30,7 @@ import hmac
 import json
 import os
 import pathlib
+import re
 import sys
 import time
 import urllib.error
@@ -44,6 +45,10 @@ ENTRY_ID = "io.github.rwpp"
 DESCRIPTOR = "META-INF/extension.properties"
 PLATFORM_ORDER = ("jvm", "android")
 ARTIFACT_ORDER = ("rwpp-api", "rwpp-client")
+MANAGED_NAME = re.compile(r"rwpp-(?:(?:api|client)-[0-9A-Za-z.+-]+-(?:jvm|android)\.jar|"
+                          r"(?:compose|skia|skiko)-[0-9A-Za-z.+-]+-[0-9a-f]{16}\.jar)")
+FRAGMENT_NAME = re.compile(r"rwpp-(?:compose|skia|skiko)-[0-9A-Za-z.+-]+-[0-9a-f]{16}\.jar")
+RUNTIME_TAG = "rwpp-runtimes"
 
 
 def required(name: str) -> str:
@@ -180,46 +185,94 @@ def collect(assets: pathlib.Path, version: str) -> list[tuple[str, pathlib.Path,
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dry-run", action="store_true", help="compute the registry without writing to R2")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="compute the registry without writing to R2")
+    mode.add_argument("--print-version", action="store_true", help="print the archive version without contacting R2")
     arguments = parser.parse_args()
+    tag = required("RELEASE_TAG")
+    channel = os.environ.get("RELEASE_CHANNEL", "stable")
+    tag_pattern = r"v[0-9]+(?:\.[0-9]+)+"
+    if channel == "preview":
+        tag_pattern += r"(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?"
+    if channel not in ("stable", "preview") or not re.fullmatch(tag_pattern, tag):
+        raise SystemExit(f"Invalid {channel} release tag: {tag}")
+    version = tag[1:]
+    if channel == "preview" and "-" not in version:
+        version += "-preview"
+    if arguments.print_version:
+        print(version)
+        return 0
 
-    for name in ("R2_ENDPOINT", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY",
-                 "RELEASE_TAG", "GITHUB_REPOSITORY"):
+    local_input = os.environ.get("DRY_RUN_REGISTRY") if arguments.dry_run else None
+    required_env = () if local_input else ("R2_ENDPOINT", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY")
+    for name in required_env:
         required(name)
 
-    tag = required("RELEASE_TAG")
-    version = tag.lstrip("v")
     repository = required("GITHUB_REPOSITORY")
     assets = pathlib.Path(os.environ.get("ASSETS_DIR", "release-assets"))
     registry_key = os.environ.get("REGISTRY_KEY", "extensions/registry.json")
     github_base = f"https://github.com/{repository}/releases/download/{tag}"
+    runtime_base = f"https://github.com/{repository}/releases/download/{RUNTIME_TAG}"
 
     archives = collect(assets, version)
-    status, body = s3_request("GET", registry_key)
-    ok(status, body, f"read {registry_key}")
+    split = json.loads((assets / "rwpp-parts.json").read_text(encoding="utf-8"))
+    if local_input:
+        body = pathlib.Path(local_input).read_bytes()
+    else:
+        status, body = s3_request("GET", registry_key)
+        ok(status, body, f"read {registry_key}")
     registry = json.loads(body)
 
     entries = registry.get("extensions")
     if not isinstance(entries, list):
         raise SystemExit("registry has no extensions array")
-    entry = next((item for item in entries if item.get("id") == ENTRY_ID), None)
-    if entry is None:
+    stable_entry = next((item for item in entries if item.get("id") == ENTRY_ID), None)
+    if stable_entry is None:
         raise SystemExit(f"registry has no entry for {ENTRY_ID}")
+    previews = registry.get("previews", [])
+    if not isinstance(previews, list):
+        raise SystemExit("registry previews must be an array")
+    entry = stable_entry
+    if channel == "preview":
+        entry = next((item for item in previews if item.get("id") == ENTRY_ID), None)
+        if entry is None:
+            entry = {key: value for key, value in stable_entry.items() if key != "artifacts"}
+            previews.append(entry)
+        registry["previews"] = previews
 
     artifacts = []
     sources = {}
+    fragments = {}
+    old_files = managed_names(entry)
     for platform, path, properties, sha, size in archives:
         name = path.name
-        github = f"{github_base}/{urllib.parse.quote(name)}"
-        artifacts.append({
+        artifact = {
             "id": properties["id"],
             "platform": platform,
             "url": f"{ARCHIVE_BASE}/{urllib.parse.quote(name)}",
-            "sources": {"github": github},
             "sha256": sha,
             "size": size,
-        })
-        sources[name] = {"github": github, "size": size, "sha256": sha}
+        }
+        if properties["id"] == ENTRY_ID:
+            artifact["parts"] = []
+            for part in split["parts"][platform]:
+                file = part["file"]
+                if not FRAGMENT_NAME.fullmatch(file):
+                    raise SystemExit(f"Invalid fragment filename: {file}")
+                path_part = assets / file
+                if digest(path_part) != (part["sha256"], part["size"]):
+                    raise SystemExit(f"Fragment does not match manifest: {file}")
+                fragments[file] = path_part
+                sources[file] = {"size": part["size"], "sha256": part["sha256"]}
+                if channel == "stable":
+                    sources[file]["github"] = f"{runtime_base}/{urllib.parse.quote(file)}"
+                artifact["parts"].append({key: part[key] for key in
+                                          ("name", "version", "target", "sha256", "size")} |
+                                         {"url": f"{ARCHIVE_BASE}/{urllib.parse.quote(file)}"})
+        artifacts.append(artifact)
+        sources[name] = {"size": size, "sha256": sha}
+        if channel == "stable":
+            sources[name]["github"] = f"{github_base}/{urllib.parse.quote(name)}"
         print(f"{platform:7} {properties['id']:24} {size:>10} bytes  {sha[:12]}…")
 
     entry["version"] = version
@@ -229,20 +282,40 @@ def main() -> int:
     entry["platforms"] = list(PLATFORM_ORDER)
     entry["updatedAt"] = datetime.date.today().isoformat()
     entry["artifacts"] = artifacts
-    registry["sources"] = sources
+    entry["composeVersion"] = split["compose"]
+    entry["skikoVersion"] = split["skiko"]
+    obsolete = old_files - set().union(*(managed_names(item) for item in (*entries, *previews)))
+    old_sources = registry.get("sources", {})
+    stable_files = set().union(*(managed_names(item) for item in entries))
+    for name in sources.keys() & stable_files:
+        previous = old_sources.get(name, {})
+        if previous.get("sha256") == sources[name]["sha256"] and previous.get("github"):
+            sources[name].setdefault("github", previous["github"])
+    registry["sources"] = {name: value for name, value in old_sources.items()
+                           if name not in obsolete} | sources
     registry["generatedAt"] = (
         datetime.datetime.now(datetime.timezone.utc)
         .replace(microsecond=0).isoformat().replace("+00:00", "Z")
     )
 
     payload = (json.dumps(registry, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    github_retirement = retired_github_assets(obsolete, old_sources, repository, tag) if channel == "stable" else []
     print(f"registry: {entry['version']}, {len(artifacts)} archives, {len(payload)} bytes")
     if arguments.dry_run:
         dump = os.environ.get("DRY_RUN_PAYLOAD")
         if dump:
             pathlib.Path(dump).write_bytes(payload)
-        print("dry run: nothing written")
+        print(f"dry run: nothing written. Obsolete RWPP archives: {sorted(obsolete)}")
+        print(f"GitHub retirement: {github_retirement}")
         return 0
+
+    for name, path in fragments.items():
+        status, body = s3_request("HEAD", f"extensions/{name}")
+        if status == 404:
+            status, body = s3_request("PUT", f"extensions/{name}", path.read_bytes(), "application/java-archive")
+            ok(status, body, f"upload {name}")
+        else:
+            ok(status, body, f"check {name}")
 
     for platform, path, _, _, size in archives:
         status, body = s3_request("PUT", f"extensions/{path.name}", path.read_bytes(),
@@ -257,8 +330,44 @@ def main() -> int:
     ok(status, readback, f"read back {registry_key}")
     if hashlib.sha256(readback).hexdigest() != wanted:
         raise SystemExit("registry read-back digest mismatch")
+    for name in sorted(obsolete):
+        status, body = s3_request("DELETE", f"extensions/{name}")
+        if status != 404:
+            ok(status, body, f"retire {name}")
+    report = os.environ.get("OBSOLETE_ARCHIVES")
+    if report:
+        pathlib.Path(report).write_text(json.dumps(github_retirement), encoding="utf-8")
     print(f"registry published: {wanted}")
     return 0
+
+
+def retired_github_assets(obsolete, sources, repository, current_tag):
+    assets = set()
+    prefix = f"https://github.com/{repository}/releases/download/"
+    for name in obsolete:
+        url = sources.get(name, {}).get("github", "")
+        if not url.startswith(prefix) or not url.endswith("/" + urllib.parse.quote(name)):
+            continue
+        tag = url[len(prefix):].split("/", 1)[0]
+        if tag == RUNTIME_TAG:
+            assets.add((tag, name))
+        elif tag != current_tag and re.fullmatch(r"v[0-9][0-9A-Za-z.+-]*", tag):
+            assets.add((tag, name))
+            for platform in PLATFORM_ORDER:
+                assets.add((tag, f"rwpp-{tag[1:]}-{platform}-extensions.zip"))
+    return [{"tag": tag, "file": name} for tag, name in sorted(assets)]
+
+
+def managed_names(entry):
+    result = set()
+    for artifact in entry.get("artifacts", []):
+        for item in (artifact, *artifact.get("parts", [])):
+            url = item.get("url", "")
+            if url.startswith(ARCHIVE_BASE + "/"):
+                name = urllib.parse.unquote(url[len(ARCHIVE_BASE) + 1:])
+                if MANAGED_NAME.fullmatch(name):
+                    result.add(name)
+    return result
 
 
 if __name__ == "__main__":

@@ -11,8 +11,8 @@ import com.corrodinggames.rts.java.JavaBitmap
 import io.github.rwpp.graphics.SkiaNativeTextures
 import io.github.rwpp.graphics.skiaImageFromArgb
 import io.github.rwpp.mixin.graphics.NativeEagerTeamColorSourceMixin
-import kim.der.asm.AsmRegistry
-import kim.der.asm.transformer.AsmProcessor
+import kim.der.relaycn.asm.AsmRegistry
+import kim.der.relaycn.asm.transformer.AsmProcessor
 import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.Surface
 import org.objectweb.asm.ClassReader

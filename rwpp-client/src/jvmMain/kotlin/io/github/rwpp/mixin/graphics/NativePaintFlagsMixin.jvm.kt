@@ -7,9 +7,9 @@
 
 package io.github.rwpp.mixin.graphics
 
-import kim.der.asm.api.annotation.Accessor
-import kim.der.asm.api.annotation.AddInterface
-import kim.der.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.Accessor
+import kim.der.relaycn.asm.api.annotation.AddInterface
+import kim.der.relaycn.asm.api.annotation.AsmMixin
 
 @AsmMixin("android/graphics/Paint")
 @AddInterface("io/github/rwpp/graphics/NativePaintFlagsAccess")

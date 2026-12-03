@@ -17,6 +17,9 @@ import com.corrodinggames.rts.gameFramework.render.PaintGLShader
 import com.corrodinggames.rts.gameFramework.render.UniquePaint
 import com.corrodinggames.rts.java.JavaBitmap
 import com.corrodinggames.rts.java.JavaCanvas
+import org.lwjgl.opengl.GL11
+import org.newdawn.slick.opengl.pbuffer.FBOGraphics
+import org.newdawn.slick.opengl.pbuffer.GraphicsFactory
 
 /** Native sprite positions include draw offsets and altitude; bodyScreenRect alone is ground-level. */
 /** Slick initializes an FBO with fixed-function drawing; flush/unbind the terrain program first. */
@@ -84,18 +87,20 @@ internal object DesktopWorldUnitMaterials {
         if (!WorldGraphicsEnhancements.isEnhancedWorldRenderingEnabled()) {
             reset(); failed = false; return
         }
-        if (failed || !renderer.shadersEnabled) {
+        if (failed || !renderer.shadersEnabled || !GraphicsFactory.usingFBO()) {
             invalidateCachedFrame(); return
         }
         try {
             val width = engine.screenWidth.toInt().coerceAtLeast(1)
             val height = engine.screenHeight.toInt().coerceAtLeast(1)
             if (image?.width != width || image?.height != height) {
+                if (!paddedTextureFits(maxOf(width, height).toLong(), GL11.glGetInteger(GL11.GL_MAX_TEXTURE_SIZE))) return
                 renderer.flushBitmap()
                 reset()
                 val created = renderer.createImage(width, height, true)
                 image = created
                 canvas = createUnitMaterialCanvas(renderer, created)
+                check((canvas as? JavaCanvas)?.slickGraphics is FBOGraphics) { "material framebuffer unavailable" }
             }
             val target = canvas ?: run { invalidateCachedFrame(); return }
             val terrain = DesktopWorldTerrainMaterials.materialMask() ?: run {

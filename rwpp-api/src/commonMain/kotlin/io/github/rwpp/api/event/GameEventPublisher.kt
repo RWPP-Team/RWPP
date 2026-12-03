@@ -8,6 +8,7 @@
 package io.github.rwpp.api.event
 
 import com.corrodinggames.rts.game.Team
+import com.corrodinggames.rts.gameFramework.CommandControllerCommand
 import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.mod.ModManager
 import com.corrodinggames.rts.gameFramework.network.Connection
@@ -24,6 +25,8 @@ object GameEventPublisher {
     private fun <E : Event> publish(event: E): E = broadcastNativeEvent(event)
 
     fun gameLoaded() = publish(GameLoadedEvent(GameEngine.getInstance()))
+    fun localCommandTransport(command: CommandControllerCommand, stage: LocalCommandTransportEvent.Stage) =
+        publish(LocalCommandTransportEvent(command, stage))
     fun startGame() = publish(StartGameEvent())
     fun refreshUi(delay: Duration = 0.milliseconds) = RefreshUIEvent().broadcastIn(delay = delay)
     fun hostGame() = publish(HostGameEvent())

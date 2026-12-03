@@ -7,7 +7,7 @@
 
 package io.github.rwpp.api.net.transport
 
-/** Server facade; listening and worker management are supplied by rwpp-server. */
+/** Server facade; host implementations supply listening and worker management. */
 class TcpServerTransport(config: TransportConfig, banner: TransportBanner? = null) : CountedServerTransport {
     private val delegate = TransportRuntime.backend.tcpServer(config, banner)
     override val localAddress: TransportAddress? get() = delegate.localAddress

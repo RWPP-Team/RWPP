@@ -65,7 +65,7 @@ const val packageName = "io.github.rwpp"
 /**
  * 48 is the maximum size of Rusted Warfare packet in MB.
  */
-val maxModSize = 48L * 1024 * 1024
+val maxModSize = io.github.rwpp.api.net.packets.ModTransferHost.MAX_ROOM_MOD_BYTES.toLong()
 
 
 val mapDir by lazy {

@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.render.CanvasDirect
+import io.github.rwpp.graphics.WorldVisuals
 import java.util.concurrent.CopyOnWriteArrayList
 
 internal actual val nativeWorldCanvas: Boolean = true
@@ -77,3 +78,7 @@ internal actual fun registerNativeWorldCanvas(
 ): AutoCloseable = AndroidWorldCanvases.register(density, direction, isActive, draw)
 
 internal actual fun drawNativeWorldCanvases(engine: GameEngine) = AndroidWorldCanvases.draw(engine)
+internal actual class WorldRangeShaderBinding actual constructor() {
+    actual fun register(density: Density, frame: () -> WorldVisuals): AutoCloseable = AutoCloseable {}
+    actual fun drew(frame: WorldVisuals): Boolean = false
+}

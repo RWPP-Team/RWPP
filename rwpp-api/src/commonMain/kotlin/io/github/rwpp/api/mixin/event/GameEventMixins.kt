@@ -8,7 +8,7 @@
 package io.github.rwpp.api.mixin.event
 
 import io.github.rwpp.api.event.hooks.*
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 
 @AsmMixin("com/corrodinggames/rts/game/Team")
 object PlayerEventMixin {

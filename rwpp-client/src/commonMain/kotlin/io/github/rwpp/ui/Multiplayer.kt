@@ -38,30 +38,34 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.corrodinggames.rts.gameFramework.GameEngine
-import com.corrodinggames.rts.gameFramework.mod.Mod
 import io.github.rwpp.AppContext
 import io.github.rwpp.api.config.ConfigIO
 import io.github.rwpp.api.config.ServerConfig
 import io.github.rwpp.api.config.ServerType
 import io.github.rwpp.api.coroutines.GameMainDispatcher
+import io.github.rwpp.api.game.RwppRoomOptions
 import io.github.rwpp.api.game.Game
 import io.github.rwpp.api.game.LoadingContext
+import io.github.rwpp.api.game.RoomConnectTransportException
 import io.github.rwpp.api.game.RoomJoinTimeoutException
-import io.github.rwpp.api.game.RoomOption
 import io.github.rwpp.api.i18n.readI18n
-import io.github.rwpp.api.io.SizeUtils
 import io.github.rwpp.api.logging.logger
 import io.github.rwpp.api.net.Net
 import io.github.rwpp.api.net.RoomDescription
+import io.github.rwpp.api.net.isRcnRoomCode
+import io.github.rwpp.api.net.RoomListUpdate
+import io.github.rwpp.api.net.RoomPublicationStatus
+import io.github.rwpp.net.Ipv6RoomDirectory
+import io.github.rwpp.net.p2p.GuestGameTunnel
 import io.github.rwpp.api.net.sorted
 import io.github.rwpp.api.server.ServerData
 import io.github.rwpp.api.server.ServerInfoQuery
 import io.github.rwpp.api.server.SocketServerInfoQuery
-import io.github.rwpp.api.util.calculateSize
 import io.github.rwpp.appKoin
 import io.github.rwpp.config.Blacklist
 import io.github.rwpp.config.Blacklists
@@ -69,11 +73,11 @@ import io.github.rwpp.config.MultiplayerPreferences
 import io.github.rwpp.config.Settings
 import io.github.rwpp.data.ComposeServerData
 import io.github.rwpp.gameVersion
+import io.github.rwpp.game.room.joinServerAddressInput
 import io.github.rwpp.generated.Res
 import io.github.rwpp.generated.drag_30
 import io.github.rwpp.generated.error_missingmap
 import io.github.rwpp.generated.tune_30
-import io.github.rwpp.maxModSize
 import io.github.rwpp.platform.readPainterByBytes
 import io.github.rwpp.screen.LocalScreenNavigator
 import io.github.rwpp.screen.Screen
@@ -93,7 +97,6 @@ import org.koin.core.annotation.Single
 import sh.calvin.reorderable.ReorderableItem
 import sh.calvin.reorderable.ReorderableLazyListState
 import sh.calvin.reorderable.rememberReorderableLazyListState
-import java.io.File
 import kotlin.math.roundToInt
 
 @Single
@@ -139,15 +142,17 @@ class MultiplayerScreen : Screen {
     var joinAttemptNumber by mutableIntStateOf(0)
     private var joinNavigationCommitted by mutableStateOf(false)
     private var joinCancelled by mutableStateOf(false)
+    private var publishRcnAfterJoin = false
+    private var enableRwppAfterRcnJoin = false
 
     var isShowingRoomList by mutableStateOf(false)
     var selectedServerConfig by run {
-        val config = instance.allServerConfig.firstOrNull { it.useAsDefaultList }
+        val config = instance.allServerConfig.firstOrNull { it.type == ServerType.RoomList && it.useAsDefaultList }
         if (config != null) isShowingRoomList = true
         mutableStateOf(config)
     }
 
-    var selectedDefaultRoomList by mutableStateOf(allServerData.firstOrNull { it.config.useAsDefaultList })
+    var selectedDefaultRoomList by mutableStateOf(allServerData.firstOrNull { it.config === selectedServerConfig })
     var showServerInfoConfig by mutableStateOf(false)
     var selectedRoomDescription by mutableStateOf<RoomDescription?>(null)
     var showJoinRequestDialog by mutableStateOf(false)
@@ -166,8 +171,10 @@ class MultiplayerScreen : Screen {
         refresh.trySend(Unit)
     }
 
-    private fun beginJoinAttempt() {
+    private fun beginJoinAttempt(publishRcn: Boolean = false, enableRcnRwpp: Boolean = false) {
         if (isConnecting) return
+        publishRcnAfterJoin = publishRcn
+        enableRwppAfterRcnJoin = enableRcnRwpp
         joinAttemptNumber++
         joinNavigationCommitted = false
         joinCancelled = false
@@ -199,8 +206,22 @@ class MultiplayerScreen : Screen {
         val navigator = LocalScreenNavigator.current
         val lazyListState = rememberLazyListState()
         var isRefreshing by remember { mutableStateOf(false) }
+        val liveProtocol = selectedServerConfig?.customRoomListProvider?.takeIf { isShowingRoomList }
+            ?.let(net.roomListProtocols::get)
+        val publication by game.roomPublicationStatus.collectAsState(initial = null)
+        var liveListState by remember(liveProtocol) { mutableStateOf<RoomListUpdate>(RoomListUpdate.Connecting) }
+        LaunchedEffect(liveProtocol, navigator.current === this@MultiplayerScreen) {
+            if (liveProtocol == null || navigator.current !== this@MultiplayerScreen) return@LaunchedEffect
+            currentViewList = emptyList()
+            liveProtocol.watch(net.client).collect { status ->
+                liveListState = status
+                currentViewList = (status as? RoomListUpdate.Listed)?.rooms.orEmpty()
+            }
+        }
         val scope = rememberCoroutineScope()
         val reorderableLazyListState = rememberReorderableLazyListState(lazyListState) { from, to ->
+            if (Ipv6RoomDirectory.matches(allServerData[from.index].config) ||
+                Ipv6RoomDirectory.matches(allServerData[to.index].config)) return@rememberReorderableLazyListState
             allServerData.add(to.index, allServerData.removeAt(from.index))
             instance.allServerConfig.add(to.index, instance.allServerConfig.removeAt(from.index))
         }
@@ -238,8 +259,14 @@ class MultiplayerScreen : Screen {
             selectedRoomDescription,
             blacklists
         ) { dismiss ->
-            serverAddress = selectedRoomDescription!!.addressProvider()
-            beginJoinAttempt()
+            val room = selectedRoomDescription ?: return@JoinServerRequestDialog
+            serverAddress = room.addressProvider()
+            if (liveProtocol === Ipv6RoomDirectory && game.gameRoom.isHost &&
+                Ipv6RoomDirectory.isPublishedRoom(room, publication as? RoomPublicationStatus.Published)
+            ) {
+                selectedRoomDescription = null
+                if (navigator.current !is BattleRoomScreen) navigator.push<BattleRoomScreen>()
+            } else beginJoinAttempt()
             dismiss()
         }
 
@@ -265,38 +292,59 @@ class MultiplayerScreen : Screen {
                 game.setUserName(userName)
                 configIO.setGameConfig("lastNetworkIP", serverAddress)
 
-                val result = game.directJoinServer(
-                    serverAddress,
-                    selectedRoomDescription?.uuid2,
-                ) { messageKey -> updateLoadingMessage(readI18n(messageKey)) }
-                selectedRoomDescription = null
-                if (result.isSuccess) {
-                    withContext(GameMainDispatcher) {
-                        if (activeAttemptNumber != joinAttemptNumber || joinCancelled || !game.completeJoinServer()) {
-                            false
-                        } else {
-                            joinNavigationCommitted = true
-                            isConnecting = false
-                            if (game.state.state == io.github.rwpp.api.State.Menu) {
-                                if (navigator.current !is BattleRoomScreen) navigator.push<BattleRoomScreen>()
-                            } else if (navigator.current !is GameScreen) navigator.push<GameScreen>()
-                            true
+                val listedRoom = selectedRoomDescription
+                val address = serverAddress
+                val loading = LoadingContext { messageKey -> updateLoadingMessage(readI18n(messageKey)) }
+                var tunnel: GuestGameTunnel? = null
+                var committed = false
+                try {
+                    var result = game.directJoinServer(address, listedRoom?.uuid2?.takeUnless { it == "Unknown" }, loading)
+                    if (liveProtocol === Ipv6RoomDirectory && listedRoom != null &&
+                        listedRoom.addressProvider() == address &&
+                        result.exceptionOrNull() is RoomConnectTransportException &&
+                        activeAttemptNumber == joinAttemptNumber && !joinCancelled
+                    ) {
+                        message(readI18n("rwpp.multiplayer.join.tryingP2p"))
+                        val peer = Ipv6RoomDirectory.openPeer(net.client, listedRoom)
+                        tunnel = peer
+                        if (peer != null && activeAttemptNumber == joinAttemptNumber && !joinCancelled) {
+                            result = game.directJoinServer(peer.endpoint, listedRoom.uuid, loading)
                         }
                     }
-                } else {
-                    val failure = result.exceptionOrNull()
-                    withContext(GameMainDispatcher) {
-                        if (activeAttemptNumber == joinAttemptNumber && !joinCancelled) {
-                            message(
-                                when (failure) {
-                                    is RoomJoinTimeoutException -> readI18n("rwpp.multiplayer.join.timeout")
-                                    else -> failure?.message?.takeIf(String::isNotBlank)
-                                        ?: readI18n("rwpp.multiplayer.join.failed")
-                                }
-                            )
+                    selectedRoomDescription = null
+                    if (result.isSuccess) {
+                        withContext(GameMainDispatcher) {
+                            if (activeAttemptNumber != joinAttemptNumber || joinCancelled || !game.completeJoinServer()) {
+                                false
+                            } else {
+                                committed = true
+                                joinNavigationCommitted = true
+                                if (enableRwppAfterRcnJoin) game.gameRoom.enableRcnRwppMode()
+                                if (publishRcnAfterJoin) game.publishRcnRoom(Ipv6RoomDirectory)
+                                isConnecting = false
+                                if (game.state.state == io.github.rwpp.api.State.Menu) {
+                                    if (navigator.current !is BattleRoomScreen) navigator.push<BattleRoomScreen>()
+                                } else if (navigator.current !is GameScreen) navigator.push<GameScreen>()
+                                true
+                            }
                         }
+                    } else {
+                        val failure = result.exceptionOrNull()
+                        withContext(GameMainDispatcher) {
+                            if (activeAttemptNumber == joinAttemptNumber && !joinCancelled) {
+                                message(
+                                    when (failure) {
+                                        is RoomJoinTimeoutException -> readI18n("rwpp.multiplayer.join.timeout")
+                                        else -> failure?.message?.takeIf(String::isNotBlank)
+                                            ?: readI18n("rwpp.multiplayer.join.failed")
+                                    }
+                                )
+                            }
+                        }
+                        false
                     }
-                    false
+                } finally {
+                    if (!committed && (activeAttemptNumber != joinAttemptNumber || !joinNavigationCommitted)) tunnel?.close()
                 }
             }
         }
@@ -306,6 +354,7 @@ class MultiplayerScreen : Screen {
                 refresh.send(Unit)
                 for (u in refresh) {
                     if (isRefreshing) continue
+                    if (isShowingRoomList && selectedServerConfig?.customRoomListProvider in net.roomListProtocols) continue
                     throwable = null
                     isRefreshing = true
                     val roomList = selectedServerConfig.takeIf { isShowingRoomList }
@@ -429,7 +478,12 @@ class MultiplayerScreen : Screen {
                                 onClick = { filterSurfaceDialogVisible = true },
                             )
 
-                            Box {
+                            if (liveProtocol != null) {
+                                if (liveListState == RoomListUpdate.Limited) {
+                                    Text(readI18n("rwpp.multiplayer.ipv6.limited"), fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            } else Box {
                                 val requester = remember { FocusRequester() }
 
                                 LaunchedEffect(Unit) {
@@ -486,12 +540,10 @@ class MultiplayerScreen : Screen {
 
                             Spacer(modifier = Modifier.height(10.dp))
 
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 AeroTextField(
                                     value = userName,
@@ -510,11 +562,10 @@ class MultiplayerScreen : Screen {
 
                                 AeroTextField(
                                     value = joinServerAddress,
-                                    onValueChange = {
-                                        joinServerAddress = it
-                                        configIO.setGameConfig("lastNetworkIP", it)
-                                    },
+                                    onValueChange = { joinServerAddress = it },
                                     placeholder = readI18n("rwpp.multiplayer.joinServer"),
+                                    keyboardType = KeyboardType.Uri,
+                                    normalizeInput = ::joinServerAddressInput,
                                     leadingIcon = {
                                         Icon(
                                             Icons.Default.Add,
@@ -536,7 +587,7 @@ class MultiplayerScreen : Screen {
                                             iconSize = 14.dp
                                         )
                                     },
-                                    modifier = Modifier.width(360.dp)
+                                    modifier = Modifier.width(448.dp)
                                 )
                             }
 
@@ -655,54 +706,33 @@ class MultiplayerScreen : Screen {
                 AeroDivider()
 
                 var enableMods by remember { mutableStateOf(false) }
-                var hostByProtocol by remember { mutableStateOf(false) }
-                var transferMod by remember { mutableStateOf(false) }
+                var hostByProtocol by remember(visible) { mutableStateOf(false) }
+                var exclusivelyRwpp by remember(visible) { mutableStateOf(false) }
+                val directDirectory = selectedServerConfig?.customRoomListProvider?.takeIf { isShowingRoomList }
+                    ?.let(net.roomListProtocols::get)
+                val relay = hostByProtocol
                 val selectedRoomListHostProtocol =
                     remember(selectedServerConfig) {
                         selectedServerConfig.takeIf { it?.type == ServerType.RoomList }?.customRoomHostProtocol ?: "RCN"
                     }
-                val modSize by remember {
-                    mutableLongStateOf(
-                        GameEngine.getInstance().modManager.refreshModList().filterIsInstance<Mod>()
-                            .filter { it.isEnabled }
-                            .sumOf { mod ->
-                                val path = mod.sourcePath ?: mod.path.orEmpty()
-                                runCatching { File(path).calculateSize() }.getOrDefault(0L)
-                            }
-                    )
-                }
-
-                LaunchedEffect(enableMods) {
-                    if (!enableMods) transferMod = false
-                }
-
-                AeroToggleTile(
-                    label = readI18n("rwpp.multiplayer.enableMods"),
-                    checked = enableMods,
-                    onCheckedChange = { enableMods = !enableMods },
-                    modifier = Modifier.fillMaxWidth()
-                )
-
+                val rcn = relay && selectedRoomListHostProtocol == "RCN"
                 AeroToggleTile(
                     label = readI18n("rwpp.multiplayer.hostByProtocol", selectedRoomListHostProtocol),
                     checked = hostByProtocol,
-                    onCheckedChange = { hostByProtocol = !hostByProtocol },
+                    onCheckedChange = { hostByProtocol = it },
                     modifier = Modifier.fillMaxWidth()
                 )
-
                 AeroToggleTile(
-                    label = if (modSize > maxModSize) {
-                        readI18n(
-                            "rwpp.multiplayer.transferModDisabled",
-                            SizeUtils.byteToMB(modSize),
-                            SizeUtils.byteToMB(maxModSize),
-                        )
-                    } else {
-                        readI18n("rwpp.multiplayer.transferMod")
-                    },
-                    checked = transferMod,
-                    onCheckedChange = { if (enableMods && modSize <= maxModSize) transferMod = !transferMod },
+                    label = readI18n("rwpp.multiplayer.enableMods"),
+                    checked = enableMods,
+                    onCheckedChange = { enableMods = it },
                     modifier = Modifier.fillMaxWidth()
+                )
+                AeroToggleTile(
+                    label = readI18n("rwpp.multiplayer.exclusive"),
+                    checked = exclusivelyRwpp,
+                    onCheckedChange = { exclusivelyRwpp = it },
+                    modifier = Modifier.fillMaxWidth(),
                 )
 
                 var password by remember { mutableStateOf("") }
@@ -710,7 +740,6 @@ class MultiplayerScreen : Screen {
                     value = password,
                     onValueChange = { password = it },
                     placeholder = readI18n("rwpp.multiplayer.password"),
-                    enabled = !hostByProtocol,
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -719,7 +748,6 @@ class MultiplayerScreen : Screen {
                     value = maxPlayer?.toString() ?: "",
                     onValueChange = { maxPlayer = it.toIntOrNull()?.coerceAtMost(100) },
                     placeholder = readI18n("rwpp.multiplayer.room.maxPlayer"),
-                    enabled = hostByProtocol,
                     typeInNumberOnly = true,
                     typeInOnlyInteger = true,
                     modifier = Modifier.fillMaxWidth()
@@ -736,9 +764,29 @@ class MultiplayerScreen : Screen {
                     lengthLimitCount = 5,
                     typeInNumberOnly = true,
                     typeInOnlyInteger = true,
-                    enabled = !hostByProtocol,
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                fun createRoom(public: Boolean) {
+                    dismiss()
+                    if (relay) {
+                        selectedRoomDescription = null
+                        serverAddress = net.roomListHostProtocol.getValue(selectedRoomListHostProtocol)(
+                            maxPlayer?.coerceIn(10, 100) ?: 10, enableMods, public && !rcn,
+                        )
+                        beginJoinAttempt(publishRcn = rcn && public, enableRcnRwpp = rcn && exclusivelyRwpp)
+                    } else {
+                        onHost()
+                        val roomPassword = password.ifBlank { null }
+                        game.hostStartWithPasswordAndMods(
+                            public,
+                            roomPassword,
+                            enableMods,
+                            RwppRoomOptions(exclusive = exclusivelyRwpp),
+                            directDirectory,
+                        )
+                    }
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -748,41 +796,13 @@ class MultiplayerScreen : Screen {
                         text = readI18n("rwpp.multiplayer.hostPrivate"),
                         modifier = Modifier.weight(1f),
                         clickSound = Sounds.openPopup,
-                        onClick = {
-                            dismiss()
-                            game.gameRoom.option = RoomOption(transferMod, modSize.toInt())
-                            if (hostByProtocol) {
-                                serverAddress = net.roomListHostProtocol[selectedRoomListHostProtocol]!!(
-                                    maxPlayer?.coerceAtMost(100)?.coerceAtLeast(10) ?: 10, enableMods, false
-                                )
-                                beginJoinAttempt()
-                            } else {
-                                onHost()
-                                game.hostStartWithPasswordAndMods(
-                                    false, password.ifBlank { null }, enableMods,
-                                )
-                            }
-                        }
+                        onClick = { createRoom(false) }
                     )
                     AeroButton(
                         text = readI18n("rwpp.multiplayer.hostPublic"),
                         modifier = Modifier.weight(1f),
                         clickSound = Sounds.openPopup,
-                        onClick = {
-                            dismiss()
-                            game.gameRoom.option = RoomOption(transferMod, modSize.toInt())
-                            if (hostByProtocol) {
-                                serverAddress = net.roomListHostProtocol[selectedRoomListHostProtocol]!!(
-                                    maxPlayer?.coerceAtMost(100)?.coerceAtLeast(10) ?: 10, enableMods, true
-                                )
-                                beginJoinAttempt()
-                            } else {
-                                onHost()
-                                game.hostStartWithPasswordAndMods(
-                                    true, password.ifBlank { null }, enableMods,
-                                )
-                            }
-                        }
+                        onClick = { createRoom(true) }
                     )
                 }
             }
@@ -892,7 +912,7 @@ class MultiplayerScreen : Screen {
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        AeroBadge(text = desc.status, color = color)
+                        AeroBadge(text = desc.customIp?.takeIf(::isRcnRoomCode) ?: desc.status, color = color)
                         Text(
                             text = desc.creator,
                             color = color,
@@ -1118,7 +1138,7 @@ class MultiplayerScreen : Screen {
                                     )
                                 }
 
-                                Box(
+                                if (!Ipv6RoomDirectory.matches(serverData.config)) Box(
                                     modifier = Modifier.draggableHandle(
                                         onDragStopped = {
                                             updateServerConfig = !updateServerConfig
@@ -1467,6 +1487,12 @@ class MultiplayerScreen : Screen {
                         onDismissRequest = dismiss
                     )
                     AeroDivider()
+
+                    roomDescription.customIp?.takeIf(::isRcnRoomCode)?.let { code ->
+                        androidx.compose.foundation.text.selection.SelectionContainer {
+                            Text(readI18n("rwpp.multiplayer.rcnRoomCode", code))
+                        }
+                    }
 
                     Text(
                         text = readI18n(

@@ -190,13 +190,7 @@ internal fun RoomMapPane(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    details,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
-                    lineHeight = 16.sp,
-                )
+                RoomStatusText(details, compact = true)
                 if (isHost) {
                     RoomMapActionBar(
                         compact = true,
@@ -252,10 +246,7 @@ internal fun RoomMapPane(
                                 mapName, color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp,
                                 fontFamily = FontFamily.Monospace, maxLines = 2, overflow = TextOverflow.Ellipsis
                             )
-                            Text(
-                                details, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 11.sp, fontFamily = FontFamily.Monospace, lineHeight = 15.sp
-                            )
+                            RoomStatusText(details, compact = false)
                         }
                     }
                 }
@@ -275,6 +266,19 @@ internal fun RoomMapPane(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun RoomStatusText(details: String, compact: Boolean) {
+    SelectionContainer {
+        Text(
+            details,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = if (compact) 12.sp else 11.sp,
+            fontFamily = FontFamily.Monospace,
+            lineHeight = if (compact) 16.sp else 15.sp,
+        )
     }
 }
 

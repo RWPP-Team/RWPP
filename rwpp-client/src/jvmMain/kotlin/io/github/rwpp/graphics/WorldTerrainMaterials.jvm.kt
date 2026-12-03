@@ -20,6 +20,7 @@ import com.corrodinggames.rts.gameFramework.render.PaintGLShader
 import com.corrodinggames.rts.gameFramework.render.UniquePaint
 import com.corrodinggames.rts.java.JavaBitmap
 import com.corrodinggames.rts.java.JavaCanvas
+import org.lwjgl.opengl.GL11
 import java.util.*
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -215,6 +216,7 @@ internal object DesktopWorldTerrainMaterials {
         maskResolution = terrainWaterSampleResolution(w, h)
         maskWidth = w * maskResolution
         val maskHeight = h * maskResolution
+        if (!paddedTextureFits(maxOf(maskWidth, maskHeight).toLong(), GL11.glGetInteger(GL11.GL_MAX_TEXTURE_SIZE))) return
         val size = maskWidth * maskHeight
         tileSignatures = IntArray(w * h)
         for (y in 0 until h) for (x in 0 until w) {
@@ -227,6 +229,7 @@ internal object DesktopWorldTerrainMaterials {
         val cliffs = sampled.cliffs
         val distances = sampled.distances
         val created = createTerrainMaskImage(engine.graphics, maskWidth, maskHeight)
+        check(created.width == maskWidth && created.height == maskHeight) { "invalid terrain mask allocation" }
         created.ensurePixelData()
         encoded = IntArray(size)
         for (y in 0 until h) for (x in 0 until w) {
@@ -353,7 +356,10 @@ internal object DesktopWorldTerrainMaterials {
         val sceneImage = (scene?.loadedImage as? JavaBitmap)?.slickImage ?: return
         val sceneWidth = sceneImage.width / sceneImage.textureWidth
         val sceneHeight = sceneImage.height / sceneImage.textureHeight
-        shader.setFloatUniform("u_materialPass", 1f)
+        if (!sceneWidth.isFinite() || sceneWidth <= 0f || !sceneHeight.isFinite() || sceneHeight <= 0f ||
+            !engine.zoomScale.isFinite() || engine.zoomScale <= 0f ||
+            materialImage.textureWidth <= 0f || materialImage.textureHeight <= 0f
+        ) return
         shader.setFloatUniform("u_postSSR", if (WorldGraphicsEnhancements.isScreenSpaceReflectionsEnabled()) 1f else 0f)
         shader.setFloatUniform(
             "u_postTraceSteps", if (WorldGraphicsEnhancements.isScreenSpaceRayTracingEnabled())
@@ -374,6 +380,7 @@ internal object DesktopWorldTerrainMaterials {
         )
         shader.setTextureUniform("u_sceneMaterials", material)
         shader.getUniform("u_sceneMaterials").dirty = true
+        shader.setFloatUniform("u_materialPass", 1f)
     }
 
     private fun cacheCell(target: RectF): MapLayerBufferBufferImage? {

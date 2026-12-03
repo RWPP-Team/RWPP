@@ -144,7 +144,7 @@ class ClientRoomJoinTicketTest {
         val original = Socket();
         val next = Socket()
         connection.socket = original
-        val ticket = NativeGameLifecycle.beginClientRoomJoin().apply { expectedSocket = original }
+        val ticket = NativeGameLifecycle.beginClientRoomJoin("Rmodp10").apply { expectedSocket = original }
         try {
             val packet = com.corrodinggames.rts.gameFramework.network.Packet(178).apply { this.connection = connection }
             val network =
@@ -153,6 +153,7 @@ class ClientRoomJoinTicketTest {
             network.networked = true
             io.github.rwpp.api.mixin.network.NativeNetworkLifecycleMixin.beginNetworkPacket(network, packet)
             assertTrue(ticket.acceptTransport(next), "PACKET_RECONNECT_TO (178) must authorize the replacement socket")
+            assertTrue(NativeGameLifecycle.isRcnConnection(), "The RCN allocation must survive the redirect")
         } finally {
             NativeGameLifecycle.finishClientRoomJoin(ticket)
         }

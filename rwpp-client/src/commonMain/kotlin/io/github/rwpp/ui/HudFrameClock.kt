@@ -16,3 +16,5 @@ internal expect fun registerHudFrame(callback: Runnable): AutoCloseable
 internal expect fun flushPendingHudFrame()
 
 internal expect fun isHudSecondaryPress(event: androidx.compose.ui.input.pointer.PointerEvent): Boolean
+
+internal expect fun requestTouchPauseMenu()

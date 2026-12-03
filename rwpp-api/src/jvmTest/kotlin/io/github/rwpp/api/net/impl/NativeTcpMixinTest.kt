@@ -4,8 +4,8 @@ import io.github.rwpp.api.mixin.network.NativeAddressConnectMixin
 import io.github.rwpp.api.mixin.network.NativeTcpConnectMixin
 import io.github.rwpp.api.mixin.network.NativeTcpConnectionMixin
 import io.github.rwpp.api.mixin.network.NativeTcpListenMixin
-import kim.der.asm.AsmRegistry
-import kim.der.asm.transformer.AsmProcessor
+import kim.der.relaycn.asm.AsmRegistry
+import kim.der.relaycn.asm.transformer.AsmProcessor
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.tree.ClassNode
 import org.objectweb.asm.tree.MethodInsnNode

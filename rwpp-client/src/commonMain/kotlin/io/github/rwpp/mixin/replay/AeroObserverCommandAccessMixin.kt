@@ -9,10 +9,10 @@ package io.github.rwpp.mixin.replay
 
 import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.game.hud.isAeroLiveObserver
-import kim.der.asm.api.annotation.AsmInject
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.CallbackInfo
-import kim.der.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.AsmInject
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.CallbackInfo
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
 
 /** Changing a display perspective must not grant live command authority. */
 @AsmMixin("com/corrodinggames/rts/gameFramework/gui/InterfaceEngine")
@@ -29,9 +29,9 @@ object AeroObserverCommandAccessMixin {
 /** Native HUD/minimap rendering shares the display perspective, but input uses observer identity. */
 @AsmMixin("com/corrodinggames/rts/game/RWGameEngine")
 object AeroObserverHudPerspectiveMixin {
-    @kim.der.asm.api.annotation.Redirect(
+    @kim.der.relaycn.asm.api.annotation.Redirect(
         method = "drawAll(Lcom/corrodinggames/rts/gameFramework/render/CanvasLike;F)V",
-        at = kim.der.asm.api.annotation.At(
+        at = kim.der.relaycn.asm.api.annotation.At(
             value = InjectionPoint.INVOKE,
             target = "com/corrodinggames/rts/game/RWGameEngine.drawGui(Lcom/corrodinggames/rts/gameFramework/render/CanvasLike;F)V"
         ), require = 1

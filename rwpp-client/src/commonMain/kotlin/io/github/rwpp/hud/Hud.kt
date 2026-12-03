@@ -62,6 +62,8 @@ class HudComponentState(
     var x by mutableFloatStateOf(data.xDp)
     var y by mutableFloatStateOf(data.yDp)
     var scale by mutableFloatStateOf(data.scale)
+    var dockToConsole by mutableStateOf(data.dockToConsole)
+        private set
 
     var width by mutableFloatStateOf(0f)
     var height by mutableFloatStateOf(0f)
@@ -69,6 +71,7 @@ class HudComponentState(
     private var viewportHeight = 0f
     private var legacyViewportWidth = 0f
     private var legacyViewportHeight = 0f
+    private var consolePosition: Offset? = null
 
     fun maximumScale(fillWidth: Boolean = false, fillHeight: Boolean = false): Float {
         // A fill axis already compensates for scale by resizing the underlying content.
@@ -90,14 +93,29 @@ class HudComponentState(
         if (data.relativeY == null) data.relativeY = hudRelativePosition(data.yDp, legacyHeight, this.height * scale)
         viewportWidth = width
         viewportHeight = height
-        x = hudAbsolutePosition(data.relativeX ?: 0f, width, this.width * scale)
-        y = hudAbsolutePosition(data.relativeY ?: 0f, height, this.height * scale)
+        val dock = consolePosition.takeIf { dockToConsole }
+        x = dock?.let { (it.x - this.width * scale).coerceIn(0f, (width - this.width * scale).coerceAtLeast(0f)) }
+            ?: hudAbsolutePosition(data.relativeX ?: 0f, width, this.width * scale)
+        y = dock?.y?.coerceIn(0f, (height - this.height * scale).coerceAtLeast(0f))
+            ?: hudAbsolutePosition(data.relativeY ?: 0f, height, this.height * scale)
+    }
+
+    internal fun updateConsolePosition(position: Offset?) {
+        consolePosition = position
+    }
+
+    internal fun detachFromConsole() {
+        if (!dockToConsole) return
+        dockToConsole = false
+        data.dockToConsole = false
+        syncToData()
     }
 
     fun syncToData() {
         data.xDp = x
         data.yDp = y
         data.scale = scale
+        if (dockToConsole) return
         if (viewportWidth > width * scale) {
             data.relativeX = hudRelativePosition(x, viewportWidth, width * scale)
         }
@@ -113,6 +131,8 @@ class HudComponentState(
         data.scale = snapshot.scale
         data.relativeX = snapshot.relativeX
         data.relativeY = snapshot.relativeY
+        data.dockToConsole = snapshot.dockToConsole
+        dockToConsole = snapshot.dockToConsole
         x = snapshot.xDp
         y = snapshot.yDp
         scale = snapshot.scale
@@ -849,9 +869,18 @@ private fun HudComponentWrapper(
 ) {
     val density = LocalDensity.current
     val legacyViewport = LocalLegacyHudViewport.current
-    val contentWidth = if (template.fillWidth) maxWidthDp / state.scale else template.initialWidthDp
+    val dock = if (state.data.id == "telemetry" && state.dockToConsole) {
+        allComponents.firstOrNull { it.data.id == "hud_console_vertical" && it.width > 0f }
+            ?.let { Offset(it.x, it.y) }
+    } else null
+    val contentWidth = when {
+        template.fillWidth -> maxWidthDp / state.scale
+        dock != null && dock.x > 0f -> minOf(template.initialWidthDp, dock.x / state.scale)
+        else -> template.initialWidthDp
+    }
     val contentHeight = if (template.fillHeight) maxHeightDp / state.scale else template.initialHeightDp
-    LaunchedEffect(state.width, state.height, maxWidthDp, maxHeightDp, state.scale) {
+    LaunchedEffect(state.width, state.height, maxWidthDp, maxHeightDp, state.scale, dock) {
+        state.updateConsolePosition(dock)
         if (state.width > 0 && state.height > 0) {
             state.updateViewport(maxWidthDp, maxHeightDp, legacyViewport.width, legacyViewport.height)
         }
@@ -899,6 +928,7 @@ private fun HudComponentWrapper(
                     .pointerInput(state) {
                         detectDragGestures(
                             onDragStart = {
+                                state.detachFromConsole()
                                 rawX = state.x
                                 rawY = state.y
                             },

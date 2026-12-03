@@ -10,11 +10,11 @@ class StatsHistoryLoadHooksTest {
         val target = "com/corrodinggames/rts/gameFramework/StatsHandler"
         val loader = javaClass.classLoader
         val bytes = requireNotNull(loader.getResourceAsStream("$target.class")).use { it.readBytes() }
-        kim.der.asm.AsmRegistry.clear()
+        kim.der.relaycn.asm.AsmRegistry.clear()
         try {
-            kim.der.asm.AsmRegistry.register(StatsHistoryLoadMixin::class.java)
-            kim.der.asm.AsmRegistry.register(NativeStatsHistoryAccessMixin::class.java)
-            val result = kim.der.asm.transformer.AsmProcessor().transform(target, bytes, loader)
+            kim.der.relaycn.asm.AsmRegistry.register(StatsHistoryLoadMixin::class.java)
+            kim.der.relaycn.asm.AsmRegistry.register(NativeStatsHistoryAccessMixin::class.java)
+            val result = kim.der.relaycn.asm.transformer.AsmProcessor().transform(target, bytes, loader)
             val node = org.objectweb.asm.tree.ClassNode()
             org.objectweb.asm.ClassReader(result).accept(node, 0)
             assertTrue(node.interfaces.contains("io/github/rwpp/api/mixin/game/stats/NativeStatsHistoryAccess"))
@@ -25,7 +25,7 @@ class StatsHistoryLoadHooksTest {
             }
             assertTrue(node.methods.any { it.name == "rwppTeamStats" })
         } finally {
-            kim.der.asm.AsmRegistry.clear()
+            kim.der.relaycn.asm.AsmRegistry.clear()
         }
     }
 

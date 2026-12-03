@@ -15,7 +15,7 @@ import com.corrodinggames.rts.game.map.MapTile
 import com.corrodinggames.rts.gameFramework.render.BitmapOrTexture
 import com.corrodinggames.rts.gameFramework.render.GraphicsEngine
 import io.github.rwpp.graphics.DesktopWorldTerrainMaterials
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 
 @AsmMixin("com/corrodinggames/rts/game/map/MapLayerBuffer")
 object WorldTerrainCacheMaterialMixin {

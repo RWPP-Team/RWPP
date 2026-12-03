@@ -3,8 +3,8 @@ package io.github.rwpp.ui
 import io.github.rwpp.graphics.*
 import io.github.rwpp.mixin.graphics.WorldProjectedShadowFrameMixin
 import io.github.rwpp.mixin.graphics.WorldProjectedShadowMixin
-import kim.der.asm.AsmRegistry
-import kim.der.asm.transformer.AsmProcessor
+import kim.der.relaycn.asm.AsmRegistry
+import kim.der.relaycn.asm.transformer.AsmProcessor
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.tree.ClassNode
 import org.objectweb.asm.tree.MethodInsnNode

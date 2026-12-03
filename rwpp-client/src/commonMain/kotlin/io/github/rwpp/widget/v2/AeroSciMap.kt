@@ -49,6 +49,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.corrodinggames.rts.gameFramework.network.GameSetupMapType
 import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
@@ -63,6 +64,20 @@ import io.github.rwpp.sound.Sounds
 import io.github.rwpp.ui.BattleRoomScreen
 import io.github.rwpp.ui.UI
 import io.github.rwpp.ui.color.getTeamColor
+
+private data class MapPlayerAnnotation(
+    val teamId: Int,
+    val teamColor: Int,
+    val teamLetter: String,
+    val name: String,
+)
+
+private data class MapViewportKey(
+    val type: GameSetupMapType,
+    val enginePath: String,
+    val name: String,
+    val hasCatalogEntry: Boolean,
+)
 
 @Composable
 fun AeroMapPreview(
@@ -123,15 +138,21 @@ fun AeroZoomableImage(
     maxScale: Float = 6f,
     wheelZoom: Boolean = false,
 ) {
-    var scale by remember(model) { mutableFloatStateOf(minScale) }
-    var offset by remember(model) { mutableStateOf(Offset.Zero) }
+    val gameMap = model as? GameMap
+    // A missing network map can later resolve to a catalog/downloaded entry without changing
+    // its native identity. Keep that availability transition as a separate invalidation key.
+    val viewportKey = gameMap?.let { MapViewportKey(it.mapType, it.enginePath, it.mapName, it.id >= 0) } ?: model
+    var scale by remember(viewportKey) { mutableFloatStateOf(minScale) }
+    var offset by remember(viewportKey) { mutableStateOf(Offset.Zero) }
     var containerSize by remember { mutableStateOf(IntSize.Zero) }
-    var imageSize by remember(model) { mutableStateOf(DrawSize.Zero) }
+    var imageSize by remember(viewportKey) { mutableStateOf(DrawSize.Zero) }
     val fitted = fitPreviewImage(containerSize, imageSize)
-    val showPositions = model is GameMap && UI.showMapPlayerPositions
-    val positions by produceState(emptyList(), model, showPositions) {
+    val showPositions = gameMap != null && UI.showMapPlayerPositions
+    val positions by produceState(emptyList(), viewportKey, showPositions) {
         value = emptyList()
-        if (showPositions && model is GameMap) value = MapPreviewGenerationService().spawnPositions(model)
+        if (showPositions && gameMap != null) {
+            value = MapPreviewGenerationService().spawnPositions(gameMap)
+        }
     }
 
     fun clampOffset(newOffset: Offset, currentScale: Float): Offset {
@@ -154,7 +175,7 @@ fun AeroZoomableImage(
         modifier = modifier
             .clipToBounds()
             .onSizeChanged { containerSize = it }
-            .pointerInput(model, minScale, maxScale, fitted, containerSize) {
+            .pointerInput(viewportKey, minScale, maxScale, fitted, containerSize) {
                 detectTapGestures(
                     onDoubleTap = { point ->
                         if (scale > minScale) {
@@ -166,10 +187,10 @@ fun AeroZoomableImage(
                     }
                 )
             }
-            .pointerInput(model, minScale, maxScale, fitted, containerSize) {
+            .pointerInput(viewportKey, minScale, maxScale, fitted, containerSize) {
                 detectTransformGestures { centroid, pan, zoom, _ -> zoomAt(centroid, pan, zoom) }
             }
-            .then(if (!wheelZoom) Modifier else Modifier.pointerInput(model, minScale, maxScale, fitted, containerSize) {
+            .then(if (!wheelZoom) Modifier else Modifier.pointerInput(viewportKey, minScale, maxScale, fitted, containerSize) {
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent()
@@ -186,6 +207,7 @@ fun AeroZoomableImage(
         contentAlignment = Alignment.Center
     ) {
         AsyncImage(
+            imageLoader = io.github.rwpp.coil.rwppImageLoader(),
             model = ImageRequest.Builder(LocalPlatformContext.current)
                 .data(model)
                 .size(Size.ORIGINAL) // 【关键修正】强制加载原始全分辨率像素，避免被 Coil 降采样裁切
@@ -209,12 +231,18 @@ fun AeroZoomableImage(
 
         if (showPositions && positions.isNotEmpty() && fitted.width > 0f && fitted.height > 0f) {
             val room = UI.liveNavigator?.current as? BattleRoomScreen
-            val labels = remember(positions, room, room?.update) {
+            val roomRevision = room?.update
+            val playerAnnotations = remember(positions, room, roomRevision) {
                 positions.map { (slot, _, _) ->
                     val player = if (room != null) Team.getTeam(slot) else null
-                    player?.let {
+                    player?.let { MapPlayerAnnotation(it.team, it.color, it.teamLetter, it.name) }
+                }
+            }
+            val labels = remember(positions, playerAnnotations) {
+                playerAnnotations.map { annotation ->
+                    annotation?.let {
                         buildAnnotatedString {
-                            withStyle(SpanStyle(color = getTeamColor(it.team))) {
+                            withStyle(SpanStyle(color = getTeamColor(it.teamId))) {
                                 append("[${it.teamLetter}]")
                             }
                             append(" ${it.name}")
@@ -229,40 +257,45 @@ fun AeroZoomableImage(
                 fontWeight = FontWeight.Bold,
                 fontSize = if (wheelZoom) 12.sp else 10.sp,
             ) }
-            Spacer(Modifier.matchParentSize().drawWithCache {
-                val numbers = positions.map { (slot, _, _) ->
-                    val label = textMeasurer.measure((slot + 1).toString(), markerTextStyle)
-                    val radius = maxOf((if (wheelZoom) 11.dp else 8.dp).toPx(), label.size.width / 2f + 3.dp.toPx())
-                    label to radius
-                }
-                val names = labels.map { it?.let { label -> textMeasurer.measure(label, markerTextStyle) } }
-                val ring = Stroke(1.5.dp.toPx())
-                val labelGap = 4.dp.toPx()
-                onDrawBehind {
-                    val zoomedWidth = fitted.width * scale
-                    val zoomedHeight = fitted.height * scale
-                    val topLeft = center + offset - Offset(zoomedWidth / 2f, zoomedHeight / 2f)
-                    val drawNames = scale >= 3f || maxScale >= 8f
-                    for ((index, position) in positions.withIndex()) {
-                        val (slot, xFraction, yFraction) = position
-                        val point = topLeft + Offset(xFraction * zoomedWidth, yFraction * zoomedHeight)
-                        val (label, radius) = numbers[index]
-                        if (point.x + radius >= 0f && point.x - radius <= size.width &&
-                            point.y + radius >= 0f && point.y - radius <= size.height
-                        ) {
-                            drawCircle(Color(0xE6101822), radius, point)
-                            drawCircle(getTeamColor(slot), radius, point, style = ring)
-                            drawText(label, topLeft = point - Offset(label.size.width / 2f, label.size.height / 2f))
+            val annotationModifier = remember(
+                viewportKey, positions, labels, fitted, containerSize, textMeasurer, markerTextStyle, maxScale, wheelZoom,
+            ) {
+                Modifier.matchParentSize().drawWithCache {
+                    val numbers = positions.map { (slot, _, _) ->
+                        val label = textMeasurer.measure((slot + 1).toString(), markerTextStyle)
+                        val radius = maxOf((if (wheelZoom) 11.dp else 8.dp).toPx(), label.size.width / 2f + 3.dp.toPx())
+                        label to radius
+                    }
+                    val names = labels.map { it?.let { label -> textMeasurer.measure(label, markerTextStyle) } }
+                    val ring = Stroke(1.5.dp.toPx())
+                    val labelGap = 4.dp.toPx()
+                    onDrawBehind {
+                        val zoomedWidth = fitted.width * scale
+                        val zoomedHeight = fitted.height * scale
+                        val topLeft = center + offset - Offset(zoomedWidth / 2f, zoomedHeight / 2f)
+                        val drawNames = scale >= 3f || maxScale >= 8f
+                        for ((index, position) in positions.withIndex()) {
+                            val (slot, xFraction, yFraction) = position
+                            val point = topLeft + Offset(xFraction * zoomedWidth, yFraction * zoomedHeight)
+                            val (label, radius) = numbers[index]
+                            if (point.x + radius >= 0f && point.x - radius <= size.width &&
+                                point.y + radius >= 0f && point.y - radius <= size.height
+                            ) {
+                                drawCircle(Color(0xE6101822), radius, point)
+                                drawCircle(getTeamColor(slot), radius, point, style = ring)
+                                drawText(label, topLeft = point - Offset(label.size.width / 2f, label.size.height / 2f))
+                            }
+                            val name = (if (drawNames) names[index] else null) ?: continue
+                            val x = point.x - name.size.width / 2f
+                            val y = point.y + radius + labelGap
+                            if (x + name.size.width >= 0f && x <= size.width &&
+                                y + name.size.height >= 0f && y <= size.height
+                            ) drawText(name, topLeft = Offset(x, y))
                         }
-                        val name = (if (drawNames) names[index] else null) ?: continue
-                        val x = point.x - name.size.width / 2f
-                        val y = point.y + radius + labelGap
-                        if (x + name.size.width >= 0f && x <= size.width &&
-                            y + name.size.height >= 0f && y <= size.height
-                        ) drawText(name, topLeft = Offset(x, y))
                     }
                 }
-            })
+            }
+            Spacer(annotationModifier)
         }
 
         // 状态面板 (显示当前放大倍率 & 一键重置)

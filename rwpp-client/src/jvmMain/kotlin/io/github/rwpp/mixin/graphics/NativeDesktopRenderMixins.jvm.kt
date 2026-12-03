@@ -10,9 +10,10 @@ package io.github.rwpp.mixin.graphics
 import com.corrodinggames.rts.game.InGameImage
 import com.corrodinggames.rts.game.map.MapLayerBufferBufferImage
 import com.corrodinggames.rts.gameFramework.render.PaintGLShader
-import kim.der.asm.api.annotation.Accessor
-import kim.der.asm.api.annotation.AddInterface
-import kim.der.asm.api.annotation.AsmMixin
+import com.corrodinggames.rts.gameFramework.render.GraphicsEngine
+import kim.der.relaycn.asm.api.annotation.Accessor
+import kim.der.relaycn.asm.api.annotation.AddInterface
+import kim.der.relaycn.asm.api.annotation.AsmMixin
 
 @AsmMixin("com/corrodinggames/rts/game/map/MapLayerBuffer")
 @AddInterface("io/github/rwpp/graphics/NativeMapBufferAccess")
@@ -41,4 +42,7 @@ abstract class NativeDesktopWorldAccessMixin {
 abstract class NativePostImageAccessMixin {
     @Accessor("shader")
     abstract fun rwppPostShader(): PaintGLShader?
+
+    @Accessor("bitmapGraphics")
+    abstract fun rwppPostGraphics(): GraphicsEngine?
 }

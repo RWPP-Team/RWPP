@@ -8,6 +8,8 @@
 package io.github.rwpp.api.game
 
 import kotlinx.serialization.Serializable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 const val roomProtocolVersion: Int = 3
 
@@ -18,3 +20,5 @@ data class RoomOption(
     val allModsSize: Int = 0,
     val protocolVersion: Int = roomProtocolVersion
 )
+
+internal val defaultAdvertisedRoomOptions = MutableStateFlow(RoomOption()).asStateFlow()

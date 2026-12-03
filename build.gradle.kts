@@ -5,10 +5,6 @@
  * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
  */
 
-import java.io.OutputStream
-import java.security.DigestInputStream
-import java.security.MessageDigest
-import java.util.HexFormat
 
 plugins {
     base
@@ -124,34 +120,38 @@ listOf("jvm", "android").forEach { platform ->
     }
 }
 
-val releasePackages = tasks.register<Sync>("releasePackages") {
+val releaseComposeVersion = extensions.getByType<org.gradle.api.artifacts.VersionCatalogsExtension>()
+    .named("libs").findVersion("compose").get().requiredVersion
+val releaseSkikoVersion = providers.provider {
+    project(":rwpp-client").configurations.getByName("jvmRuntimeClasspath")
+        .incoming.resolutionResult.allComponents.mapNotNull { it.moduleVersion }
+        .filter { it.group == "org.jetbrains.skiko" }.map { it.version }.distinct().single()
+}
+val releasePackages = tasks.register<Exec>("releasePackages") {
     group = "distribution"
-    description = "Build, verify, and stage both RWPP release packs with their JARs and SHA-256 checksums."
-    into(layout.buildDirectory.dir("release-assets"))
-    listOf("Jvm", "Android").forEach { platform ->
-        dependsOn("verify${platform}ExtensionPack")
-        from(tasks.named<Zip>("rwpp${platform}ExtensionPack"))
-        listOf(":rwpp-api", ":rwpp-client").forEach { module ->
-            from(provider {
-                project(module).tasks.named<Jar>("rwpp${platform}ExtensionJar").get().archiveFile.get().asFile
-            })
+    description = "Verify standalone packs and stage thin application archives and reusable release libraries."
+    dependsOn("verifyJvmExtensionPack", "verifyAndroidExtensionPack", ":rwpp-client:rwppAndroidSplitDex")
+    val output = layout.buildDirectory.dir("release-assets")
+    inputs.file("scripts/split-release.py")
+    inputs.property("compose", releaseComposeVersion)
+    inputs.property("skiko", releaseSkikoVersion)
+    inputs.property("version", provider { project.version.toString() })
+    inputs.dir(project(":rwpp-client").layout.buildDirectory.dir("dex/android-release-parts"))
+    for (name in listOf("rwpp-api", "rwpp-client")) {
+        for (platform in listOf("jvm", "android")) {
+            inputs.file(project(":$name").layout.buildDirectory.file(provider {
+                "extensions/$name-${project.version}-$platform.jar"
+            }))
         }
     }
-    doLast {
-        val hex = HexFormat.of()
-        val archives = destinationDir.listFiles().orEmpty()
-            .filter { it.isFile && it.extension in setOf("jar", "zip") }
-            .sortedBy { it.name }
-        check(archives.size == 6) { "Expected two packs and four release JARs." }
-        destinationDir.resolve("SHA256SUMS.txt").writeText(
-            archives.joinToString(separator = "\n", postfix = "\n") { archive ->
-                val digest = MessageDigest.getInstance("SHA-256")
-                DigestInputStream(archive.inputStream().buffered(), digest).use {
-                    it.transferTo(OutputStream.nullOutputStream())
-                }
-                "${hex.formatHex(digest.digest())}  ${archive.name}"
-            }
+    outputs.dir(output)
+    doFirst {
+        val python = providers.gradleProperty("splitReleasePython").getOrElse(
+            if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3"
         )
+        commandLine(python, "scripts/split-release.py", "--version", project.version.toString(),
+            "--compose", releaseComposeVersion, "--skiko", releaseSkikoVersion.get(),
+            "--output", output.get().asFile.absolutePath)
     }
 }
 tasks.assemble { dependsOn(releasePackages) }
@@ -173,7 +173,7 @@ tasks.register<Zip>("bundleForCentral") {
         }
         doFirst {
             val version = releaseVersion.get()
-            check(!version.endsWith("SNAPSHOT")) { "Central release bundles cannot contain snapshots." }
+            check(version.matches(Regex("[0-9]+(?:\\.[0-9]+)+"))) { "Maven Central requires a stable RWPP version." }
             for (variant in listOf(module, "$module-jvm", "$module-android")) {
                 val directory = staging.get().asFile.resolve("io/github/rwpp-team/$variant/$version")
                 val baseName = "$variant-$version"
@@ -191,9 +191,19 @@ tasks.register<Zip>("bundleForCentral") {
     isReproducibleFileOrder = true
 }
 
+val previewVersion = providers.gradleProperty("rwppPreviewVersion").orNull?.also {
+    require(it.matches(Regex("[0-9]+(?:\\.[0-9]+)+-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*"))) {
+        "rwppPreviewVersion must be a pre-release version such as 2.0.3-beta.1."
+    }
+}
 allprojects {
     group = "io.github.rwpp"
-    version = "2.0.2"
+    version = previewVersion ?: "2.0.2"
+    if (previewVersion != null) {
+        tasks.withType<org.gradle.api.publish.maven.tasks.PublishToMavenRepository>().configureEach {
+            doFirst { error("RWPP preview versions are distributed through Cloudflare only.") }
+        }
+    }
 
 //    subprojects {
 //        tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {

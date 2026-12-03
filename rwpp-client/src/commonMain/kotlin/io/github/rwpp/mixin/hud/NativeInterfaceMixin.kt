@@ -9,10 +9,10 @@ package io.github.rwpp.mixin.hud
 
 import com.corrodinggames.rts.game.units.actions.SpecialAction
 import com.corrodinggames.rts.gameFramework.CommandControllerCommand
-import kim.der.asm.api.annotation.Accessor
-import kim.der.asm.api.annotation.AddInterface
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.Invoker
+import kim.der.relaycn.asm.api.annotation.Accessor
+import kim.der.relaycn.asm.api.annotation.AddInterface
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.Invoker
 import com.corrodinggames.rts.game.units.Unit as NativeUnit
 
 /** Native fields used to keep custom box gestures out of menus, minimap, and build placement. */

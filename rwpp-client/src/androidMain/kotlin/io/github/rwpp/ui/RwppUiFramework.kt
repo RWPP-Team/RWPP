@@ -45,7 +45,6 @@ import io.github.rwpp.logic.config.ConfigModule
 import io.github.rwpp.logic.config.migrateTerrainEdgeBuildingPreference
 import io.github.rwpp.logic.config.registerClientConfigSerializers
 import io.github.rwpp.logic.i18n.ProductTranslations
-import io.github.rwpp.logic.hud.NativeHudVisibility
 import io.github.rwpp.widget.isLoading
 import io.github.rwpp.widget.loadingMessage
 import kotlinx.coroutines.runBlocking
@@ -73,11 +72,13 @@ internal fun openAndroidAeroSettings(): Boolean {
 }
 
 private fun showAndroidAeroPauseMenu(): Boolean {
-    if (!NativeHudVisibility.hidden) return false
-    val game = UI.liveNavigator?.current as? GameScreen ?: return false
-    GameEngine.getInstance()?.interfaceEngine?.pauseMenuOpen = false
-    game.showPauseMenu = true
-    return true
+    return (UI.liveNavigator?.current as? GameScreen)?.openTouchPauseMenu() == true
+}
+
+private val nativePauseMenuHandler by lazy { Handler(Looper.getMainLooper()) }
+
+internal actual fun requestTouchPauseMenu() {
+    nativePauseMenuHandler.post { showAndroidAeroPauseMenu() }
 }
 
 /** Android services that need the host handle after the framework entry point returns. */
@@ -346,7 +347,7 @@ class RwppUiFramework : UiFramework {
             }
             if (method.name == "dispatchKeyEvent" && args?.firstOrNull() is KeyEvent) {
                 val event = args[0] as KeyEvent
-                if (gameWindow && event.keyCode == KeyEvent.KEYCODE_MENU && NativeHudVisibility.hidden &&
+                if (gameWindow && event.keyCode == KeyEvent.KEYCODE_MENU &&
                     UI.liveNavigator?.current is GameScreen
                 ) {
                     if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) showAndroidAeroPauseMenu()

@@ -8,7 +8,7 @@
 package io.github.rwpp.mixin.desktop
 
 import io.github.rwpp.game.building.BuildingPlanningController
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 
 internal interface NativePlannerMouseAccess {
     fun rwppPreparePlannerMouse(x: Int, y: Int, relative: Boolean)

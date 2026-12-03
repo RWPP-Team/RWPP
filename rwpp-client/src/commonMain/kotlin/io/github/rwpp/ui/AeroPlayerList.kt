@@ -131,7 +131,7 @@ internal fun AeroPlayerList(onDismiss: () -> Unit) {
                                     }
                                 }
 
-                                if (roster.host && row.ally != -3 && !row.defeated) {
+                                if (roster.host && row.ally != -3 && !row.defeated && !roster.surrenderDisabled) {
                                     AeroButton(
                                         readI18n("menus.ingame.surrender"), isDanger = true,
                                         onClick = { pending = row.player to SURRENDER })

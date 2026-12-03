@@ -11,17 +11,23 @@ import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.appKoin
 import io.github.rwpp.config.Settings
 import io.github.rwpp.game.camera.clampOverscrollCamera
-import kim.der.asm.api.annotation.AsmInject
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.CallbackInfo
-import kim.der.asm.api.annotation.InjectionPoint
+import io.github.rwpp.game.camera.clampConnectedMapCamera
+import io.github.rwpp.game.camera.roomMapEdges
+import kim.der.relaycn.asm.api.annotation.AsmInject
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.CallbackInfo
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
 
 @AsmMixin("com/corrodinggames/rts/gameFramework/GameEngine")
 object CameraOverscrollMixin {
     @AsmInject(method = "clampCamera()V", target = InjectionPoint.HEAD, cancellable = true, require = 1)
     fun clamp(callback: CallbackInfo, self: Any) {
-        val settings = runCatching { appKoin.get<Settings>() }.getOrNull() ?: return
         val engine = self as GameEngine
+        if (clampConnectedMapCamera(engine, roomMapEdges(engine))) {
+            callback.cancel()
+            return
+        }
+        val settings = runCatching { appKoin.get<Settings>() }.getOrNull() ?: return
         if (!settings.allowCameraOverscroll || engine.map == null) return
         clampOverscrollCamera(engine, settings.cameraOverscrollPixels)
         callback.cancel()

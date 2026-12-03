@@ -20,7 +20,7 @@ internal data class AeroPlayerRow(
 
 internal data class AeroPlayerRoster(
     val rows: List<AeroPlayerRow> = emptyList(), val manage: Boolean = false,
-    val host: Boolean = false, val sharedControl: Boolean = false,
+    val host: Boolean = false, val sharedControl: Boolean = false, val surrenderDisabled: Boolean = false,
 )
 
 internal fun snapshotAeroPlayers(engine: GameEngine): AeroPlayerRoster {
@@ -34,7 +34,7 @@ internal fun snapshotAeroPlayers(engine: GameEngine): AeroPlayerRoster {
     val live = !engine.replayEngine.isPlayingReplay && (network.networked || network.singlePlayerServer)
     return AeroPlayerRoster(
         rows, live && (network.isServer || network.proxyController), live && network.isServer,
-        network.gameSetup.sharedControl,
+        network.gameSetup.sharedControl, roomDisablesSurrender(),
     )
 }
 
@@ -57,7 +57,7 @@ internal fun performAeroPlayerAction(engine: GameEngine, target: Team, action: A
         }
 
         AeroPlayerAction.SURRENDER -> {
-            if (!network.isServer || target.isSpectator || target.defeated) return false
+            if (!network.isServer || target.isSpectator || target.defeated || roomDisablesSurrender()) return false
             appKoin.get<Game>().gameRoom.sendSurrender(target)
         }
 

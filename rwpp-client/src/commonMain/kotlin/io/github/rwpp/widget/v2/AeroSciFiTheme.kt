@@ -87,6 +87,7 @@ expect fun Modifier.skiaGlitchEffect(
 ): Modifier
 
 private val LocalAeroScaleApplied = staticCompositionLocalOf { false }
+internal val AERO_UI_SCALE_RANGE = 0.6f..2f
 
 /** Snapshot-backed setting so the root container reacts immediately to the Settings slider. */
 object AeroUiScalePreference {
@@ -121,7 +122,8 @@ fun AeroScaledContainer(
         // Small windows retain normal text size and reflow/scroll. Roomy windows scale the
         // logical density down so the full screen shows more UI instead of enlarging every dp.
         val fitScaleDown = if (fitScale <= 1f) 1f else (1f / fitScale).coerceAtLeast(0.78f)
-        val scale = (fitScaleDown * userScale.coerceIn(0.6f, 1.5f)).coerceIn(0.45f, 1.5f)
+        val scale = (fitScaleDown * userScale.coerceIn(AERO_UI_SCALE_RANGE))
+            .coerceIn(0.45f, AERO_UI_SCALE_RANGE.endInclusive)
         val contentWidth = maxWidth / scale
         val contentHeight = maxHeight / scale
 
@@ -492,7 +494,8 @@ fun AeroToggleTile(
     label: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
@@ -543,11 +546,13 @@ fun AeroToggleTile(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
+                alpha = if (enabled) 1f else 0.5f
             }
             .clip(shape)
             .background(animBgColor)
             .border(1.dp, animBorderColor, shape)
             .clickable(
+                enabled = enabled,
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = {
@@ -581,9 +586,12 @@ fun AeroSlider(
     modifier: Modifier = Modifier,
     valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
     accentColor: Color = MaterialTheme.colorScheme.primary,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    onValueChangeFinished: (() -> Unit)? = null,
 ) {
     var widthPx by remember { mutableFloatStateOf(0f) }
+    val updateValue by rememberUpdatedState(onValueChange)
+    val finishGesture by rememberUpdatedState(onValueChangeFinished)
     val normalizedValue = ((value - valueRange.start) / (valueRange.endInclusive - valueRange.start)).coerceIn(0f, 1f)
 
     val animValue by animateFloatAsState(
@@ -608,17 +616,23 @@ fun AeroSlider(
                     if (widthPx > 0f) {
                         val newNorm = (offset.x / widthPx).coerceIn(0f, 1f)
                         val newValue = valueRange.start + newNorm * (valueRange.endInclusive - valueRange.start)
-                        onValueChange(newValue)
+                        updateValue(newValue)
+                        finishGesture?.invoke()
                     }
                 }
             }
             .pointerInput(enabled, valueRange) {
                 if (!enabled) return@pointerInput
-                detectDragGestures { change, _ ->
-                    if (widthPx > 0f) {
-                        val newNorm = (change.position.x / widthPx).coerceIn(0f, 1f)
+                var dragWidth = 0f
+                detectDragGestures(
+                    onDragStart = { dragWidth = widthPx },
+                    onDragEnd = { finishGesture?.invoke() },
+                    onDragCancel = { finishGesture?.invoke() },
+                ) { change, _ ->
+                    if (dragWidth > 0f) {
+                        val newNorm = (change.position.x / dragWidth).coerceIn(0f, 1f)
                         val newValue = valueRange.start + newNorm * (valueRange.endInclusive - valueRange.start)
-                        onValueChange(newValue)
+                        updateValue(newValue)
                     }
                 }
             },
@@ -694,8 +708,10 @@ fun AeroTextField(
     typeInOnlyInteger: Boolean = false,
     typeInNumberOnly: Boolean = false,
     visualTransformation: VisualTransformation = VisualTransformation.None,
+    keyboardType: KeyboardType? = null,
+    normalizeInput: (String) -> String = { it.substringAfterLast('\n') },
     focusRequester: FocusRequester? = null,
-    onFocusChanged: (FocusState) -> Unit = {}
+    onFocusChanged: (FocusState) -> Unit = {},
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val shape = remember { AeroSciFiTheme.ChamferAeroShape(8f) }
@@ -758,7 +774,7 @@ fun AeroTextField(
             BasicTextField(
                 value = value,
                 onValueChange = { raw ->
-                    val singleLineText = if (raw.contains("\n")) raw.split("\n").last() else raw
+                    val singleLineText = normalizeInput(raw)
                     val isValidInput = when {
                         typeInOnlyInteger -> singleLineText.all { it.isDigit() }
                         typeInNumberOnly -> singleLineText.all { it.isDigit() || it == '.' || it == '-' }
@@ -773,7 +789,7 @@ fun AeroTextField(
                 cursorBrush = SolidColor(if (isFocused) accentColor else MaterialTheme.colorScheme.onSurface),
                 visualTransformation = visualTransformation,
                 keyboardOptions = KeyboardOptions(
-                    keyboardType = when {
+                    keyboardType = keyboardType ?: when {
                         typeInOnlyInteger || typeInNumberOnly -> KeyboardType.Number
                         else -> KeyboardType.Text
                     }

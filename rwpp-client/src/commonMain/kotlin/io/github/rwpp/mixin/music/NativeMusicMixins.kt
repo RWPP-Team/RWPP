@@ -14,7 +14,7 @@ import io.github.rwpp.game.audio.MusicPlayback
 import io.github.rwpp.game.audio.disableNativeMusicLoop
 import io.github.rwpp.game.nativeaccess.NativeMusicAccess
 import io.github.rwpp.logic.GameVisualSettings
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 
 @AsmMixin("com/corrodinggames/rts/gameFramework/MusicController")
 @AddInterface("io/github/rwpp/game/nativeaccess/NativeMusicAccess")

@@ -7,9 +7,9 @@
 package io.github.rwpp.mixin.movement
 
 import io.github.rwpp.game.movement.SingleUnitMoveController
-import kim.der.asm.api.annotation.AsmInject
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.AsmInject
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
 
 /** These are local input hooks; received network commands never pass through them. */
 @AsmMixin("com/corrodinggames/rts/gameFramework/gui/InterfaceEngine")

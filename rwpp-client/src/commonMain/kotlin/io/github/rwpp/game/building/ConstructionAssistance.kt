@@ -12,6 +12,7 @@ import com.corrodinggames.rts.game.units.OrderableUnit
 import com.corrodinggames.rts.game.units.WaypointType
 import com.corrodinggames.rts.gameFramework.CommandControllerCommand
 import com.corrodinggames.rts.gameFramework.GameEngine
+import io.github.rwpp.api.game.impl.RwppCommandOperation
 import io.github.rwpp.logic.GameVisualSettings
 import io.github.rwpp.logic.hud.GameUiPauseState
 import io.github.rwpp.mixin.building.NativeBuildingPlanningCommandAccess
@@ -86,6 +87,7 @@ internal object ConstructionAssistance {
                 !site.dead && !site.removed && site.team === team
             ) sites.add(site)
         }
+        val commands = ArrayList<CommandControllerCommand>()
         for ((worker, work) in builders) {
             val finishedAt = work.finishedAt ?: continue
             if (!worker.isIdle || work.assistTarget != null) continue
@@ -102,12 +104,14 @@ internal object ConstructionAssistance {
             work.assistTarget = site
             work.sentAt = now
             work.finishedAt = null
-            engine.interfaceEngine.getPlayerCommand().apply {
+            commands.add(engine.interfaceEngine.getPlayerCommand().apply {
                 queueOrder = true
                 addUnit(worker)
                 setRepairWaypoint(site)
-            }
+            })
         }
+        commands.chunked(RwppCommandOperation.ConstructionAssist.maxOrders)
+            .forEach(RwppCommandOperation.ConstructionAssist::track)
     }
 
     private fun syncWorld(engine: GameEngine): Boolean {

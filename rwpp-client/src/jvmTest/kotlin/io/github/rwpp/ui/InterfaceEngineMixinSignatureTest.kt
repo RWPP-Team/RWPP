@@ -30,10 +30,10 @@ class InterfaceEngineMixinSignatureTest {
             SandboxEditorForceBuildMixin::class.java,
         )
         val callbackAnnotations = setOf(
-            "kim.der.asm.api.annotation.AsmInject",
-            "kim.der.asm.api.annotation.ModifyReturnValue",
-            "kim.der.asm.api.annotation.WrapMethod",
-            "kim.der.asm.api.annotation.WrapOperation",
+            "kim.der.relaycn.asm.api.annotation.AsmInject",
+            "kim.der.relaycn.asm.api.annotation.ModifyReturnValue",
+            "kim.der.relaycn.asm.api.annotation.WrapMethod",
+            "kim.der.relaycn.asm.api.annotation.WrapOperation",
         )
         val targetName = "com.corrodinggames.rts.gameFramework.gui.InterfaceEngine"
 

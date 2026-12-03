@@ -43,11 +43,11 @@ internal fun CommandTooltipLayer(
     val showQueue = topCentered && HudQueuePopupTouch.active
     val placement = placementTooltip.takeUnless { showQueue }
     var retainedPlacement by remember { mutableStateOf<CommandTooltip?>(null) }
-    if (placement != null) SideEffect { retainedPlacement = placement }
-    val placementAlpha by animateFloatAsState(
+    if (!topCentered && placement != null) SideEffect { retainedPlacement = placement }
+    val placementAlpha = if (topCentered) 0f else animateFloatAsState(
         if (placement != null) 1f else 0f,
         tween(if (settings?.hudAnimations == false) 0 else 180),
-    )
+    ).value
     if (showQueue) return
     val hover = CommandHover.current.value
     val tooltip = placement ?: hover ?: retainedPlacement?.takeIf { placementAlpha > 0f } ?: return
@@ -95,7 +95,7 @@ internal fun CommandTooltipLayer(
             useBelow -> below
             else -> above - cardHeight
         }.coerceIn(edge, (maxHeight - cardHeight - edge).coerceAtLeast(edge))
-        val placementMotion = if (isPlacement) Modifier.graphicsLayer {
+        val placementMotion = if (isPlacement && !topCentered) Modifier.graphicsLayer {
             alpha = placementAlpha
             translationY = (1f - placementAlpha) * -8.dp.toPx()
         } else Modifier

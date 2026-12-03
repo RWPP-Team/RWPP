@@ -22,7 +22,6 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.api.i18n.readI18n
 import io.github.rwpp.appKoin
 import io.github.rwpp.config.Settings
@@ -272,23 +271,17 @@ internal fun sandboxNumericTextAccepts(field: SandboxUnitDataField, text: String
 }
 
 @Composable
-internal fun SandboxForceBuildToggle() {
+internal fun SandboxEditorActions(showMapEditor: Boolean) {
     val settings = remember { appKoin.get<Settings>() }
     var enabled by remember { mutableStateOf(settings.sandboxForceBuild) }
-    val localSandbox = sandboxUnitDataUiAllowed(GameEngine.getInstance())
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
-        if (localSandbox) {
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth()) {
+        if (showMapEditor) {
             AeroButton(
                 text = readI18n("rwpp.sandbox.editor.openTerrainEditor"),
                 onClick = ::submitSandboxOpenTerrainEditor,
                 accentColor = Color(0xFF62C8F2),
                 subText = "MAP EDITOR",
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Text(
-                readI18n("rwpp.sandbox.editor.openTerrainEditorHelp"),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 10.sp,
+                modifier = Modifier.weight(1f),
             )
         }
         AeroButton(
@@ -299,7 +292,7 @@ internal fun SandboxForceBuildToggle() {
             },
             accentColor = if (enabled) Color(0xFF52D69B) else Color(0xFF7A8A9A),
             subText = if (enabled) "ON" else "OFF",
-            modifier = Modifier.fillMaxWidth(),
+            modifier = if (showMapEditor) Modifier.weight(1f) else Modifier.fillMaxWidth(),
         )
     }
 }

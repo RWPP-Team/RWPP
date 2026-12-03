@@ -13,12 +13,12 @@ import io.github.rwpp.logic.hud.NativeHudVisibility
 import io.github.rwpp.ui.UI
 import io.github.rwpp.ui.ANDROID_SETTINGS_OPTION
 import io.github.rwpp.ui.openAndroidAeroSettings
-import kim.der.asm.api.annotation.AsmInject
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.At
-import kim.der.asm.api.annotation.CallbackInfo
-import kim.der.asm.api.annotation.InjectionPoint
-import kim.der.asm.api.annotation.ModifyExpressionValue
+import kim.der.relaycn.asm.api.annotation.AsmInject
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.At
+import kim.der.relaycn.asm.api.annotation.CallbackInfo
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.ModifyExpressionValue
 
 /** Both the native HUD menu and the Android menu dispatch through this game entry point. */
 @AsmMixin("com/corrodinggames/rts/appFramework/GameActivity")

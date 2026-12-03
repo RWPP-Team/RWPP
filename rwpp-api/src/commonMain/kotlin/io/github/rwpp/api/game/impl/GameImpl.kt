@@ -12,7 +12,10 @@ import com.corrodinggames.rts.game.units.UnitType
 import com.corrodinggames.rts.game.units.UnitTypeInterface
 import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.network.GameSetupMapType
+import com.corrodinggames.rts.gameFramework.network.NetworkEngine
 import io.github.rwpp.api.State
+import io.github.rwpp.api.appKoin
+import io.github.rwpp.api.coroutines.GameMainDispatcher
 import io.github.rwpp.api.coroutines.GameScope
 import io.github.rwpp.api.event.GameEventPublisher
 import io.github.rwpp.api.game.*
@@ -20,16 +23,30 @@ import io.github.rwpp.api.game.map.GameMap
 import io.github.rwpp.api.game.map.Mission
 import io.github.rwpp.api.game.map.MissionType
 import io.github.rwpp.api.game.map.Replay
+import io.github.rwpp.api.game.RwppRoomOptions
+import io.github.rwpp.api.gameVersion
 import io.github.rwpp.api.logging.logger
+import io.github.rwpp.api.net.HostedRoomSnapshot
+import io.github.rwpp.api.net.rcnRoomCode
+import io.github.rwpp.api.net.Net
+import io.github.rwpp.api.net.RoomListProtocol
+import io.github.rwpp.api.net.RoomPublicationStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.koin.core.annotation.Single
+import java.util.concurrent.atomic.AtomicLong
 
 /** The shared game service. Native file and screen operations are implemented by the API source sets. */
 @Single(binds = [Game::class])
@@ -37,6 +54,10 @@ class GameImpl(
     override val gameRoom: GameRoom,
 ) : Game {
     override var state: GameState = GameState()
+    private val publicationStatus = MutableStateFlow<RoomPublicationStatus?>(null)
+    override val roomPublicationStatus: Flow<RoomPublicationStatus?> get() = publicationStatus
+    private val hostSequence = AtomicLong()
+    @Volatile private var publicationJob: Job? = null
 
     private var missionsCache: List<Mission>? = null
     private var mapsCache: List<GameMap>? = null
@@ -57,6 +78,7 @@ class GameImpl(
     }
 
     override fun startNewMissionGame(difficulty: Int, mission: Mission) {
+        stopRoomPublication()
         state.multiplayer = false
         state.replay = false
         state.sandbox = false
@@ -72,23 +94,116 @@ class GameImpl(
         }
     }
 
-    override fun hostStartWithPasswordAndMods(isPublic: Boolean, password: String?, useMods: Boolean) {
+    override fun hostStartWithPasswordAndMods(isPublic: Boolean, password: String?, useMods: Boolean) =
+        startHostedRoom(isPublic, password, useMods, RwppRoomOptions(), null)
+
+    override fun hostStartWithPasswordAndMods(
+        isPublic: Boolean, password: String?, useMods: Boolean, protocol: RoomListProtocol,
+    ) = startHostedRoom(isPublic, password, useMods, RwppRoomOptions(), protocol)
+
+    override fun hostStartWithPasswordAndMods(
+        isPublic: Boolean,
+        password: String?,
+        useMods: Boolean,
+        rwppOptions: RwppRoomOptions,
+        protocol: RoomListProtocol?,
+    ) = startHostedRoom(isPublic, password, useMods, rwppOptions, protocol)
+
+    private fun startHostedRoom(
+        isPublic: Boolean,
+        password: String?,
+        useMods: Boolean,
+        rwppOptions: RwppRoomOptions,
+        protocol: RoomListProtocol?,
+    ) {
+        require(!rwppOptions.localOnly) { "A network room cannot use local-only options" }
+        val hostId = stopRoomPublication()
         val engine = GameEngine.getInstance()
         val network = engine.networkEngine
         network.disconnect("starting new")
         GamePlatform.initializeMap(force = true)
         network.serverPassword = password
         network.modsEnabled = useMods
-        network.serverVisible = isPublic
+        network.serverVisible = isPublic && protocol == null
 
         GameScope.launch {
-            if (!network.startServer(false)) return@launch
+            if (hostSequence.get() != hostId) return@launch
+            (gameRoom as? GameRoomImpl)?.setSessionRwppOptions(rwppOptions)
+            if (!network.startServer(false)) {
+                (gameRoom as? GameRoomImpl)?.setSessionRwppOptions(RwppRoomOptions())
+                return@launch
+            }
+            if (isPublic && protocol != null) {
+                publicationStatus.value = RoomPublicationStatus.Connecting
+                publicationJob = launch { publishHostedRoom(network, hostId, protocol) }
+            }
             state.state = State.Menu
             GameEventPublisher.refreshUi()
         }
     }
 
+    private fun stopRoomPublication(): Long {
+        val hostId = hostSequence.incrementAndGet()
+        publicationJob?.cancel()
+        publicationJob = null
+        publicationStatus.value = null
+        return hostId
+    }
+
+    override fun publishRcnRoom(protocol: RoomListProtocol) {
+        val network = GameEngine.getInstance().networkEngine
+        val hostId = stopRoomPublication()
+        val relayRoom = rcnRoomCode(network.relayServerAddress)
+        if (!network.usingRelayServer || relayRoom == null || !isDirectoryHost(network, hostId, relayRoom)) {
+            publicationStatus.value = RoomPublicationStatus.RegistrationRejected
+            return
+        }
+        publicationStatus.value = RoomPublicationStatus.Connecting
+        publicationJob = GameScope.launch { publishHostedRoom(network, hostId, protocol, relayRoom) }
+    }
+
+    private fun isDirectoryHost(network: NetworkEngine, hostId: Long, relayRoom: String?): Boolean =
+        hostSequence.get() == hostId && GameEngine.getInstance()?.networkEngine === network &&
+            network.networked && network.isServer && !network.singlePlayerServer &&
+            if (relayRoom == null) !network.usingRelayServer
+            else network.usingRelayServer && rcnRoomCode(network.relayServerAddress) == relayRoom
+
+    private suspend fun publishHostedRoom(network: NetworkEngine, hostId: Long, protocol: RoomListProtocol,
+                                          relayRoom: String? = null) = coroutineScope {
+        val publication = launch {
+            try {
+                val snapshot: suspend () -> HostedRoomSnapshot? = {
+                    withContext(GameMainDispatcher) {
+                        if (!isDirectoryHost(network, hostId, relayRoom) || network.gameStarted || gameRoom.lockedRoom) {
+                            null
+                        } else {
+                            val capacity = gameRoom.maxPlayerCount.coerceIn(1, 100)
+                            HostedRoomSnapshot(network.networkPort, gameVersion, gameRoom.localPlayer.name.orEmpty(),
+                                gameRoom.displayMapName, gameRoom.getPlayers().size.coerceIn(1, capacity), capacity,
+                                !network.serverPassword.isNullOrEmpty(), relayRoom)
+                        }
+                    }
+                }
+                val http = appKoin.get<Net>().client
+                val updates = if (relayRoom == null) protocol.publish(http, snapshot) else protocol.publishRelay(http, snapshot)
+                updates.collect { if (hostSequence.get() == hostId) publicationStatus.value = it }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (hostSequence.get() == hostId) publicationStatus.value = RoomPublicationStatus.RegistrationRejected
+                logger().warn("Room directory publication failed", failure)
+            }
+        }
+        try {
+            while (isDirectoryHost(network, hostId, relayRoom)) delay(1_000)
+        } finally {
+            publication.cancel()
+            if (hostSequence.get() == hostId) publicationStatus.value = null
+        }
+    }
+
     override fun hostNewSinglePlayer(sandbox: Boolean) {
+        stopRoomPublication()
         GameScope.launch {
             runCatching {
                 val engine = GameEngine.getInstance()
@@ -131,6 +246,7 @@ class GameImpl(
         uuid: String?,
         context: LoadingContext,
     ): Result<String> {
+        stopRoomPublication()
         GamePlatform.initializeMap()
         return GamePlatform.directJoinServer(address, uuid, context)
     }

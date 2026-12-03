@@ -8,7 +8,7 @@ import com.corrodinggames.rts.gameFramework.mod.Mod
 import com.corrodinggames.rts.gameFramework.render.BitmapOrTexture
 import io.github.rwpp.api.i18n.readI18n
 import io.github.rwpp.game.NativeModLoadProgress
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 import java.lang.reflect.InvocationTargetException
 
 private const val LOADER = "com/corrodinggames/rts/game/units/custom/CustomUnitMetadataLoader"

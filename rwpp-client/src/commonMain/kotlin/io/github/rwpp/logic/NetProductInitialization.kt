@@ -12,6 +12,7 @@ import io.github.rwpp.api.config.ServerConfig
 import io.github.rwpp.api.config.ServerType
 import io.github.rwpp.api.net.Net
 import io.github.rwpp.config.MultiplayerPreferences
+import io.github.rwpp.net.Ipv6RoomDirectory
 import io.github.rwpp.net.RcnRoomList
 import io.github.rwpp.net.RTSBoxDownloadWeeklyProtocol
 import io.github.rwpp.net.RTSBoxProtocol
@@ -39,6 +40,13 @@ class NetProductInitialization(
         if (serverConfigs.none(RcnRoomList::matches)) {
             serverConfigs.add(RcnRoomList.config())
         }
+        net.roomListProtocols[Ipv6RoomDirectory.PROVIDER] = Ipv6RoomDirectory
+        val ipv6 = serverConfigs.firstOrNull(Ipv6RoomDirectory::matches)
+            ?: Ipv6RoomDirectory.config()
+        ipv6.name = Ipv6RoomDirectory.config().name
+        serverConfigs.removeAll(Ipv6RoomDirectory::matches)
+        serverConfigs.add(0, ipv6)
+        if (serverConfigs.none { it.type == ServerType.RoomList && it.useAsDefaultList }) ipv6.useAsDefaultList = true
     }
 
     private companion object {

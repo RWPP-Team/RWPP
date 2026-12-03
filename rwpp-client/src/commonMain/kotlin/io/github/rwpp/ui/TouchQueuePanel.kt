@@ -7,8 +7,6 @@
 
 package io.github.rwpp.ui
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -19,7 +17,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.*
@@ -32,7 +29,6 @@ import com.corrodinggames.rts.game.units.actions.PingMapAction
 import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.api.coroutines.GameScope
 import io.github.rwpp.api.i18n.readI18n
-import io.github.rwpp.logic.GameVisualSettings
 import io.github.rwpp.sound.Sounds
 import io.github.rwpp.widget.v2.AeroButton
 import io.github.rwpp.widget.v2.AeroHeader
@@ -172,8 +168,6 @@ internal fun queueDismissesForPoint(point: Offset, popup: Rect, selected: String
 
 @Composable
 internal fun TouchQueuePopup(button: CommandButton?, onAdd: () -> Unit, onRemove: () -> Unit, onClose: () -> Unit) {
-    var retained by remember { mutableStateOf<CommandButton?>(null) }
-    if (button != null) SideEffect { retained = button }
     SideEffect {
         HudQueuePopupTouch.active = button != null
         if (button == null) HudQueuePopupTouch.popup = Rect.Zero
@@ -188,9 +182,7 @@ internal fun TouchQueuePopup(button: CommandButton?, onAdd: () -> Unit, onRemove
             HudQueuePopupTouch.onDismiss = null
         }
     }
-    val animated = GameVisualSettings.get()?.hudAnimations != false
-    // Match the construction tooltip: short fade + eight-dp vertical translation, no Aero scan/glitch.
-    val alpha by animateFloatAsState(if (button != null) 1f else 0f, tween(if (animated) 180 else 0))
+    if (button == null) return
     val gap = with(LocalDensity.current) { 8.dp.roundToPx() }
     val position = remember(gap) {
         object : PopupPositionProvider {
@@ -207,19 +199,12 @@ internal fun TouchQueuePopup(button: CommandButton?, onAdd: () -> Unit, onRemove
             }
         }
     }
-    if (button != null || alpha > 0f) Popup(
+    Popup(
         popupPositionProvider = position,
         properties = PopupProperties(focusable = false, dismissOnBackPress = false, dismissOnClickOutside = false)
     ) {
-        (button ?: retained)?.let { shown ->
-            key(shown.identity) {
-                TouchQueuePanel(
-                    shown, onAdd = { if (button != null) onAdd() },
-                    onRemove = { if (button != null) onRemove() },
-                    modifier = Modifier.widthIn(max = 280.dp).fillMaxWidth()
-                        .graphicsLayer { this.alpha = alpha; translationY = (1f - alpha) * -8.dp.toPx() },
-                )
-            }
+        key(button.identity) {
+            TouchQueuePanel(button, onAdd, onRemove, Modifier.widthIn(max = 280.dp).fillMaxWidth())
         }
     }
 }

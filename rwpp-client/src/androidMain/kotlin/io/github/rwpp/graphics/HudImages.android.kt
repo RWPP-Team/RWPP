@@ -32,6 +32,8 @@ internal actual fun readHudTexturePixels(
 internal actual fun hudImageFromPixels(pixels: IntArray, width: Int, height: Int): ImageBitmap =
     Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888).asImageBitmap()
 
+internal actual fun nativeHudCanvasAvailable(): Boolean = true
+
 internal actual fun withNativeHudCanvas(draw: (com.corrodinggames.rts.gameFramework.render.GraphicsEngine) -> Unit): ImageBitmap {
     val engine = com.corrodinggames.rts.gameFramework.GameEngine.getInstance()
     check(Thread.holdsLock(engine.renderLock)) { "HUD images require the native render boundary" }

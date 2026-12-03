@@ -21,8 +21,8 @@ import io.github.rwpp.mixin.performance.NativeFrameLimitMixin
 import io.github.rwpp.mixin.replay.NativeReplayFileNameAccessMixin
 import io.github.rwpp.mixin.replay.NativeReplaySeekAccessMixin
 import io.github.rwpp.mixin.sandbox.*
-import kim.der.asm.AsmRegistry
-import kim.der.asm.transformer.AsmProcessor
+import kim.der.relaycn.asm.AsmRegistry
+import kim.der.relaycn.asm.transformer.AsmProcessor
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.tree.ClassNode
 import org.objectweb.asm.tree.MethodInsnNode

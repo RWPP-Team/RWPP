@@ -15,9 +15,9 @@ import com.corrodinggames.rts.game.units.land.Hovercraft
 import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.path.Path
 import com.corrodinggames.rts.gameFramework.path.PathSolverNode
-import kim.der.asm.api.annotation.Accessor
-import kim.der.asm.api.annotation.AddInterface
-import kim.der.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.Accessor
+import kim.der.relaycn.asm.api.annotation.AddInterface
+import kim.der.relaycn.asm.api.annotation.AsmMixin
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.max

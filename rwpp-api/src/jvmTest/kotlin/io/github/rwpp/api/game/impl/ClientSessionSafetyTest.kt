@@ -65,6 +65,8 @@ class ClientSessionSafetyTest {
                     )
                     network.networked = false
                     assertTrue(ClientPacketSessionGuard.isStale(network, Packet(35).apply { connection = live }))
+                    assertFalse(ClientPacketSessionGuard.isStale(network, Packet(150).apply { connection = live }))
+                    assertTrue(ClientPacketSessionGuard.isStale(network, Packet(150).apply { connection = oldConnection }))
                 } finally {
                     oldChild.socket.close(); newChild.socket.close()
                 }

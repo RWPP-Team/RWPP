@@ -5,9 +5,9 @@ import io.github.rwpp.graphics.AeroPlacementPromptIcon
 import io.github.rwpp.graphics.AeroPlacementPromptPainter
 import io.github.rwpp.graphics.aeroPlacementPromptIcon
 import io.github.rwpp.mixin.hud.AeroPlacementPromptMixin
-import kim.der.asm.AsmRegistry
-import kim.der.asm.AsmScanner
-import kim.der.asm.transformer.AsmProcessor
+import kim.der.relaycn.asm.AsmRegistry
+import kim.der.relaycn.asm.AsmScanner
+import kim.der.relaycn.asm.transformer.AsmProcessor
 import org.jetbrains.skia.Bitmap
 import org.jetbrains.skia.Surface
 import org.objectweb.asm.ClassReader

@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
@@ -64,7 +65,6 @@ import io.github.rwpp.api.i18n.readI18n
 import io.github.rwpp.game.hud.*
 import io.github.rwpp.game.hotkeys.NativeGameHotkeys
 import io.github.rwpp.game.sandbox.sandboxNativeEditorActionsAllowed
-import io.github.rwpp.game.sandbox.sandboxUnitDataUiAllowed
 import io.github.rwpp.generated.Res
 import io.github.rwpp.generated.group_30
 import io.github.rwpp.graphics.ActionImages
@@ -290,11 +290,12 @@ internal class CommandGeometry {
     private var layoutSizes: List<HudActionSize> = emptyList()
     private var layoutRowHeight = 0
     private var layoutGap = 0
+    private var layoutScrollbar = 0f
 
     fun updateLayout(next: CommandFrame, width: Float, height: Float, top: Float, rowHeight: Int, gap: Int, scrollbar: Float) {
         frame = next
         if (this.width == width && this.height == height && this.top == top && layoutRowHeight == rowHeight &&
-            layoutGap == gap && layoutSizes.size == next.buttons.size && next.buttons.indices.all {
+            layoutGap == gap && layoutScrollbar == scrollbar && layoutSizes.size == next.buttons.size && next.buttons.indices.all {
                 layoutSizes[it].heightScale == next.buttons[it].heightScale && layoutSizes[it].columns == next.buttons[it].columns
             }
         ) return
@@ -303,6 +304,7 @@ internal class CommandGeometry {
         this.top = top
         layoutRowHeight = rowHeight
         layoutGap = gap
+        layoutScrollbar = scrollbar
         layoutSizes = next.buttons.map { HudActionSize(it.heightScale, it.columns) }
         val fullWidth = nativeHudActionLayout(width.toInt(), rowHeight, 2, layoutSizes, gap)
         val needsScrollbar = fullWidth.any { it.y + it.height > height - top }
@@ -328,8 +330,7 @@ internal class CommandGeometry {
         val trackHeight = (height - top).coerceAtLeast(0f)
         if (trackHeight <= 0f || contentHeight <= trackHeight) return null
         val thumbHeight = (trackHeight * trackHeight / contentHeight)
-            .coerceAtLeast(minThumbHeight)
-            .coerceAtMost(trackHeight)
+            .coerceAtLeast(minThumbHeight.coerceAtMost(trackHeight / 2f))
         val maxOffset = (contentHeight - trackHeight).coerceAtLeast(0f)
         val thumbTravel = (trackHeight - thumbHeight).coerceAtLeast(0f)
         val thumbTop = top + if (maxOffset > 0f) thumbTravel * offset / maxOffset else 0f
@@ -795,6 +796,7 @@ internal fun CommandSurface(
     visibility: CommandVisibility? = null,
     plannerOwnsBlank: () -> Boolean = io.github.rwpp.game.building.BuildingPlanningController::wantsDesktopMouse,
     placementActive: () -> Boolean = { false },
+    touch: Boolean = false,
 ) {
     val geometry = remember { CommandGeometry() }
     val text = rememberTextMeasurer()
@@ -811,8 +813,8 @@ internal fun CommandSurface(
     val animations =
         runCatching { io.github.rwpp.appKoin.get<io.github.rwpp.config.Settings>().hudAnimations }.getOrDefault(true)
     var hoveredIndex by remember { mutableIntStateOf(-1) }
-    var draggingScrollbar by remember { mutableStateOf(false) }
-    var scrollbarGrabOffset by remember { mutableFloatStateOf(0f) }
+    val minimumThumb = if (touch) 32.dp else 18.dp
+    val scrollbarWidth = if (touch) 26.dp else 12.dp
     val hoverState = remember { CommandHoverState() }
 
     fun tooltip(point: Offset, info: CommandInfo): CommandTooltip {
@@ -910,7 +912,7 @@ internal fun CommandSurface(
             geometry.hit(point - window.topLeft)?.let { index -> geometry.frame.buttons.getOrNull(index)?.identity }
         }
     }
-        .pointerInput(editing) {
+        .pointerInput(editing, minimumThumb) {
             CommandPointer.inPanel = false
             if (editing) return@pointerInput
             awaitPointerEventScope {
@@ -919,9 +921,22 @@ internal fun CommandSurface(
                 var dragged = false
                 var secondary = false
                 var passThroughGesture = false
-                val minimumThumbHeight = 18.dp.toPx()
+                var scrollbarPointer: PointerId? = null
+                var scrollbarGrabOffset = 0f
+                val minimumThumbHeight = minimumThumb.toPx()
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val pointer = scrollbarPointer
+                    if (pointer != null) {
+                        val drag = event.changes.firstOrNull { it.id == pointer }
+                        if (drag != null) {
+                            geometry.dragScrollbar(drag.position.y, scrollbarGrabOffset, minimumThumbHeight)
+                            drag.consume()
+                            if (!drag.pressed) scrollbarPointer = null
+                            continue
+                        }
+                        scrollbarPointer = null
+                    }
                     val change = event.changes.firstOrNull() ?: continue
                     val point = change.position
                     if (passThroughGesture && event.type == PointerEventType.Move) continue
@@ -933,7 +948,7 @@ internal fun CommandSurface(
                         PointerEventType.Press -> {
                             val actionIndex = geometry.hit(point)
                             val grabOffset =
-                                if (change.type == PointerType.Mouse && !isHudSecondaryPress(event) && actionIndex == null) {
+                                if (!isHudSecondaryPress(event) && actionIndex == null) {
                                     geometry.scrollbarGrabOffset(point, minimumThumbHeight)
                                 } else null
                             passThroughGesture = actionIndex == null && grabOffset == null && plannerOwnsBlank()
@@ -948,15 +963,17 @@ internal fun CommandSurface(
                                 continue
                             }
                             if (grabOffset != null) {
-                                draggingScrollbar = true
+                                scrollbarPointer = change.id
                                 scrollbarGrabOffset = grabOffset
                                 dragged = true
                                 pressed = false
                                 pressedIndex = -1
                                 down = null; last = null
+                                HudQueuePopupTouch.dismiss()
+                                CommandHover.current.value = null
+                                invalidateHoverInfo()
                                 geometry.dragScrollbar(point.y, grabOffset, minimumThumbHeight)
                             } else {
-                                draggingScrollbar = false
                                 down = point; last = point; dragged = false; secondary = isHudSecondaryPress(event)
                                 pressedIndex = actionIndex ?: -1; pressed = true
                                 val hitIdentity = geometry.frame.buttons.getOrNull(pressedIndex)?.identity
@@ -970,10 +987,7 @@ internal fun CommandSurface(
                         }
 
                         PointerEventType.Move -> {
-                            if (draggingScrollbar && change.type == PointerType.Mouse) {
-                                geometry.dragScrollbar(point.y, scrollbarGrabOffset, minimumThumbHeight)
-                                change.consume()
-                            } else if (down != null) {
+                            if (down != null) {
                                 if (!dragged && (point - down).getDistance() > viewConfiguration.touchSlop) {
                                     dragged = true
                                     HudQueuePopupTouch.dismiss()
@@ -995,12 +1009,7 @@ internal fun CommandSurface(
                             val touchRelease = change.type != PointerType.Mouse
                             var openingPlacement = false
                             var openingQueue = false
-                            if (draggingScrollbar) {
-                                if (change.type == PointerType.Mouse) {
-                                    geometry.dragScrollbar(point.y, scrollbarGrabOffset, minimumThumbHeight)
-                                }
-                                draggingScrollbar = false
-                            } else if (!dragged && down != null) geometry.hit(point)?.let { index ->
+                            if (!dragged && down != null) geometry.hit(point)?.let { index ->
                                 if (geometry.hit(down) == index) geometry.frame.buttons[index].let {
                                     openingPlacement = !secondary && it.enabled && it.opensBuildingPlacement
                                     openingQueue = !secondary && it.opensTouchQueue
@@ -1068,7 +1077,7 @@ internal fun CommandSurface(
             }
         }) {
         val snapshot = frame.value
-        geometry.updateLayout(snapshot, size.width, size.height, 4.dp.toPx(), 64.dp.roundToPx(), 4.dp.roundToPx(), 12.dp.toPx())
+        geometry.updateLayout(snapshot, size.width, size.height, 4.dp.toPx(), 64.dp.roundToPx(), 4.dp.roundToPx(), scrollbarWidth.toPx())
         visibility?.ids = geometry.visibleIds()
         fun panel(origin: Offset, extent: Size, accent: Color, active: Boolean = false) {
             val cut = minOf(8.dp.toPx(), extent.height / 3)
@@ -1313,16 +1322,18 @@ internal fun CommandSurface(
                 }
             }
         }
-        geometry.scrollbar(18.dp.toPx())?.let { scrollbar ->
+        geometry.scrollbar(minimumThumb.toPx())?.let { scrollbar ->
+            val barWidth = (if (touch) 4.dp else 2.dp).toPx()
+            val barX = size.width - if (touch) (geometry.scrollbarHitWidth + barWidth) / 2 else 3.dp.toPx()
             drawRect(
                 colors.outlineVariant.copy(alpha = 0.35f),
-                Offset(size.width - 3.dp.toPx(), scrollbar.trackTop),
-                Size(2.dp.toPx(), scrollbar.trackHeight)
+                Offset(barX, scrollbar.trackTop),
+                Size(barWidth, scrollbar.trackHeight)
             )
             drawRect(
                 colors.primary.copy(alpha = 0.9f),
-                Offset(size.width - 3.dp.toPx(), scrollbar.thumbTop),
-                Size(2.dp.toPx(), scrollbar.thumbHeight)
+                Offset(barX, scrollbar.thumbTop),
+                Size(barWidth, scrollbar.thumbHeight)
             )
         }
     }
@@ -1411,23 +1422,19 @@ internal fun GameScreen.AeroCommandConsole() {
         }
     }
     Column(Modifier.fillMaxSize().padding(6.dp)) {
-        Box(Modifier.fillMaxWidth().height(156.dp)) { AeroMinimap() }
+        // Leave room for the divider, the command grid inset and one row of actions on tall maps.
+        AeroMinimap(reservedControlsHeight = 74.dp)
         Spacer(Modifier.height(6.dp))
-        val sandboxEngine = GameEngine.getInstance()
-        val showSandboxControls = sandboxNativeEditorActionsAllowed(sandboxEngine) &&
-                (selectedUnits.any { it is com.corrodinggames.rts.game.units.EditorUnit } ||
-                        sandboxUnitDataUiAllowed(sandboxEngine))
-        if (target != null || isEditMode || (showSandboxControls && !showPingPicker)) {
+        if (target != null || isEditMode) {
             if (touch && target !is com.corrodinggames.rts.game.units.EditorUnit) io.github.rwpp.widget.v2.AeroButton(
                 readI18n("rwpp.hud.selection.clearAll"),
                 onClick = NativeHudGroups::clearSelection, modifier = Modifier.fillMaxWidth(),
                 clickSound = io.github.rwpp.sound.Sounds.cancel
             )
-            if (showSandboxControls) SandboxForceBuildToggle()
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 CommandSurface(model, isEditMode, Modifier.fillMaxSize(), visibility, placementActive = {
                     GameEngine.getInstance()?.interfaceEngine?.activeSpecialAction?.actionType == ActionType.placeBuilding
-                })
+                }, touch = touch)
                 TouchQueuePopup(
                     model.value.buttons.firstOrNull { it.identity == productionSelection.identity }
                         .takeUnless { isEditMode || showPauseMenu },

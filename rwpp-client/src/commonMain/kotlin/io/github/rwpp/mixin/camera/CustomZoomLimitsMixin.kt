@@ -8,8 +8,8 @@
 package io.github.rwpp.mixin.camera
 
 import io.github.rwpp.logic.GameVisualSettings
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.ModifyReturnValue
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.ModifyReturnValue
 
 /** The native gesture and mouse logic remains in charge of applying these bounds. */
 @AsmMixin("com/corrodinggames/rts/gameFramework/gui/BattleInterface")

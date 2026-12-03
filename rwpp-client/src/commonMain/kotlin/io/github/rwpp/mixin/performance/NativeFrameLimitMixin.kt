@@ -8,8 +8,8 @@
 package io.github.rwpp.mixin.performance
 
 import io.github.rwpp.logic.GameVisualSettings
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.ModifyConstant
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.ModifyConstant
 
 /** Android's native game thread uses these periods; keep native behavior when unset. */
 @AsmMixin("com/corrodinggames/rts/gameFramework/GameThread")

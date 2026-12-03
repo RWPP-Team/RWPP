@@ -13,7 +13,7 @@ import io.github.rwpp.appKoin
 import io.github.rwpp.config.Settings
 import io.github.rwpp.logic.selection.SmartSelectionBuilderTypeRules
 import io.github.rwpp.logic.selection.countsAsCombatForSmartSelection
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 
 /**
  * Adds configured builder-like types to the native smart-selection rules at the exact

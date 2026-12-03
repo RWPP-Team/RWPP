@@ -7,8 +7,7 @@
 
 rootProject.name = "RWPP"
 
-include(":rwpp-api", ":rwpp-server", ":rwpp-client")
-
+include(":rwpp-api", ":rwpp-client")
 
 pluginManagement {
     resolutionStrategy {
@@ -47,6 +46,9 @@ val rwmlLocalGameRepository = providers.gradleProperty("rwmlLocalRepo").orNull
 
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    providers.gradleProperty("rwmlVersion").orNull?.takeIf { it.isNotBlank() }?.let { rwmlVersion ->
+        versionCatalogs.create("libs") { version("rwml-core", rwmlVersion) }
+    }
     repositories {
         mavenLocal {
             content {

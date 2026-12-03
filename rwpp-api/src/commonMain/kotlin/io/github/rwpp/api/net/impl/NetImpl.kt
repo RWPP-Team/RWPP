@@ -51,6 +51,7 @@ class NetImpl : Net {
 
     override val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     override val roomListProvider: MutableMap<String, suspend () -> List<RoomDescription>> = mutableMapOf()
+    override val roomListProtocols: MutableMap<String, RoomListProtocol> = mutableMapOf()
     override val roomListHostProtocol:
             MutableMap<String, (maxPlayer: Int, enableMods: Boolean, isPublic: Boolean) -> String> = mutableMapOf()
 
@@ -170,13 +171,8 @@ class NetImpl : Net {
         io.github.rwpp.api.net.packets.ModTransferHost.install(
             io.github.rwpp.api.event.EventOwner(io.github.rwpp.api.ApiRuntime.extensionContext), this,
         )
-        roomListHostProtocol["RCN"] = { maxPlayer, enableMods, isPublic ->
-            when {
-                enableMods && isPublic -> "Rmodupp$maxPlayer"
-                enableMods -> "Rmodp$maxPlayer"
-                isPublic -> "Rnewupp$maxPlayer"
-                else -> "Rnewp$maxPlayer"
-            }
+        roomListHostProtocol["RCN"] = { maxPlayer, enableMods, _ ->
+            if (enableMods) "Rmodp$maxPlayer" else "Rnewp$maxPlayer"
         }
         roomListHostProtocol["SCN"] = { maxPlayer, enableMods, isPublic ->
             when {
@@ -193,7 +189,8 @@ class NetImpl : Net {
             "Native packet 1000 is reserved for the API-owned namespaced payload envelope"
         }
         val payload = packetRegistry.encodeOutgoing(packet, PacketDirection.CLIENT_TO_SERVER)
-        GameEngine.getInstance().networkEngine.sendPacketToServer(GamePacket(packet.type).apply { data = payload })
+        val network = GameEngine.getInstance().networkEngine
+        network.sendPacketToServer(NativeCommandPayload.pack(network, packet.type, payload))
     }
 
     override fun sendPacketToClients(packet: Packet) {
@@ -201,7 +198,8 @@ class NetImpl : Net {
             "Native packet 1000 is reserved for the API-owned namespaced payload envelope"
         }
         val payload = packetRegistry.encodeOutgoing(packet, PacketDirection.SERVER_TO_CLIENT)
-        GameEngine.getInstance().networkEngine.sendPacketToClients(GamePacket(packet.type).apply { data = payload })
+        val network = GameEngine.getInstance().networkEngine
+        network.sendPacketToClients(NativeCommandPayload.pack(network, packet.type, payload))
     }
 
     override fun <T : Any> sendPayloadToServer(key: PayloadKey<T>, value: T) {
@@ -217,7 +215,7 @@ class NetImpl : Net {
             outgoingDirection = PacketDirection.CLIENT_TO_SERVER,
             isServer = false,
         )
-        network.sendPacketToServer(GamePacket(PayloadKey.PAYLOAD_ENVELOPE_PACKET_ID).apply { data = envelope })
+        network.sendPacketToServer(payloadPacket(network, envelope))
     }
 
     override fun <T : Any> sendPayloadToClients(key: PayloadKey<T>, value: T): Int {
@@ -244,7 +242,7 @@ class NetImpl : Net {
             )
             network.sendPacketOnConnection(
                 connection,
-                GamePacket(PayloadKey.PAYLOAD_ENVELOPE_PACKET_ID).apply { data = envelope },
+                payloadPacket(network, envelope),
             )
             sent++
         }
@@ -269,14 +267,14 @@ class NetImpl : Net {
         )
         network.sendPacketOnConnection(
             connection,
-            GamePacket(PayloadKey.PAYLOAD_ENVELOPE_PACKET_ID).apply { data = envelope },
+            payloadPacket(network, envelope),
         )
     }
 
     override fun negotiatePayloadsToServer() {
         val network = GameEngine.getInstance().networkEngine
         requireJoinedClient(network)
-        network.sendPacketToServer(capabilityPacket())
+        network.sendPacketToServer(capabilityPacket(network))
     }
 
     override fun negotiatePayloadsToClient(connection: Connection) {
@@ -285,7 +283,7 @@ class NetImpl : Net {
         require(isCurrentConnection(network, connection)) {
             "Cannot negotiate RWML payloads with a disconnected or stale client connection"
         }
-        network.sendPacketOnConnection(connection, capabilityPacket())
+        network.sendPacketOnConnection(connection, capabilityPacket(network))
     }
 
     override fun supportsPayload(connection: Connection?, key: PayloadKey<*>): Boolean {
@@ -312,8 +310,9 @@ class NetImpl : Net {
         connection: Connection?,
         incomingDirection: PacketDirection,
     ): Boolean {
+        val network = GameEngine.getInstance().networkEngine
+        if (NativeCommandPayload.blocksModTransfer(network, packetType)) return true
         if (packetType == PayloadKey.PAYLOAD_ENVELOPE_PACKET_ID) {
-            val network = GameEngine.getInstance().networkEngine
             val peerIsCurrent = if (network.isServer) {
                 isJoinedServer(network) && connection != null && isCurrentConnection(network, connection)
             } else {
@@ -336,13 +335,16 @@ class NetImpl : Net {
             if (shouldReply) {
                 if (network.isServer) {
                     if (connection != null && isJoinedServer(network) && isCurrentConnection(network, connection)) {
-                        network.sendPacketOnConnection(connection, capabilityPacket())
+                        network.sendPacketOnConnection(connection, capabilityPacket(network))
                     }
                 } else if (isJoinedClient(network) && connection != null &&
                     connection === network.getClientConnection() && isCurrentConnection(network, connection)
                 ) {
-                    network.sendPacketToServer(capabilityPacket())
+                    network.sendPacketToServer(capabilityPacket(network))
                 }
+            }
+            if (network.isServer && connection != null && shouldReply) {
+                io.github.rwpp.api.game.impl.RwppRoomProtocol.onPeerPayload(connection)
             }
             // Packet 1000 belongs exclusively to the API envelope, including malformed frames.
             return true
@@ -385,10 +387,11 @@ class NetImpl : Net {
 
     override fun openUriInBrowser(uri: String) = apiOpenUriInBrowser(uri)
 
-    private fun capabilityPacket(): GamePacket =
-        GamePacket(PayloadKey.PAYLOAD_ENVELOPE_PACKET_ID).apply {
-            data = payloadRegistry.encodeCapabilitiesFrame()
-        }
+    private fun capabilityPacket(network: NetworkEngine): GamePacket =
+        payloadPacket(network, payloadRegistry.encodeCapabilitiesFrame())
+
+    private fun payloadPacket(network: NetworkEngine, envelope: ByteArray): GamePacket =
+        NativeCommandPayload.pack(network, PayloadKey.PAYLOAD_ENVELOPE_PACKET_ID, envelope)
 
     private fun isJoinedClient(network: NetworkEngine): Boolean =
         network.networked && !network.isServer && network.localTeam != null

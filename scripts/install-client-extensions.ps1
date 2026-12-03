@@ -108,8 +108,18 @@ function Enable-ClientInDisabledProperty([System.Collections.Generic.List[string
     $match = [System.Text.RegularExpressions.Regex]::Match($Lines[$index], '^\s*disabled\s*(?:=|:)\s*(.*)$')
     if (-not $match.Success) { return }
     $parts = @($match.Groups[1].Value.Split(','))
-    $kept = @($parts | Where-Object { $_.Trim() -cne 'io.github.rwpp' })
+    $kept = @($parts | Where-Object { $_.Trim() -cnotin @('io.github.rwpp', 'io.github.rwpp.api') })
     if ($kept.Count -ne $parts.Count) { $Lines[$index] = 'disabled=' + [string]::Join(',', [string[]]$kept) }
+}
+
+$legacyAoiIds = @('io.github.aoiveil.api', 'io.github.aoiveil.client', 'io.github.aoiveil.server')
+
+function Disable-LegacyAoi([System.Collections.Generic.List[string]]$Lines) {
+    $disabled = @($Lines | ForEach-Object {
+        if ($_ -cmatch '^\s*disabled\s*(?:=|:)\s*(.*)$') { $Matches[1] }
+    })
+    $entries = @(if ($disabled.Count) { $disabled[-1].Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ } })
+    Set-PropertyLine $Lines 'disabled' ([string]::Join(',', [string[]]@(($entries + $legacyAoiIds) | Select-Object -Unique)))
 }
 
 function Write-JsonFile([string]$Path, [object]$Value) {
@@ -187,7 +197,7 @@ foreach ($file in (Get-ChildItem -LiteralPath $extensionsDirectory -File -Filter
     Assert-DirectChildPath $file.FullName $extensionsDirectory 'Installed archive'
     Assert-NotReparsePoint $file.FullName 'Installed archive'
     $metadata = Read-ExtensionMetadata $file.FullName
-    if ($null -ne $metadata -and $metadata.Id -cin @('io.github.rwpp.api', 'io.github.rwpp')) {
+    if ($null -ne $metadata -and $metadata.Id -cin (@('io.github.rwpp.api', 'io.github.rwpp') + $legacyAoiIds)) {
         $installedArchives.Add([pscustomobject]@{
             Id = $metadata.Id
             Version = $metadata.Version
@@ -280,6 +290,7 @@ if ($runningGame.Count -gt 0 -or $nativeJavaGames.Count -gt 0) {
         Set-PropertyLine $liveLines 'selected.io.github.rwpp.api' $apiHash
         Set-PropertyLine $liveLines 'selected.io.github.rwpp' $clientHash
         if ($EnableClient) { Enable-ClientInDisabledProperty $liveLines }
+        Disable-LegacyAoi $liveLines
         $livePendingState = Join-Path $dataDirectory ('extension-state.' + [Guid]::NewGuid().ToString('N') + '.pending')
         Assert-DirectChildPath $livePendingState $dataDirectory 'Staged live-update state'
         [IO.File]::WriteAllLines($livePendingState, [string[]]$liveLines, $stateEncoding)
@@ -343,6 +354,7 @@ if ($stateExists) {
 Set-PropertyLine $stateLines 'selected.io.github.rwpp.api' $apiHash
 Set-PropertyLine $stateLines 'selected.io.github.rwpp' $clientHash
 if ($EnableClient) { Enable-ClientInDisabledProperty $stateLines }
+Disable-LegacyAoi $stateLines
 $stateText = [string]::Join("`r`n", [string[]]$stateLines)
 if ($stateLines.Count -gt 0) { $stateText += "`r`n" }
 $updatedStateHash = $null

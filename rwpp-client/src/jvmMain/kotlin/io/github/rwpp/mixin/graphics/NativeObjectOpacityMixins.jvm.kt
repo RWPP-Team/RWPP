@@ -11,7 +11,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import com.corrodinggames.rts.gameFramework.render.UniquePaint
 import io.github.rwpp.graphics.*
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 
 @AsmMixin("com/corrodinggames/rts/java/JavaCanvas")
 @AddInterface("io/github/rwpp/graphics/DesktopPaintStateAccess")

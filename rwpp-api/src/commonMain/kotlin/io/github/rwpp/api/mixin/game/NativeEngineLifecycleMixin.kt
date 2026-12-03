@@ -9,7 +9,7 @@ package io.github.rwpp.api.mixin.game
 
 import com.corrodinggames.rts.gameFramework.GameEngineMapType
 import io.github.rwpp.api.event.hooks.NativeEngineLifecycleCallbacks
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 
 @AsmMixin("com/corrodinggames/rts/game/RWGameEngine")
 object NativeEngineLifecycleMixin {

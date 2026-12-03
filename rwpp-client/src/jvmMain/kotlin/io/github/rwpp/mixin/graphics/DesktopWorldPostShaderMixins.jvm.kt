@@ -7,10 +7,11 @@
 
 package io.github.rwpp.mixin.graphics
 
+import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.render.PaintGLShader
 import io.github.rwpp.graphics.DesktopWorldPostShaderEnhancements
 import io.github.rwpp.graphics.WorldPostShaderSources
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 
 @AsmMixin("com/corrodinggames/rts/gameFramework/GameEngine")
 object DesktopWorldPostProcessingMixin {
@@ -22,10 +23,9 @@ object DesktopWorldPostProcessingMixin {
 
 @AsmMixin("com/corrodinggames/rts/game/RWGameEngine")
 object DesktopWorldPostImageMixin {
-    @AsmInject(method = "setupPostprocessing()Z", target = InjectionPoint.RETURN, require = 1)
-    fun installWorldPostProcessing(callback: CallbackInfo, self: Any) {
-        DesktopWorldPostShaderEnhancements.updateNativePostShader(self)
-    }
+    @WrapMethod(method = "setupPostprocessing()Z", require = 1)
+    fun prepareWorldPostProcessing(original: Operation<Boolean>): Boolean =
+        DesktopWorldPostShaderEnhancements.setupNativePostProcessing(GameEngine.getInstance()) { original.call() }
 }
 
 @AsmMixin("com/corrodinggames/rts/java/JavaCanvas")

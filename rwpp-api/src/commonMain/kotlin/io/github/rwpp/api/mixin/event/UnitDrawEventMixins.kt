@@ -12,7 +12,7 @@ import android.graphics.RectF
 import io.github.rwpp.api.event.hooks.CommandEventCallbacks
 import io.github.rwpp.api.event.hooks.UnitDrawEntryCallbacks
 import io.github.rwpp.api.event.hooks.UnitOverlayBarCallbacks
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 
 @AsmMixin("com/corrodinggames/rts/game/units/Unit", priority = 2000)
 object UnitDrawEntryMixin {

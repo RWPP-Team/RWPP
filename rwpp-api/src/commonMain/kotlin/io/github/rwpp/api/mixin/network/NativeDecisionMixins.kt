@@ -9,10 +9,10 @@ package io.github.rwpp.api.mixin.network
 
 import io.github.rwpp.api.event.hooks.NativeDecisionCallbacks
 import io.github.rwpp.api.event.hooks.NativeJoinDecisionCallbacks
-import kim.der.asm.api.annotation.AsmInject
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.CallbackInfo
-import kim.der.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.AsmInject
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.CallbackInfo
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
 
 @AsmMixin("com/corrodinggames/rts/gameFramework/network/NetworkCallbacks")
 object NativeJoinDecisionMixin {
@@ -40,6 +40,13 @@ object NativeJoinDecisionMixin {
 /** Native injection entry points; event policy remains in the event hook callbacks. */
 @AsmMixin("com/corrodinggames/rts/gameFramework/network/NetworkEngine")
 object NativeDecisionMixin {
+    @AsmInject(
+        method = "handleChatCommand(Lcom/corrodinggames/rts/gameFramework/network/Connection;Lcom/corrodinggames/rts/game/Team;Ljava/lang/String;Ljava/lang/String;)Z",
+        target = InjectionPoint.HEAD, cancellable = true, require = 1,
+    )
+    fun beforeChatCommand(callback: CallbackInfo, target: Any, connection: Any?, team: Any?, sender: String?, message: String) {
+        if (NativeDecisionCallbacks.beforeChatCommand(target, connection, message)) callback.setReturnValue(true)
+    }
     @AsmInject(
         method = "queueCommand(Lcom/corrodinggames/rts/gameFramework/CommandControllerCommand;)V",
         target = InjectionPoint.HEAD,

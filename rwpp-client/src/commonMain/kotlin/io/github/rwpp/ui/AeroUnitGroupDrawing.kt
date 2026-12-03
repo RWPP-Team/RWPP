@@ -5,141 +5,133 @@
 
 package io.github.rwpp.ui
 
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.State
-import androidx.compose.runtime.remember
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Canvas
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.text.TextMeasurer
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.rwpp.graphics.AeroUnitGroupVisual
-import io.github.rwpp.graphics.AeroSelectionOverlayFrame
-import io.github.rwpp.graphics.WorldVisuals
 import io.github.rwpp.graphics.aeroUnitGroupColors
+import kotlin.math.ceil
 
 private val groupNumberStyle = TextStyle(
-    fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, fontSize = 11.sp
+    fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, fontSize = 11.sp,
 )
+private const val LABEL_PADDING = 2
 
-private data class PlacedGroupNumber(val group: Int, val bounds: Rect)
+internal class AeroUnitGroupNumbers(private val text: TextMeasurer) {
+    private class NumberAtlas(scope: DrawScope, text: TextMeasurer) {
+        val regions: List<AeroAtlasRegion>
+        val renderer: AeroAtlasRenderer
+        val rowHeight: Int
 
-/** Stationary boxes and numbers are retained in the same texture as the regular HUD. */
-@Composable
-internal fun AeroSelectionOverlayCanvas(
-    modifier: Modifier, snapshot: WorldVisuals, presentation: State<AeroSelectionOverlayFrame?>?, accent: Color,
-) {
-    val text = rememberTextMeasurer(cacheSize = aeroUnitGroupColors.size)
-    val layouts = remember(text) { arrayOfNulls<TextLayoutResult>(aeroUnitGroupColors.size) }
-    Canvas(modifier.fillMaxSize()) {
-        val frame = presentation?.value ?: if (presentation == null) {
-            AeroSelectionOverlayFrame(snapshot.unitGroups, snapshot.camera, snapshot.zoom, snapshot.width, snapshot.height,
-                selectionBounds = snapshot.bulkSelectionBounds)
-        } else return@Canvas
-        if (frame.selectionBounds == null && frame.groups.isEmpty() ||
-            frame.width <= 0f || frame.height <= 0f || frame.zoom <= 0f) return@Canvas
-        val sx = size.width / frame.width
-        val sy = size.height / frame.height
-        clipRect(right = (frame.gameAreaWidth * sx).coerceIn(0f, size.width)) {
-            fun project(point: Offset) =
-                Offset((point.x - frame.camera.x) * frame.zoom * sx, (point.y - frame.camera.y) * frame.zoom * sy)
-            frame.selectionBounds?.let {
-                val box = Rect(project(it.topLeft), project(it.bottomRight))
-                if (box.width.isFinite() && box.height.isFinite() && box.overlaps(Rect(Offset.Zero, size))) {
-                    drawRect(accent.copy(alpha = 0.82f), box.topLeft, box.size, style = Stroke(1.5.dp.toPx()))
+        init {
+            val layouts = aeroUnitGroupColors.indices.map {
+                text.measure((it + 1).toString(), style = groupNumberStyle, maxLines = 1)
+            }
+            var nextX = 0
+            regions = with(scope) {
+                layouts.map { layout ->
+                    val width = ceil(maxOf(19.dp.toPx(), layout.size.width + 8.dp.toPx())).toInt()
+                    val height = ceil(layout.size.height + 2.dp.toPx()).toInt()
+                    AeroAtlasRegion(nextX, 0, width + LABEL_PADDING * 2, height + LABEL_PADDING * 2).also {
+                        nextX += it.width
+                    }
                 }
             }
-            drawAeroUnitGroups(frame.groups, text, layouts, ::project)
+            rowHeight = regions.maxOf { it.height }
+            val image = ImageBitmap(nextX, rowHeight)
+            CanvasDrawScope().draw(scope, scope.layoutDirection, Canvas(image),
+                Size(image.width.toFloat(), image.height.toFloat())) {
+                for ((index, region) in regions.withIndex()) {
+                    val origin = Offset((region.left + LABEL_PADDING).toFloat(), LABEL_PADDING.toFloat())
+                    val chip = Size((region.width - LABEL_PADDING * 2).toFloat(),
+                        (region.height - LABEL_PADDING * 2).toFloat())
+                    val layout = layouts[index]
+                    drawRoundRect(Color(0xe6141a25), origin, chip, CornerRadius(3.dp.toPx()))
+                    drawText(layout, color = aeroUnitGroupColors[index], topLeft = origin +
+                        Offset((chip.width - layout.size.width) / 2f, (chip.height - layout.size.height) / 2f))
+                }
+            }
+            renderer = AeroAtlasRenderer(image)
         }
     }
-}
 
-/** One compact number per frame. Overlapping groups stack their badges instead of hiding each other. */
-private fun DrawScope.drawAeroUnitGroups(
-    groups: List<AeroUnitGroupVisual>,
-    text: TextMeasurer,
-    numberLayouts: Array<TextLayoutResult?>,
-    project: (Offset) -> Offset,
-) {
-    if (groups.isEmpty() || size.width <= 0f || size.height <= 0f) return
-    val viewport = Rect(Offset.Zero, size)
-    val labelSpacing = 8.dp.toPx()
-    val placed = ArrayList<PlacedGroupNumber>()
-    val corners = Path()
-    clipRect {
+    private data class Label(val number: Int, val bounds: Rect)
+    private val rows = HashMap<Int, MutableList<Label>>()
+    private val batch = AeroAtlasBatch()
+    private var atlas: NumberAtlas? = null
+    private var previous: List<AeroUnitGroupVisual>? = null
+    private var previousCamera = Offset.Zero
+    private var previousScale = Offset.Zero
+    private var previousViewport = Size.Zero
+
+    fun draw(scope: DrawScope, groups: List<AeroUnitGroupVisual>, camera: Offset, scale: Offset) = with(scope) {
+        if (groups.isEmpty() || size.width <= 0f || size.height <= 0f) return
+        val cached = atlas ?: NumberAtlas(this, text).also { atlas = it }
+        if (previous !== groups || previousCamera != camera || previousScale != scale || previousViewport != size) {
+            previous = groups
+            previousCamera = camera
+            previousScale = scale
+            previousViewport = size
+            layout(groups, camera, scale, cached)
+        }
+        batch.draw(this, cached.renderer)
+    }
+
+    private fun DrawScope.layout(groups: List<AeroUnitGroupVisual>, camera: Offset, scale: Offset, atlas: NumberAtlas) {
+        rows.clear()
+        batch.clear()
+        val viewport = Rect(Offset.Zero, size)
+        val spacing = 8.dp.toPx()
         for (group in groups) {
-            val bounds = Rect(project(group.bounds.topLeft), project(group.bounds.bottomRight))
-                .inflate((group.number - 1) * 1.5.dp.toPx())
-            if (!bounds.left.isFinite() || !bounds.top.isFinite() ||
-                !bounds.right.isFinite() || !bounds.bottom.isFinite() || !viewport.overlaps(bounds)
-            ) continue
-            val slot = group.number - 1
-            val accent = aeroUnitGroupColors[slot]
-            val layout = numberLayouts[slot] ?: text.measure(group.number.toString(), style = groupNumberStyle, maxLines = 1)
-                .also { numberLayouts[slot] = it }
-            val labelSize = Size(maxOf(19.dp.toPx(), layout.size.width + 8.dp.toPx()), layout.size.height + 2.dp.toPx())
+            val left = (group.bounds.left - camera.x) * scale.x
+            val top = (group.bounds.top - camera.y) * scale.y
+            val right = (group.bounds.right - camera.x) * scale.x
+            val bottom = (group.bounds.bottom - camera.y) * scale.y
+            if (!viewport.overlaps(Rect(left, top, right, bottom))) continue
+            val region = atlas.regions[group.number - 1]
+            val labelSize = Size((region.width - LABEL_PADDING * 2).toFloat(),
+                (region.height - LABEL_PADDING * 2).toFloat())
+            val maxTop = (size.height - labelSize.height).coerceAtLeast(0f)
             val preferred = Offset(
-                (bounds.center.x - labelSize.width / 2f).coerceIn(0f, (size.width - labelSize.width).coerceAtLeast(0f)),
-                (bounds.top - labelSize.height).coerceIn(0f, (size.height - labelSize.height).coerceAtLeast(0f)),
+                ((left + right - labelSize.width) * 0.5f).coerceIn(0f, (size.width - labelSize.width).coerceAtLeast(0f)),
+                (top - labelSize.height - 3.dp.toPx()).coerceIn(0f, maxTop),
             )
-            val spacing = Rect(preferred, labelSize).inflate(labelSpacing)
-            if (placed.any { it.group == group.number && it.bounds.overlaps(spacing) }) continue
             var label = Rect(preferred, labelSize)
+            if (overlaps(label.inflate(spacing), atlas.rowHeight, group.number)) continue
             val step = labelSize.height + 3.dp.toPx()
             for (lane in 0 until aeroUnitGroupColors.size * 2) {
-                if (placed.none { it.bounds.overlaps(label) }) break
+                if (!overlaps(label, atlas.rowHeight)) break
                 val shift = (lane / 2 + 1) * step * if (lane % 2 == 0) -1f else 1f
-                val top = (preferred.y + shift).coerceIn(0f, (size.height - labelSize.height).coerceAtLeast(0f))
-                label = Rect(Offset(preferred.x, top), labelSize)
+                label = Rect(Offset(preferred.x, (preferred.y + shift).coerceIn(0f, maxTop)), labelSize)
             }
-            if (placed.any { it.bounds.overlaps(label) }) continue
-            placed += PlacedGroupNumber(group.number, label)
-            val labelOrigin = label.topLeft
-
-            drawRect(accent.copy(alpha = 0.22f), bounds.topLeft, bounds.size, style = Stroke(1.dp.toPx()))
-            val leg = minOf(9.dp.toPx(), bounds.width / 2f, bounds.height / 2f)
-            val left = bounds.left
-            val top = bounds.top
-            val right = bounds.right
-            val bottom = bounds.bottom
-            corners.reset()
-            corners.moveTo(left, top + leg)
-            corners.lineTo(left, top)
-            corners.lineTo(left + leg, top)
-            corners.moveTo(right - leg, top)
-            corners.lineTo(right, top)
-            corners.lineTo(right, top + leg)
-            corners.moveTo(right, bottom - leg)
-            corners.lineTo(right, bottom)
-            corners.lineTo(right - leg, bottom)
-            corners.moveTo(left + leg, bottom)
-            corners.lineTo(left, bottom)
-            corners.lineTo(left, bottom - leg)
-            drawPath(corners, Color.Black.copy(alpha = 0.7f), style = Stroke(3.dp.toPx()))
-            drawPath(corners, accent.copy(alpha = 0.86f), style = Stroke(1.4.dp.toPx()))
-            val corner = CornerRadius(3.dp.toPx())
-            drawRoundRect(Color(0xe6141a25), labelOrigin, labelSize, corner)
-            drawRoundRect(accent.copy(alpha = 0.7f), labelOrigin, labelSize, corner, style = Stroke(1.dp.toPx()))
-            drawText(
-                layout, color = accent,
-                topLeft = label.center - Offset(layout.size.width / 2f, layout.size.height / 2f)
-            )
+            if (overlaps(label, atlas.rowHeight)) continue
+            rows.getOrPut((label.top / atlas.rowHeight).toInt()) { ArrayList() }.add(Label(group.number, label))
+            batch.add(region, label.left - LABEL_PADDING, label.top - LABEL_PADDING,
+                region.width.toFloat(), region.height.toFloat(), -1)
         }
+        batch.finish()
+    }
+
+    private fun overlaps(bounds: Rect, rowHeight: Int, number: Int? = null): Boolean {
+        val first = (bounds.top / rowHeight).toInt() - 1
+        val last = (bounds.bottom / rowHeight).toInt()
+        for (row in first..last) {
+            val labels = rows[row] ?: continue
+            if (labels.any { (number == null || it.number == number) && it.bounds.overlaps(bounds) }) return true
+        }
+        return false
     }
 }

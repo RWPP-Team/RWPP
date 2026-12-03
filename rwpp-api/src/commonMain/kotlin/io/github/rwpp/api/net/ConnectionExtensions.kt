@@ -9,7 +9,8 @@ package io.github.rwpp.api.net
 
 import com.corrodinggames.rts.gameFramework.network.Connection
 import io.github.rwpp.api.appKoin
-import com.corrodinggames.rts.gameFramework.network.Packet as GamePacket
+import com.corrodinggames.rts.gameFramework.GameEngine
+import io.github.rwpp.api.net.impl.NativeCommandPayload
 
 /**
  * 向这一条连接单独发包。
@@ -22,7 +23,7 @@ fun Connection.sendPacketToClient(packet: Packet) {
     }
     val net = appKoin.get<Net>()
     val payload = net.packetRegistry.encodeOutgoing(packet, PacketDirection.SERVER_TO_CLIENT)
-    sendPacket(GamePacket(packet.type).apply { data = payload })
+    sendPacket(NativeCommandPayload.pack(GameEngine.getInstance().networkEngine, packet.type, payload))
 }
 
 /**

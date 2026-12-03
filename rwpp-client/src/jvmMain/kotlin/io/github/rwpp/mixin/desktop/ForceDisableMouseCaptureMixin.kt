@@ -8,10 +8,10 @@
 package io.github.rwpp.mixin.desktop
 
 import com.corrodinggames.rts.gameFramework.GameEngine
-import kim.der.asm.api.annotation.AsmInject
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.CallbackInfo
-import kim.der.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.AsmInject
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.CallbackInfo
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
 
 /**
  * Native mouse capture locks the pointer into the window and hides the system cursor. The Compose

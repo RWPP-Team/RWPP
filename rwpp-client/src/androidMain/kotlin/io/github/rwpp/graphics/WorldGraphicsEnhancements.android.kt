@@ -10,11 +10,13 @@ package io.github.rwpp.graphics
 import android.graphics.*
 import android.os.Build
 import androidx.annotation.RequiresApi
-import androidx.core.graphics.createBitmap
 import com.corrodinggames.rts.game.units.OrderableUnit
 import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.render.CanvasDirect
 import io.github.rwpp.logic.GameVisualSettings
+import io.github.rwpp.game.camera.ConnectedMapDraw
+import kotlin.math.ceil
+import kotlin.math.floor
 import com.corrodinggames.rts.game.map.Map as NativeMap
 
 internal actual fun drawNativeWorld(engine: Any, canvas: Any?, frameDelta: Float) {
@@ -40,9 +42,20 @@ private object AndroidTerrainPost {
     private var mask: Bitmap? = null
     private var maskShader: BitmapShader? = null
     private var maskVersion = -1L
-    private var spriteMask: Bitmap? = null
-    private var spriteCanvas: Canvas? = null
     private var spriteShader: BitmapShader? = null
+    private class MaskSprite {
+        lateinit var bitmap: Bitmap
+        val source = Rect()
+        val bounds = RectF()
+        var angle = 0f
+        var x = 0f
+        var y = 0f
+        var scale = 1f
+    }
+    private val sprites = ArrayList<MaskSprite>()
+    private val spriteMatrix = Matrix()
+    private val spriteBounds = RectF()
+    private val spriteCrop = RectF()
     private val signature = WorldUnitMaterialFrameSignature()
     private val previousSignature = WorldUnitMaterialFrameSignature()
     private val matrixValues = FloatArray(9)
@@ -55,7 +68,8 @@ private object AndroidTerrainPost {
     private var active = false
     private var lastMap: NativeMap? = null
     private var lastMaskUpdate = 0L
-    private var retryAfter = 0L
+    private var failedWidth = -1
+    private var failedHeight = -1
     private var time = 0f
     private val spritePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val shadows = object : LinkedHashMap<String, Pair<RuntimeShader, Bitmap>>(64, 0.75f, true) {
@@ -89,12 +103,9 @@ private object AndroidTerrainPost {
             if (!grid.update(engine, map)) return false
             lastMap = map; lastMaskUpdate = now
         }
-        if (mask?.width != grid.width || mask?.height != grid.height) {
-            mask = createBitmap(grid.width, grid.height)
-            maskShader = nearest(mask!!); maskVersion = -1
-        }
         if (maskVersion != grid.version) {
-            mask!!.setPixels(grid.pixels, 0, grid.width, 0, 0, grid.width, grid.height)
+            // The previous shader can still be drawing on HWUI's render thread.
+            mask = Bitmap.createBitmap(grid.pixels, grid.width, grid.height, Bitmap.Config.ARGB_8888)
             maskShader = nearest(mask!!); maskVersion = grid.version
         }
         return true
@@ -108,50 +119,45 @@ private object AndroidTerrainPost {
         if (!WorldGraphicsEnhancements.isEnhancedWorldRenderingEnabled()) {
             release(); invokeNativeWorld(owner, nativeCanvas, delta); return
         }
-        if (canvas == null || !canvas.isHardwareAccelerated || canvas.width <= 0 || canvas.height <= 0 || System.nanoTime() < retryAfter) {
+        if (canvas == null || !canvas.isHardwareAccelerated || canvas.width <= 0 || canvas.height <= 0 ||
+            (failedWidth == canvas.width && failedHeight == canvas.height)
+        ) {
+            invokeNativeWorld(owner, nativeCanvas, delta); return
+        }
+        if (canvas.width > canvas.maximumBitmapWidth || canvas.height > canvas.maximumBitmapHeight) {
+            fail(canvas, "world target exceeds Canvas limits")
             invokeNativeWorld(owner, nativeCanvas, delta); return
         }
         val map = engine.map ?: run { invokeNativeWorld(owner, nativeCanvas, delta); return }
-        try {
-            if (!updateMask(engine, map)) {
-                invokeNativeWorld(owner, nativeCanvas, delta); return
-            }
+        val recording = attempt(canvas, "prepare world recording") {
+            if (!updateMask(engine, map)) return@attempt null
             shader = shader ?: RuntimeShader(WorldCanvasShaderSources.TERRAIN)
             post = post ?: RuntimeShader(WorldCanvasShaderSources.POST)
             background = background ?: RuntimeShader(WorldCanvasShaderSources.BACKGROUND)
-        } catch (failure: Exception) {
-            fail(failure); invokeNativeWorld(owner, nativeCanvas, delta); return
-        }
+            val frame = worldNode ?: RenderNode("RWPP complete world lighting").also { worldNode = it }
+            beginRecording(frame, canvas)
+        } ?: run { invokeNativeWorld(owner, nativeCanvas, delta); return }
         time = advanceWorldLightingTime(time, delta)
-        val frame = worldNode ?: RenderNode("RWPP complete world lighting").also { worldNode = it }
-        frame.setPosition(0, 0, canvas.width, canvas.height)
-        val recording = frame.beginRecording(canvas.width, canvas.height)
-        val matrix = Matrix(canvas.matrix)
-        var complete = false
-        try {
-            recording.setMatrix(matrix); wrapper.canvas = recording; active = true
-            invokeNativeWorld(owner, nativeCanvas, delta)
-            complete = true
-        } catch (failure: Exception) {
-            fail(failure)
+        val frame = worldNode!!
+        active = true
+        val complete = try {
+            record(frame, canvas, wrapper, recording) { invokeNativeWorld(owner, nativeCanvas, delta) }
         } finally {
-            active = false; coverage.endDrawGame(); wrapper.canvas = canvas; frame.endRecording()
+            active = false
+            coverage.endDrawGame()
         }
         if (!complete) {
             invokeNativeWorld(owner, nativeCanvas, delta); return
         }
-        try {
-            updateSprites(engine, canvas.width, canvas.height, matrix)
-            bindPost(engine, map, canvas.width, canvas.height)
-            frame.setRenderEffect(RenderEffect.createRuntimeShaderEffect(post!!, "u_texture"))
-        } catch (failure: Exception) {
-            fail(failure); frame.setRenderEffect(null)
+        val effect = if (failedWidth == canvas.width && failedHeight == canvas.height) null else {
+            attempt(canvas, "bind world lighting") {
+                updateSprites(engine, canvas.width, canvas.height, canvas.matrix)
+                bindPost(engine, map, canvas.width, canvas.height)
+                RenderEffect.createRuntimeShaderEffect(post!!, "u_texture")
+            }
         }
-        val saved = canvas.save()
-        try {
-            canvas.setMatrix(null); canvas.drawRenderNode(frame)
-        } finally {
-            canvas.restoreToCount(saved)
+        if (!present(frame, canvas, effect)) {
+            invokeNativeWorld(owner, nativeCanvas, delta)
         }
     }
 
@@ -162,6 +168,23 @@ private object AndroidTerrainPost {
         if (!active || canvas == null) {
             map.drawMap(delta); return
         }
+        val effect = attempt(canvas, "bind terrain materials") { terrainEffect(engine, map, canvas) }
+        val terrain = if (effect == null) null else attempt(canvas, "prepare terrain recording") {
+            node ?: RenderNode("RWPP shared terrain materials").also { node = it }
+        }
+        val recording = terrain?.let { attempt(canvas, "begin terrain recording") { beginRecording(it, canvas) } }
+        if (terrain == null || recording == null ||
+            !record(terrain, canvas, wrapper, recording) { map.drawMap(delta) } ||
+            !present(terrain, canvas, effect)
+        ) {
+            map.drawMap(delta)
+        }
+        if (failedWidth != canvas.width || failedHeight != canvas.height) {
+            attempt(canvas, "draw projected shadows") { drawShadows(engine, canvas) }
+        }
+    }
+
+    private fun terrainEffect(engine: GameEngine, map: NativeMap, canvas: Canvas): RenderEffect {
         val program = shader!!
         world(program, engine); sizes(program, "u_texture", canvas.width, canvas.height)
         sizes(program, "u_terrainMask", grid.width, grid.height)
@@ -188,22 +211,55 @@ private object AndroidTerrainPost {
             "u_terrainHighlights",
             if (WorldGraphicsEnhancements.surfaceHighlightsEnabled()) 1f else 0f
         )
-        val terrain = node ?: RenderNode("RWPP shared terrain materials").also { node = it }
-        terrain.setPosition(0, 0, canvas.width, canvas.height)
-        terrain.setRenderEffect(RenderEffect.createRuntimeShaderEffect(program, "u_texture"))
-        val recording = terrain.beginRecording(canvas.width, canvas.height)
+        return RenderEffect.createRuntimeShaderEffect(program, "u_texture")
+    }
+
+    private fun beginRecording(node: RenderNode, canvas: Canvas): RecordingCanvas {
+        node.setPosition(0, 0, canvas.width, canvas.height)
+        return node.beginRecording(canvas.width, canvas.height)
+    }
+
+    private inline fun record(
+        node: RenderNode, canvas: Canvas, wrapper: CanvasDirect, recording: RecordingCanvas, draw: () -> Unit
+    ): Boolean {
+        var ended = false
         try {
-            recording.setMatrix(canvas.matrix); wrapper.canvas = recording; map.drawMap(delta)
+            if (attempt(canvas, "configure recording") { recording.setMatrix(canvas.matrix); true } != true) return false
+            wrapper.canvas = recording
+            draw()
         } finally {
-            wrapper.canvas = canvas; terrain.endRecording()
+            wrapper.canvas = canvas
+            ended = attempt(canvas, "finish recording") { node.endRecording(); node.hasDisplayList() } == true
         }
-        val saved = canvas.save()
-        try {
-            canvas.setMatrix(null); canvas.drawRenderNode(terrain)
-        } finally {
-            canvas.restoreToCount(saved)
+        return ended
+    }
+
+    private fun present(node: RenderNode, canvas: Canvas, effect: RenderEffect?): Boolean {
+        fun draw(applied: RenderEffect?): Boolean = attempt(canvas, "present world layer") {
+            node.setRenderEffect(applied)
+            val saved = canvas.save()
+            try {
+                ConnectedMapDraw.screenClip()?.let { canvas.clipRect(it) }
+                canvas.setMatrix(null)
+                canvas.drawRenderNode(node)
+            } finally {
+                canvas.restoreToCount(saved)
+            }
+            true
+        } == true
+        return draw(effect) || (effect != null && draw(null))
+    }
+
+    private inline fun <T> attempt(canvas: Canvas, stage: String, block: () -> T): T? {
+        return try {
+            block()
+        } catch (failure: Exception) {
+            fail(canvas, stage, failure)
+            null
+        } catch (failure: OutOfMemoryError) {
+            fail(canvas, stage, failure)
+            null
         }
-        drawShadows(engine, canvas)
     }
 
     private fun bindPost(engine: GameEngine, map: NativeMap, w: Int, h: Int) {
@@ -256,10 +312,6 @@ private object AndroidTerrainPost {
     }
 
     private fun updateSprites(engine: GameEngine, w: Int, h: Int, matrix: Matrix) {
-        if (spriteMask?.width != w || spriteMask?.height != h) {
-            spriteMask = Bitmap.createBitmap(w, h, Bitmap.Config.ALPHA_8); spriteCanvas = Canvas(spriteMask!!)
-            signatureValid = false
-        }
         val cameraX = engine.cameraRenderX
         val cameraY = engine.cameraRenderY
         val cameraMoved = spriteCameraValid && (cameraX != spriteCameraX || cameraY != spriteCameraY)
@@ -268,33 +320,58 @@ private object AndroidTerrainPost {
         spriteCameraValid = true
         signature.reset(); signature.put(w); signature.put(h); signature.put(engine.zoomScale)
         matrix.getValues(matrixValues); matrixValues.forEach(signature::put)
-        if (!cameraMoved) {
-            WorldSceneSprites.masks(engine) { texture, frame, bounds, angle, x, y, scale, _ ->
-                appendSpriteSignature(texture, frame, bounds, angle, x, y, scale)
-            }
-        }
-        if (!cameraMoved && signatureValid && signature.matches(previousSignature)) return
-        val canvas = spriteCanvas!!
-        canvas.setMatrix(null); canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
-        canvas.setMatrix(matrix); canvas.scale(engine.zoomScale, engine.zoomScale)
+        var count = 0
         WorldSceneSprites.masks(engine) { texture, frame, bounds, angle, x, y, scale, _ ->
-            if (cameraMoved) appendSpriteSignature(texture, frame, bounds, angle, x, y, scale)
-            val bitmap = texture.bitmap ?: texture.loadedImage?.bitmap
-            if (bitmap != null) {
-                val saved = canvas.save()
-                try {
-                    canvas.scale(scale, scale, x, y); canvas.rotate(angle, x, y); canvas.drawBitmap(
-                        bitmap,
-                        frame,
-                        bounds,
-                        spritePaint
-                    )
-                } finally {
-                    canvas.restoreToCount(saved)
-                }
+            val bitmap = texture.bitmap ?: texture.loadedImage?.bitmap ?: return@masks
+            appendSpriteSignature(texture, frame, bounds, angle, x, y, scale)
+            val sprite = if (count < sprites.size) sprites[count] else MaskSprite().also(sprites::add)
+            count++
+            sprite.bitmap = bitmap; sprite.source.set(frame); sprite.bounds.set(bounds)
+            sprite.angle = angle; sprite.x = x; sprite.y = y; sprite.scale = scale
+        }
+        sprites.subList(count, sprites.size).clear()
+        if (!cameraMoved && signatureValid && signature.matches(previousSignature)) return
+
+        spriteMatrix.set(matrix)
+        spriteMatrix.preScale(engine.zoomScale, engine.zoomScale)
+        spriteCrop.setEmpty()
+        for (sprite in sprites) {
+            val bounds = sprite.bounds
+            val x = sprite.x
+            val y = sprite.y
+            // Enclose the rotated sprite and filtering margins without evaluating trigonometry twice.
+            val radius = (maxOf(kotlin.math.abs(bounds.left - x), kotlin.math.abs(bounds.right - x)) +
+                maxOf(kotlin.math.abs(bounds.top - y), kotlin.math.abs(bounds.bottom - y))) * kotlin.math.abs(sprite.scale)
+            if (!radius.isFinite() || radius <= 0f) continue
+            spriteBounds.set(x - radius, y - radius, x + radius, y + radius)
+            spriteMatrix.mapRect(spriteBounds)
+            if (spriteBounds.intersect(0f, 0f, w.toFloat(), h.toFloat())) spriteCrop.union(spriteBounds)
+        }
+        val left = (floor(spriteCrop.left).toInt() - 2).coerceIn(0, w - 1)
+        val top = (floor(spriteCrop.top).toInt() - 2).coerceIn(0, h - 1)
+        val right = (ceil(spriteCrop.right).toInt() + 2).coerceIn(left + 1, w)
+        val bottom = (ceil(spriteCrop.bottom).toInt() + 2).coerceIn(top + 1, h)
+        // Publish each bitmap once. Clearing and redrawing an already-published alpha buffer
+        // races hardware composition and can change the lighting on a unit for one frame.
+        val output = Bitmap.createBitmap(right - left, bottom - top, Bitmap.Config.ALPHA_8)
+        val canvas = Canvas(output)
+        spriteMatrix.postTranslate(-left.toFloat(), -top.toFloat())
+        canvas.setMatrix(spriteMatrix)
+        for (sprite in sprites) {
+            val saved = canvas.save()
+            try {
+                canvas.scale(sprite.scale, sprite.scale, sprite.x, sprite.y)
+                canvas.rotate(sprite.angle, sprite.x, sprite.y)
+                canvas.drawBitmap(sprite.bitmap, sprite.source, sprite.bounds, spritePaint)
+            } finally {
+                canvas.restoreToCount(saved)
             }
         }
-        spriteShader = nearest(spriteMask!!)
+        spriteMatrix.setTranslate(left.toFloat(), top.toFloat())
+        spriteShader = BitmapShader(output, Shader.TileMode.DECAL, Shader.TileMode.DECAL).apply {
+            filterMode = BitmapShader.FILTER_MODE_NEAREST
+            setLocalMatrix(spriteMatrix)
+        }
         previousSignature.copyFrom(signature); signatureValid = true
     }
 
@@ -398,19 +475,23 @@ private object AndroidTerrainPost {
         }
     }
 
-    private fun fail(failure: Exception) {
-        retryAfter = System.nanoTime() + 5_000_000_000L
-        io.github.rwpp.api.logging.logger().warn("Android shared world lighting failed", failure)
+    private fun fail(canvas: Canvas, stage: String, failure: Throwable? = null) {
+        if (failedWidth == canvas.width && failedHeight == canvas.height) return
+        failedWidth = canvas.width; failedHeight = canvas.height
+        io.github.rwpp.api.logging.logger().warn(
+            "RWPP Android world effects off at ${failedWidth}x$failedHeight (API ${Build.VERSION.SDK_INT}): $stage",
+            failure
+        )
     }
 
     private fun release() {
         active = false; coverage.endDrawGame()
-        if (node == null && worldNode == null && shader == null && mask == null && spriteMask == null && grid.width == 0 && retryAfter == 0L) return
+        if (node == null && worldNode == null && shader == null && mask == null && spriteShader == null && grid.width == 0 && failedWidth < 0) return
         node?.discardDisplayList(); worldNode?.discardDisplayList(); node = null; worldNode = null
-        shader = null; post = null; background = null; mask = null; maskShader = null; spriteMask = null; spriteShader =
-            null; spriteCanvas = null
+        shader = null; post = null; background = null; mask = null; maskShader = null; spriteShader = null
+        sprites.clear()
         signatureValid = false; previousSignature.reset(); signature.reset(); shadows.clear(); solids.clear()
         spriteCameraValid = false
-        lastMap = null; lastMaskUpdate = 0; maskVersion = -1; retryAfter = 0; grid.clear()
+        lastMap = null; lastMaskUpdate = 0; maskVersion = -1; failedWidth = -1; failedHeight = -1; grid.clear()
     }
 }

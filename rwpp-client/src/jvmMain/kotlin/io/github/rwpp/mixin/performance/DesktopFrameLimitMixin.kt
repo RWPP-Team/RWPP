@@ -8,10 +8,10 @@
 package io.github.rwpp.mixin.performance
 
 import io.github.rwpp.logic.GameVisualSettings
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.At
-import kim.der.asm.api.annotation.InjectionPoint
-import kim.der.asm.api.annotation.ModifyArg
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.At
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.ModifyArg
 
 @AsmMixin("com/corrodinggames/rts/java/SlickMainGame")
 object DesktopFrameLimitMixin {

@@ -17,9 +17,8 @@ import org.koin.core.annotation.Single
 data class HudComponentDataList(
     var hudComponentDataList: MutableList<HudComponentData> = mutableListOf(),
     var defaultsInitialized: Boolean = false,
-    var selectionPanelsInitialized: Boolean = false,
-    var observerStatisticsInitialized: Boolean = false,
-    /** Adds the touch selection panel once; a later removal must stay removed. */
+    var messageDefaultsInitialized: Boolean = false,
+    var modeDefaultsInitialized: Boolean = false,
     var touchControlsInitialized: Boolean = false,
     var survivalHudInitialized: Boolean = false,
 ) : Config

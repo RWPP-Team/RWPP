@@ -7,6 +7,8 @@
 package io.github.rwpp.game.room
 
 import com.corrodinggames.rts.gameFramework.GameEngine
+import io.github.rwpp.api.game.Game
+import io.github.rwpp.appKoin
 
 internal data class PauseMenuOptions(
     val chat: Boolean = false, val players: Boolean = false, val returnRoom: Boolean = false,
@@ -17,11 +19,11 @@ internal data class PauseMenuOptions(
 /** Mirrors GameActivity.onPrepareOptionsMenu and its host-only return-to-room confirmation. */
 internal fun pauseMenuOptions(
     multiplayer: Boolean, host: Boolean, defeated: Boolean,
-    victoryShown: Boolean, replay: Boolean, hasBriefing: Boolean
+    victoryShown: Boolean, replay: Boolean, hasBriefing: Boolean, surrenderDisabled: Boolean = false,
 ): PauseMenuOptions =
     PauseMenuOptions(
         multiplayer, multiplayer, multiplayer && host,
-        multiplayer && !defeated && !victoryShown, !multiplayer && hasBriefing, replay,
+        multiplayer && !defeated && !victoryShown && !surrenderDisabled, !multiplayer && hasBriefing, replay,
         save = !replay, load = !multiplayer && !replay,
     )
 
@@ -29,5 +31,8 @@ internal fun nativePauseMenuOptions(engine: GameEngine): PauseMenuOptions = paus
     engine.isMultiplayer, engine.networkEngine.isServer, engine.playerTeam?.wipedOut == true,
     engine.victoryScreenShown, engine.replayEngine.isPlayingReplay,
     engine.triggerEngine?.briefingText != null,
+    roomDisablesSurrender(),
 )
+
+internal fun roomDisablesSurrender(): Boolean = appKoin.get<Game>().gameRoom.rwppOptions.value.rules.surrenderDisabled
 

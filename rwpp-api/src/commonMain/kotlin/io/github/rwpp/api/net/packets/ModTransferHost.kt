@@ -11,6 +11,7 @@ import com.corrodinggames.rts.game.Team
 import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.mod.Mod
 import io.github.rwpp.api.appKoin
+import io.github.rwpp.api.command.CommandText
 import io.github.rwpp.api.coroutines.GameScope
 import io.github.rwpp.api.event.EventOwner
 import io.github.rwpp.api.game.Game
@@ -18,7 +19,7 @@ import io.github.rwpp.api.logging.logger
 import io.github.rwpp.api.net.Net
 import io.github.rwpp.api.net.registerPacketListener
 import io.github.rwpp.api.net.sendPacketToClient
-import io.github.rwpp.api.util.zipFolderToByte
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -26,12 +27,15 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** The same mod-serving protocol for dedicated servers and client-hosted rooms. */
+/** Sends missing mods to clients in the lobby. */
 object ModTransferHost {
+    const val MAX_ROOM_MOD_BYTES = 48 * 1024 * 1024
     private val transfers = Semaphore(2)
     private val activeTransfers =
         java.util.concurrent.ConcurrentHashMap.newKeySet<com.corrodinggames.rts.gameFramework.network.Connection>()
     private val readiness = java.util.Collections.synchronizedMap(java.util.WeakHashMap<Team, Boolean>())
+
+    internal fun hasPendingTransfers(players: List<Team>) = activeTransfers.isNotEmpty() || players.any { !isReady(it) }
 
     fun isReady(player: Team): Boolean = readiness[player] ?: true
     fun setReady(player: Team, ready: Boolean) {
@@ -49,7 +53,14 @@ object ModTransferHost {
             GameScope.launch {
                 try {
                     val room = appKoin.get<Game>().gameRoom
-                    if (!room.isHost || !room.option.canTransferMod) return@launch
+                    if (!room.isHost) return@launch
+                    val options = room.rwppOptions.value
+                    if (!room.option.canTransferMod) {
+                        if (options.exclusive && requested.isNotEmpty()) {
+                            GameEngine.getInstance().networkEngine.sendKick(client, CommandText.text("rwpp.room.modTransfer.unavailable"))
+                        }
+                        return@launch
+                    }
                     runCatching {
                         val player = room.getPlayerByClient(client) ?: return@runCatching
                         setReady(player, false)
@@ -58,27 +69,35 @@ object ModTransferHost {
                         // The client consumes the stream as a queue, so send in exactly the
                         // requested order. A host-side file-system order used to reject valid
                         // transfers as soon as more than one mod was involved.
-                        val sources = requested.mapNotNull { name ->
-                            enabled.firstOrNull { displayName(it) == name }
-                                ?.let { name to (it.getSourcePath() ?: it.path.orEmpty()) }
+                        val sources = requested.map { name ->
+                            val mod = checkNotNull(enabled.firstOrNull { displayName(it) == name }) { "Unavailable mod: $name" }
+                            val path = checkNotNull(mod.getSourcePath() ?: mod.path) { "Missing path for mod: $name" }
+                            name to File(path)
                         }
                         transfers.withPermit {
-                            withContext(Dispatchers.IO) {
-                                sources.forEachIndexed { index, (name, path) ->
-                                    if (!client.isOpen) return@withContext
-                                    val file = File(path)
-                                    require(file.isDirectory || file.length() <= ModPacket.MAX_MOD_BYTES) { "Mod is too large" }
-                                    val data =
-                                        if (file.isDirectory) file.zipFolderToByte(ModPacket.MAX_MOD_BYTES) else file.readBytes()
-                                    client.sendPacketToClient(ModPacket.ModPackPacket().apply {
-                                        this.index = index
-                                        this.name = name
-                                        modBytes = data
-                                    })
+                            sources.forEachIndexed { index, (name, file) ->
+                                if (!client.isOpen || !room.option.canTransferMod) return@withPermit
+                                val separateTerrain = room.rwppOptions.value.aoiEnabled
+                                var data = withContext(Dispatchers.IO) { modArchiveForTransfer(file, separateTerrain) }
+                                // AOI can be enabled in the lobby while this archive is being read.
+                                if (!separateTerrain && room.rwppOptions.value.aoiEnabled) {
+                                    data = withContext(Dispatchers.IO) { modArchiveForTransfer(file, separateTerrain = true) }
                                 }
+                                if (!client.isOpen || !room.option.canTransferMod) return@withPermit
+                                client.sendPacketToClient(ModPacket.ModPackPacket().apply {
+                                    this.index = index
+                                    this.name = name
+                                    modBytes = data
+                                })
                             }
                         }
-                    }.onFailure { logger().error("Mod transfer failed", it) }
+                    }.onFailure {
+                        if (it is CancellationException) throw it
+                        logger().error("Mod transfer failed", it)
+                        if (client.isOpen) {
+                            GameEngine.getInstance().networkEngine.sendKick(client, CommandText.text("rwpp.room.modTransfer.failed"))
+                        }
+                    }
                 } finally {
                     activeTransfers.remove(client)
                 }

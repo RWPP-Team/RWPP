@@ -12,10 +12,10 @@ import com.corrodinggames.rts.game.units.actions.SpecialAction
 import com.corrodinggames.rts.game.units.buildings.FactoryBuildQueue
 import com.corrodinggames.rts.gameFramework.CommandControllerCommand
 import com.corrodinggames.rts.gameFramework.gui.MinimapHandlerNotificationType
-import kim.der.asm.api.annotation.Accessor
-import kim.der.asm.api.annotation.AddInterface
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.Invoker
+import kim.der.relaycn.asm.api.annotation.Accessor
+import kim.der.relaycn.asm.api.annotation.AddInterface
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.Invoker
 
 @AsmMixin("com/corrodinggames/rts/gameFramework/gui/BattleInterface")
 @AddInterface("io/github/rwpp/game/nativeaccess/NativeBattleAccess")

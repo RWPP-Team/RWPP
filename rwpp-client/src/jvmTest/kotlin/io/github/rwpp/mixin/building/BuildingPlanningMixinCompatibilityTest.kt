@@ -1,7 +1,7 @@
 package io.github.rwpp.mixin.building
 
-import kim.der.asm.AsmRegistry
-import kim.der.asm.transformer.AsmProcessor
+import kim.der.relaycn.asm.AsmRegistry
+import kim.der.relaycn.asm.transformer.AsmProcessor
 import kotlin.test.Test
 import kotlin.test.assertFalse
 

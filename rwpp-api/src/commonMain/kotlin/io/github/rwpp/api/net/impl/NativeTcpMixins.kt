@@ -108,7 +108,7 @@ internal object NativeTcpConnections {
                 val packet = Packet(type).apply { data = bytes; this.connection = connection }
                 connection.readCallCount++
                 if (type > 100) engine.processSystemPacket(packet)
-                else {
+                else if (!NativeCommandPayload.receive(engine, packet, incoming)) {
                     check(incoming.size < 8192) { "Native game packet queue full" }
                     incoming.add(packet)
                 }
@@ -122,7 +122,7 @@ internal object NativeTcpConnections {
                 connection.handleRemoteDisconnect(true, true, reason)
             },
             fastReceive = { type, bytes ->
-                if (type > 100) false
+                if (type > 100 || NativeCommandPayload.isControl(type, bytes, fromServer = !engine.isServer)) false
                 else {
                     receivePacket(type, bytes); true
                 }

@@ -65,6 +65,7 @@ import io.github.rwpp.hud.*
 import io.github.rwpp.logic.hud.GameUiPauseState
 import io.github.rwpp.logic.GameVisualSettings
 import io.github.rwpp.logic.hud.NativeHudVisibility
+import io.github.rwpp.logic.hud.defaultHudComponents
 import io.github.rwpp.screen.LocalScreenNavigator
 import io.github.rwpp.screen.Screen
 import io.github.rwpp.sound.Sounds
@@ -86,17 +87,9 @@ class GameScreen : Screen {
             .hudComponentDataList
             .toMutableStateList()
             .also {
-                // Add the touch panel once. Re-checking for its absence recreated it after the
-                // user removed it from the HUD editor on every new game screen.
                 if (appKoin.get<AppContext>().isAndroid() && !dataListInstance.touchControlsInitialized) {
                     if (it.none { data -> data.id == "touch_selection_controls" }) {
-                        it.add(
-                            HudComponentData(
-                                "touch_selection_controls", 0f, 0f,
-                                relativeX = 0.02f,
-                                relativeY = 0.88f,
-                            )
-                        )
+                        it.add(HudComponentData("touch_selection_controls", 0f, 0f, relativeX = 0.02f, relativeY = 0.88f))
                     }
                     dataListInstance.touchControlsInitialized = true
                 }
@@ -164,7 +157,7 @@ class GameScreen : Screen {
         SANDBOX_HUD_ID to HudComponentTemplate(
             readI18n("rwpp.hud.component.sandboxEditor"),
             340f,
-            120f,
+            160f,
             compactHeight = true,
             mode = HudComponentMode.SANDBOX,
         ) { SandboxEditorHud() },
@@ -192,23 +185,16 @@ class GameScreen : Screen {
         hudSettingsRevision++
         NativeHudVisibility.update()
         if (hidden) {
-            fun add(id: String, x: Float, y: Float) {
-                if (dataList.none { it.id == id }) dataList.add(
-                    HudComponentData(
-                        id, 0f, 0f,
-                        relativeX = x, relativeY = y
-                    )
-                )
-            }
-            if (dataList.none { it.id == "hud_console_vertical" }) add("hud_console_vertical", 1f, 0f)
-            add("quick_selection", 0.02f, 0.98f)
-            add("unit_groups", 0.48f, 0.98f)
-            add("telemetry", 0.06f, 0.01f)
-            add("chat", 0.02f, 0.28f)
-            add("events", 0.5f, 0.10f)
-            add("observer_statistics", 0.70f, 0.16f)
+            val existingIds = dataList.map { it.id }.toSet()
+            dataList.addAll(defaultHudComponents().filterNot { it.id in existingIds })
         }
         if (persist) appKoin.get<io.github.rwpp.api.config.ConfigIO>().saveAllConfig()
+    }
+
+    internal fun openTouchPauseMenu(): Boolean {
+        GameEngine.getInstance()?.interfaceEngine?.pauseMenuOpen = false
+        if (!isEditMode && saveDialog == null) showPauseMenu = true
+        return true
     }
 
     private fun isSelectionUnchanged(current: List<GameUnit>, engineList: List<GameUnit>): Boolean {
@@ -221,16 +207,18 @@ class GameScreen : Screen {
 
     @Composable
     override fun Content() {
-        HudViewport { GameContent() }
+        val android = appKoin.get<AppContext>().isAndroid()
+        HudViewport { GameContent(android) }
     }
 
     @Composable
-    private fun GameContent() {
+    private fun GameContent(android: Boolean) {
         val game = koinInject<Game>()
         val uiScope = rememberCoroutineScope()
         val navigator = LocalScreenNavigator.current
         var interfaceHidden by remember { mutableStateOf(false) }
         val hotkeySettings = remember { appKoin.get<Settings>() }
+        SideEffect { NativeHudVisibility.hidden = hideOriginalHud }
         var showPerformance by remember { mutableStateOf(hotkeySettings.showPerformanceUsage) }
         var blueprintLibraryOpen by remember { mutableStateOf(false) }
         val hotkeysBlocked =
@@ -265,7 +253,6 @@ class GameScreen : Screen {
         var spawnMarkers by remember { mutableStateOf(emptyList<SurvivalScreenMarker>()) }
         var waveAtSpawn by remember { mutableStateOf(false) }
         var spawnTextScale by remember { mutableFloatStateOf(1f) }
-        val android = appKoin.get<AppContext>().isAndroid()
         var placementAction by remember { mutableStateOf<SpecialAction?>(null, referentialEqualityPolicy()) }
         var placementSource by remember { mutableStateOf<GameUnit?>(null, referentialEqualityPolicy()) }
         var placementTooltip by remember { mutableStateOf<CommandTooltip?>(null) }
@@ -276,6 +263,10 @@ class GameScreen : Screen {
             AdvancedRally.refresh(engine)
             interfaceHidden = engine.cameraScrollActive
             NativeHudVisibility.update()
+            if (android && hideOriginalHud && engine.interfaceEngine.pauseMenuOpen) {
+                engine.interfaceEngine.pauseMenuOpen = false
+                openTouchPauseMenu()
+            }
             survivalWave = survivalSampler.sample(engine)
             if (survivalWave != null && !dataListInstance.survivalHudInitialized) {
                 if (dataList.none { it.id == SURVIVAL_HUD_ID }) {
@@ -331,17 +322,14 @@ class GameScreen : Screen {
                 engine.replayEngine.isPlayingReplay || io.github.rwpp.game.hud.isAeroLiveObserver(engine) ->
                     HudComponentMode.OBSERVER
 
+                io.github.rwpp.game.sandbox.sandboxNativeEditorActionsAllowed(engine) -> HudComponentMode.SANDBOX
                 else -> HudComponentMode.ALWAYS
             }
             if (nextMode != hudMode) hudMode = nextMode
-            if (hudMode == HudComponentMode.SANDBOX && !sandboxHudSeeded) {
+            if (nextMode == HudComponentMode.SANDBOX && !sandboxHudSeeded) {
                 sandboxHudSeeded = true
                 if (dataList.none { it.id == SANDBOX_HUD_ID }) {
-                    dataList.add(
-                        HudComponentData(
-                            SANDBOX_HUD_ID, 0f, 0f, relativeX = 0.02f, relativeY = 0.62f
-                        )
-                    )
+                    dataList.add(HudComponentData(SANDBOX_HUD_ID, 0f, 0f, relativeX = 0.02f, relativeY = 0.62f))
                 }
             }
         }
@@ -457,6 +445,11 @@ class GameScreen : Screen {
                 val topHudVisible = !showPauseMenu && !isEditMode && !interfaceHidden
                 AeroReplayControls(visible = topHudVisible)
             }
+        }
+
+        if (!showPauseMenu && !isEditMode && !interfaceHidden) {
+            val session = appKoin.get<Game>().gameRoom.features
+            if (session != null) RoomFeatureOverlay(session)
         }
 
         DeveloperPerformanceOverlay(showPerformance && !showPauseMenu && !interfaceHidden)

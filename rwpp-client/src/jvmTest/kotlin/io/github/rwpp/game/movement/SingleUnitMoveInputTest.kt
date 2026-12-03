@@ -8,8 +8,8 @@ import io.github.rwpp.mixin.movement.SingleUnitMoveInputMixin
 import io.github.rwpp.mixin.movement.SingleUnitMoveCommandMixin
 import io.github.rwpp.mixin.orders.AeroNativeOrderClickMixin
 import io.github.rwpp.mixin.orders.AeroNativeOrderEffectCaptureMixin
-import kim.der.asm.AsmRegistry
-import kim.der.asm.transformer.AsmProcessor
+import kim.der.relaycn.asm.AsmRegistry
+import kim.der.relaycn.asm.transformer.AsmProcessor
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.tree.ClassNode
 import org.objectweb.asm.tree.MethodInsnNode

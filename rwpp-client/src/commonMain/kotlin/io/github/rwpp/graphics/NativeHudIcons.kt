@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 
 /** Platform copies completed native pixels before releasing its render target. */
 internal expect fun withNativeHudCanvas(draw: (com.corrodinggames.rts.gameFramework.render.GraphicsEngine) -> Unit): ImageBitmap
+internal expect fun nativeHudCanvasAvailable(): Boolean
 
 internal fun renderNativeHudIcon(request: HudIconRequest): ImageBitmap = withNativeHudCanvas { canvas ->
     val key = request.key

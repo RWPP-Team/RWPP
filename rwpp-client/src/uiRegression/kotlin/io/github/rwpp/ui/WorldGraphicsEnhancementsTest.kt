@@ -1,18 +1,50 @@
 package io.github.rwpp.ui
 
+import io.github.rwpp.graphics.postTargetFits
+import io.github.rwpp.graphics.preparePostProgram
+
 import android.graphics.Paint
 import com.corrodinggames.rts.gameFramework.render.BitmapOrTexture
 import com.corrodinggames.rts.gameFramework.render.PaintGLShader
 import io.github.rwpp.graphics.*
 import io.github.rwpp.mixin.graphics.*
-import kim.der.asm.AsmRegistry
-import kim.der.asm.transformer.AsmProcessor
+import kim.der.relaycn.asm.AsmRegistry
+import kim.der.relaycn.asm.transformer.AsmProcessor
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.tree.ClassNode
 import org.objectweb.asm.tree.MethodInsnNode
 import kotlin.test.*
 
 class WorldGraphicsEnhancementsTest {
+    @Test
+    fun desktopTargetAccountsForSlickPowerOfTwoPadding() {
+        assertTrue(postTargetFits(4086, 2160, 4096))
+        assertFalse(postTargetFits(4087, 2160, 4096))
+        assertFalse(postTargetFits(4096, 2160, 5000))
+        assertTrue(postTargetFits(4096, 2160, 8192))
+        assertFalse(postTargetFits(0, 2160, 8192))
+        assertFalse(postTargetFits(Int.MAX_VALUE, 2160, 8192))
+    }
+
+    @Test
+    fun desktopLinksTheNativeProgramInTheSameFrameAsAnEnhancedLinkFailure() {
+        val shader = NativePostShader()
+        val native = shader.fragmentSource
+        val linkedSources = mutableListOf<String>()
+        val update = DesktopWorldPostShaderEnhancements::updateSource
+        assertTrue(preparePostProgram(shader, true, update) {
+            linkedSources.add(it.fragmentSource)
+            it.fragmentSource == native
+        })
+        assertEquals(listOf(DesktopWorldPostShaderEnhancements.FRAGMENT_SHADER, native), linkedSources)
+        linkedSources.clear()
+        assertFalse(preparePostProgram(shader, true, update) {
+            linkedSources.add(it.fragmentSource)
+            false
+        })
+        assertEquals(listOf(native), linkedSources)
+    }
+
     @Test
     fun nativeWorldQualityFlagsAreScopedAndRestoredWhenDrawingFails() {
         var flags = WorldRenderFlagState(
@@ -286,7 +318,7 @@ class WorldGraphicsEnhancementsTest {
         )
         assertHook(
             "com/corrodinggames/rts/game/RWGameEngine", DesktopWorldPostImageMixin::class.java,
-            "setupPostprocessing", "installWorldPostProcessing"
+            "setupPostprocessing", "prepareWorldPostProcessing"
         )
         assertHook(
             "com/corrodinggames/rts/java/JavaCanvas", WorldDisplacementSamplerMixin::class.java,
@@ -312,7 +344,7 @@ class WorldGraphicsEnhancementsTest {
         shader.values.forEach { it.dirty = false }
 
         WorldDisplacementSamplerMixin.refreshScreenBaseSampler(
-            kim.der.asm.api.annotation.CallbackInfo(), Any(), shader
+            kim.der.relaycn.asm.api.annotation.CallbackInfo(), Any(), shader
         )
 
         assertEquals(listOf("screenBase"), shader.values.filter { it.dirty }.map { it.shaderName })

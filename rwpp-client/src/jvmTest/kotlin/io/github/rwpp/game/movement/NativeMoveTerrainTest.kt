@@ -23,8 +23,8 @@ import com.corrodinggames.rts.gameFramework.path.Path
 import com.corrodinggames.rts.gameFramework.path.PathEngine
 import com.corrodinggames.rts.gameFramework.path.PathSolverNode
 import io.github.rwpp.mixin.movement.SingleUnitMoveNativePathMixin
-import kim.der.asm.AsmRegistry
-import kim.der.asm.transformer.AsmProcessor
+import kim.der.relaycn.asm.AsmRegistry
+import kim.der.relaycn.asm.transformer.AsmProcessor
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.Opcodes
 import org.objectweb.asm.tree.ClassNode

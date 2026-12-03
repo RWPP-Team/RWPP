@@ -12,12 +12,12 @@ import com.corrodinggames.rts.gameFramework.network.NetworkEngine
 import com.corrodinggames.rts.gameFramework.network.Packet
 import io.github.rwpp.api.event.hooks.NativeNetworkLifecycleCallbacks
 import io.github.rwpp.api.game.impl.NativeGameLifecycle
-import kim.der.asm.api.annotation.AsmInject
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.CallbackInfo
-import kim.der.asm.api.annotation.InjectionPoint
-import kim.der.asm.api.annotation.At
-import kim.der.asm.api.annotation.ModifyExpressionValue
+import kim.der.relaycn.asm.api.annotation.AsmInject
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.CallbackInfo
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.At
+import kim.der.relaycn.asm.api.annotation.ModifyExpressionValue
 
 @AsmMixin("com/corrodinggames/rts/gameFramework/network/NetworkEngine")
 object NativeNetworkLifecycleMixin {
@@ -86,6 +86,14 @@ object NativeNetworkLifecycleMixin {
         NativeNetworkLifecycleCallbacks.onNetworkPacketStarting(target, packet)
 
     @AsmInject(
+        method = "sendPacketOnConnection(Lcom/corrodinggames/rts/gameFramework/network/Connection;Lcom/corrodinggames/rts/gameFramework/network/Packet;)V",
+        target = InjectionPoint.HEAD,
+        require = 1,
+    )
+    fun appendRoomExtensionAdvertisement(target: Any, connection: Any, packet: Packet) =
+        NativeNetworkLifecycleCallbacks.onNativePacketSending(target, connection, packet)
+
+    @AsmInject(
         method = "processSystemPacket(Lcom/corrodinggames/rts/gameFramework/network/Packet;)V",
         target = InjectionPoint.TAIL,
         require = 1,
@@ -108,7 +116,7 @@ object NativeNetworkLifecycleMixin {
         NativeGameLifecycle.onClientReadyStateSent(target as NetworkEngine)
 
     /** Packet 120 arrives on the receive worker before the native map-load callback runs. */
-    @kim.der.asm.api.annotation.ModifyReturnValue(method = "shouldGameBePaused()Z", require = 1)
+    @kim.der.relaycn.asm.api.annotation.ModifyReturnValue(method = "shouldGameBePaused()Z", require = 1)
     fun awaitClientMapLoad(result: Boolean): Boolean =
         result || NativeNetworkLifecycleCallbacks.isClientMapLoadPending()
 

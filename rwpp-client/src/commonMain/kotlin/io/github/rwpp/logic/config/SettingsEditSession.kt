@@ -37,13 +37,16 @@ internal class SettingsEditSession private constructor(
     private val originalSettings = decodeSettings()
 
     fun hasChanges(): Boolean =
-        persistedFields.any { it.get(settings) != it.get(originalSettings) } ||
+        settings != originalSettings ||
                 nativeValues.any { (key, original) -> readNative(key, readNativeSetting) != original }
 
     fun restore() {
         // Decode again: collections assigned to the live object must never alias the entry snapshot.
         val restored = decodeSettings()
         persistedFields.forEach { field -> field.set(settings, field.get(restored)) }
+        settings.mouseOrderButton = restored.mouseOrderButton
+        settings.mouseBuildConfirmButton = restored.mouseBuildConfirmButton
+        settings.actionConfirmButtons = restored.actionConfirmButtons
 
         var failure: Exception? = null
         nativeValues.forEach { (key, original) ->
@@ -77,9 +80,13 @@ internal class SettingsEditSession private constructor(
 
         @OptIn(ExperimentalSerializationApi::class)
         private val persistedFields = Settings.serializer().descriptor.let { descriptor ->
-            (0 until descriptor.elementsCount).map { index ->
-                Settings::class.java.getDeclaredField(descriptor.getElementName(index)).apply { isAccessible = true }
-            }
+            val observed = setOf(
+                Settings::mouseOrderButton.name, Settings::mouseBuildConfirmButton.name, Settings::actionConfirmButtons.name,
+            )
+            (0 until descriptor.elementsCount)
+                .map(descriptor::getElementName)
+                .filterNot(observed::contains)
+                .map { Settings::class.java.getDeclaredField(it).apply { isAccessible = true } }
         }
 
         private fun readNative(key: String, read: (String) -> Any?): Any? {

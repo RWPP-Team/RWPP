@@ -11,6 +11,10 @@ import io.github.rwml.api.ExtensionContext
 import io.github.rwpp.api.coroutines.GameMainDispatcher
 import io.github.rwpp.api.coroutines.GameScope
 import io.github.rwpp.api.event.GameEventPublisher
+import io.github.rwpp.api.event.EventOwner
+import io.github.rwpp.api.aoi.client.rwml.installBuiltInAoi
+import io.github.rwpp.api.game.impl.RwppRoomProtocol
+import io.github.rwpp.api.game.mode.RoomFeatureProtocol
 import org.koin.core.KoinApplication
 import org.koin.core.context.startKoin
 import org.koin.plugin.module.dsl.modules
@@ -90,6 +94,10 @@ object ApiRuntime {
             val koin = checkNotNull(application) {
                 "The RWML API extension must load before the game is loaded"
             }.koin
+            val roomOwner = EventOwner(extensionContext)
+            RwppRoomProtocol.install(roomOwner)
+            RoomFeatureProtocol.install(roomOwner)
+            installBuiltInAoi(extensionContext, roomOwner)
             components.initialize(koin.getAll<Initialization>(), engineReady = true)
             gameLoaded = true
             true

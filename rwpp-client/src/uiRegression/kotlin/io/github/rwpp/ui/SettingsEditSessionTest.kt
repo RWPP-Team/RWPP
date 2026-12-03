@@ -7,6 +7,8 @@
 
 package io.github.rwpp.ui
 
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.snapshots.SnapshotStateObserver
 import io.github.rwpp.config.CoreData
 import io.github.rwpp.config.RoomPreset
 import io.github.rwpp.config.RoomPresetPlayer
@@ -26,6 +28,52 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class SettingsEditSessionTest {
+    @Test
+    fun mouseChoicesInvalidateObserversAndRetainExistingTomlKeys() {
+        val settings = Toml.decodeFromString(
+            Settings.serializer(),
+            """
+                mouseOrderButton = 2
+                mouseBuildConfirmButton = 1
+                [actionConfirmButtons]
+                patrol = 2
+            """.trimIndent(),
+        )
+        val session = SettingsEditSession.capture(settings, { null }, { _, _ -> }, emptySet())
+        val observer = SnapshotStateObserver { it() }
+        val invalidated = mutableSetOf<String>()
+        val onChanged: (String) -> Unit = { invalidated.add(it) }
+        fun observeChoices() {
+            observer.observeReads("orders", onChanged) { assertTrue(settings.mouseOrderButton in 0..2) }
+            observer.observeReads("build", onChanged) { assertTrue(settings.mouseBuildConfirmButton in 0..2) }
+            observer.observeReads("patrol", onChanged) { assertTrue(settings.actionConfirmButtons["patrol"] in 1..2) }
+        }
+        observer.start()
+        try {
+            observeChoices()
+            Snapshot.withMutableSnapshot {
+                settings.mouseOrderButton = 1
+                settings.mouseBuildConfirmButton = 2
+                settings.actionConfirmButtons = mapOf("patrol" to 1)
+            }
+            assertEquals(setOf("orders", "build", "patrol"), invalidated)
+            assertTrue(session.hasChanges())
+
+            invalidated.clear()
+            observeChoices()
+            Snapshot.withMutableSnapshot { session.restore() }
+            assertEquals(setOf("orders", "build", "patrol"), invalidated)
+            assertFalse(session.hasChanges())
+            val reloaded = Toml.decodeFromString(Settings.serializer(), Toml.encodeToString(Settings.serializer(), settings))
+            assertEquals(2, reloaded.mouseOrderButton)
+            assertEquals(1, reloaded.mouseBuildConfirmButton)
+            assertEquals(mapOf("patrol" to 2), reloaded.actionConfirmButtons)
+        } finally {
+            observer.stop()
+            observer.clear()
+        }
+    }
+
     @Test
     fun restoresEntryValuesInTheSameInjectedInstanceAndRetainsNativeTypes() {
         val settings = Settings(globalUiScale = 1.2f, backgroundImagePath = "entry.png")
@@ -93,9 +141,9 @@ class SettingsEditSessionTest {
         val blueprintItems = mutableListOf(BuildingPlanningBlueprintItem("tank", 1, 12f, 24f))
         val blueprints = mutableListOf(SavedBlueprint("entry", blueprintItems))
         val settings = Settings(
-            hotkeyBindings = bindings, actionConfirmButtons = actionButtons,
+            hotkeyBindings = bindings,
             roomPresets = presets, savedBlueprints = blueprints,
-        )
+        ).apply { actionConfirmButtons = actionButtons }
         val session = SettingsEditSession.capture(settings, { error("No native keys requested") }, { _, _ -> }, emptySet())
 
         bindings["send_chat"] = "F2"

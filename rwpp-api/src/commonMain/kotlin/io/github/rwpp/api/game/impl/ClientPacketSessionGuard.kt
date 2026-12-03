@@ -31,8 +31,11 @@ internal object ClientPacketSessionGuard {
     fun isStale(network: NetworkEngine, packet: Packet): Boolean {
         if (network.isServer) return false
         var connection: Connection = packet.connection ?: return false // Local/internal packets.
-        if (!network.networked || !connection.isOpen) return true
-        val expected = synchronized(this) { sessions[network]?.socket } ?: return false
+        val expected = synchronized(this) { sessions[network]?.socket }
+        // Native disconnect (111) can close the socket before the queued kick reason (150) runs.
+        val isKickFromKnownSession = packet.type == 150 && expected != null
+        if (!isKickFromKnownSession && (!network.networked || !connection.isOpen)) return true
+        if (expected == null) return false
         // Relay-forwarded connections belong to their physical transport's session too.
         repeat(16) {
             if (connection.socket === expected) return false

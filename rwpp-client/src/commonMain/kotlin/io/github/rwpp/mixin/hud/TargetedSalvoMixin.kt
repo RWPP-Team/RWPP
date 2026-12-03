@@ -5,8 +5,9 @@ import com.corrodinggames.rts.game.units.actions.SpecialAction
 import com.corrodinggames.rts.gameFramework.CommandControllerCommand
 import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.gui.InterfaceEngine
+import io.github.rwpp.api.game.impl.RwppCommandOperation
 import io.github.rwpp.game.hud.TargetedSalvo
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 
 private const val GUI = "com/corrodinggames/rts/gameFramework/gui/InterfaceEngine"
 private const val ACTION = "Lcom/corrodinggames/rts/game/units/actions/SpecialAction;"
@@ -25,7 +26,10 @@ object TargetedSalvoRecipientsMixin {
     )
     fun addRecipients(ui: Any, command: CommandControllerCommand, action: SpecialAction, remove: Boolean, original: Operation<Unit>) {
         val salvo = recipients
-        if (salvo == null) original.call(ui, command, action, remove) else salvo.forEach(command::addUnit)
+        if (salvo == null) original.call(ui, command, action, remove) else {
+            salvo.forEach(command::addUnit)
+            RwppCommandOperation.TargetedSalvo.track(listOf(command))
+        }
     }
 }
 

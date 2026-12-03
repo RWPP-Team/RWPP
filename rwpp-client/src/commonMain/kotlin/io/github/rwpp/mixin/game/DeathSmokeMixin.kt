@@ -9,10 +9,10 @@ package io.github.rwpp.mixin.game
 
 import com.corrodinggames.rts.gameFramework.effects.EffectEmitter
 import io.github.rwpp.logic.GameVisualSettings
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.At
-import kim.der.asm.api.annotation.InjectionPoint
-import kim.der.asm.api.annotation.Redirect
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.At
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.Redirect
 
 /** Keep the native emitter's object ID and lifetime, even when its particles are hidden. */
 @AsmMixin("com/corrodinggames/rts/game/units/OrderableUnit")

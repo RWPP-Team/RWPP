@@ -1,6 +1,7 @@
 [versions]
 # Kotlin & Android
 kotlin = "2.4.20"
+java = "25"
 coroutines = "1.11.0"
 ksp = "2.3.10"
 agp = "9.1.1"
@@ -37,13 +38,23 @@ korlibs-audio = "6.1.0"
 vorbisspi = "1.0.3.3"
 slf4j = "2.0.20"
 okhttp = "5.5.0"
-rwml-core = "1.0.3"
+rwml-core = "1.0.5"
+rwml-game-lib = "1.0.3"
 codeorigin = "0.2.1"
 lwjgl = "2.9.3"
 jline = "4.4.8"
-asm-framework = "0.0.1"
+asm-framework = "0.0.2"
 netty = "4.2.19.Final"
 kcp = "1.6.2"
+
+# AOI-Veil desktop and extension packaging tools
+aoiveil = "0.1.0"
+proguard = "7.10.0"
+httpclient = "4.5.13"
+junit = "5.11.3"
+junit-platform = "1.11.3"
+spotless = "7.2.1"
+ktlint = "1.8.0"
 
 [libraries]
 # Coroutines & Test
@@ -94,7 +105,7 @@ lwjgl = { module = "org.lwjgl.lwjgl:lwjgl", version.ref = "lwjgl" }
 jline = { module = "org.jline:jline", version.ref = "jline" }
 rwml-core = { module = "io.github.rwpp-team:rwml-core", version.ref = "rwml-core" }
 rwml-desktop = { module = "io.github.rwpp-team:rwml-desktop", version.ref = "rwml-core" }
-game-lib = { module = "io.github.rwpp-team:game-lib", version.ref = "rwml-core" }
+game-lib = { module = "io.github.rwpp-team:game-lib", version.ref = "rwml-game-lib" }
 asm-framework = { module = "kim.der.relay-cn:ASM-Framework", version.ref = "asm-framework" }
 asm = { module = "org.ow2.asm:asm", version.ref = "asm" }
 asm-tree = { module = "org.ow2.asm:asm-tree", version.ref = "asm" }
@@ -107,6 +118,10 @@ netty-transport = { module = "io.netty:netty-transport", version.ref = "netty" }
 netty-resolver = { module = "io.netty:netty-resolver", version.ref = "netty" }
 netty-codec = { module = "io.netty:netty-codec", version.ref = "netty" }
 netty-handler = { module = "io.netty:netty-handler", version.ref = "netty" }
+proguard = { module = "com.guardsquare:proguard-base", version.ref = "proguard" }
+httpclient = { module = "org.apache.httpcomponents:httpclient", version.ref = "httpclient" }
+junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
+junit-launcher = { module = "org.junit.platform:junit-platform-launcher", version.ref = "junit-platform" }
 
 [bundles]
 netty = [
@@ -129,3 +144,4 @@ compose-multiplatform = { id = "org.jetbrains.compose", version.ref = "compose" 
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 buildconfig = { id = "com.github.gmazzo.buildconfig", version.ref = "buildconfig" }
 allopen = { id = "org.jetbrains.kotlin.plugin.allopen", version.ref = "kotlin" }
+spotless = { id = "com.diffplug.spotless", version.ref = "spotless" }

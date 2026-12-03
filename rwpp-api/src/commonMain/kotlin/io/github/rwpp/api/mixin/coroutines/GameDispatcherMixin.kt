@@ -8,9 +8,9 @@
 package io.github.rwpp.api.mixin.coroutines
 
 import io.github.rwpp.api.coroutines.GameDispatcherNativeCallbacks
-import kim.der.asm.api.annotation.AsmInject
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.AsmInject
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
 
 @AsmMixin("com/corrodinggames/rts/game/RWGameEngine")
 object GameDispatcherMixin {

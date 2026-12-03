@@ -20,7 +20,7 @@ import io.github.rwpp.game.hud.isAeroLiveObserver
 import io.github.rwpp.graphics.UnitAppearanceRenderBridge
 import io.github.rwpp.logic.GameVisualSettings
 import io.github.rwpp.logic.hud.NativeHudVisibility
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 
 /** Retains the native team-mask source for each cached texture variant without changing Team. */
 @AsmMixin("com/corrodinggames/rts/game/Team")

@@ -8,9 +8,9 @@
 package io.github.rwpp.api.mixin.game
 
 import io.github.rwpp.api.event.hooks.NativeReplayLifecycleCallbacks
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.Operation
-import kim.der.asm.api.annotation.WrapMethod
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.Operation
+import kim.der.relaycn.asm.api.annotation.WrapMethod
 import java.io.File
 
 @AsmMixin("com/corrodinggames/rts/gameFramework/ReplayEngine")

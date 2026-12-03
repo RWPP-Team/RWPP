@@ -9,10 +9,10 @@ package io.github.rwpp.mixin.game
 
 import com.corrodinggames.rts.gameFramework.network.NetworkEngine
 import io.github.rwpp.logic.ServerDisconnectNotice
-import kim.der.asm.api.annotation.AsmInject
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.InjectionPoint
-import kim.der.asm.api.annotation.ModifyReturnValue
+import kim.der.relaycn.asm.api.annotation.AsmInject
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.ModifyReturnValue
 
 @AsmMixin("com/corrodinggames/rts/gameFramework/network/NetworkEngine")
 object ServerDisconnectMixin {

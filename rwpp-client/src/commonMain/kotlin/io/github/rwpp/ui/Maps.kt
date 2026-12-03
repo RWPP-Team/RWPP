@@ -672,6 +672,7 @@ fun LazyGridItemScope.MapGridCard(
                 ) {
                     if (model != null && model !is NetworkMap) {
                         AsyncImage(
+                            imageLoader = io.github.rwpp.coil.rwppImageLoader(),
                             model = model,
                             contentDescription = null,
                             modifier = Modifier

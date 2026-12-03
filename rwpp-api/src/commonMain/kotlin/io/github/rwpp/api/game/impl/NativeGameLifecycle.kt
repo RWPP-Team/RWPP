@@ -12,6 +12,7 @@ import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.network.Connection
 import com.corrodinggames.rts.gameFramework.network.GameSetupMapType
 import com.corrodinggames.rts.gameFramework.network.NetworkEngine
+import io.github.rwpp.api.net.isRcnJoinAddress
 import io.github.rwpp.api.State
 import io.github.rwpp.api.appKoin
 import io.github.rwpp.api.event.GameEventPublisher
@@ -22,6 +23,7 @@ import io.github.rwpp.api.event.hooks.broadcastNativeEvent
 import io.github.rwpp.api.event.hooks.hasNativeEventListeners
 import io.github.rwpp.api.game.Game
 import io.github.rwpp.api.game.NetworkGameLoadingState
+import io.github.rwpp.api.game.RwppRoomOptions
 import io.github.rwpp.api.game.map.MapNames
 import io.github.rwpp.api.game.map.defaultMapPath
 import io.github.rwpp.api.logging.logger
@@ -44,10 +46,11 @@ internal object NativeGameLifecycle {
     private var announcedHostKind: HostKind? = null
     private var joinedClientTeam: Team? = null
     private var connectedAddress: String? = null
+    private var connectedThroughRcn = false
     private var clientRoomJoinTicket: ClientRoomJoinTicket? = null
     private val clientStartReadyAck = NetworkClientReadyAck()
 
-    internal class ClientRoomJoinTicket {
+    internal class ClientRoomJoinTicket(val throughRcn: Boolean = false) {
         val roomReady = CompletableDeferred<Unit>()
 
         @Volatile
@@ -160,8 +163,12 @@ internal object NativeGameLifecycle {
         synchronized(lifecycleLock) { clientRoomJoinTicket?.promptClosed(prompt) }
     }
 
-    fun beginClientRoomJoin(): ClientRoomJoinTicket = synchronized(lifecycleLock) {
-        ClientRoomJoinTicket().also { clientRoomJoinTicket = it }
+    fun beginClientRoomJoin(address: String? = null): ClientRoomJoinTicket = synchronized(lifecycleLock) {
+        ClientRoomJoinTicket(isRcnJoinAddress(address)).also { clientRoomJoinTicket = it }
+    }
+
+    fun isRcnConnection(): Boolean = synchronized(lifecycleLock) {
+        connectedThroughRcn || clientRoomJoinTicket?.throughRcn == true || isRcnJoinAddress(pendingJoinAddress)
     }
 
     fun expectClientSocket(ticket: ClientRoomJoinTicket, socket: Socket): Boolean = synchronized(lifecycleLock) {
@@ -199,6 +206,7 @@ internal object NativeGameLifecycle {
     fun onSinglePlayerHostStarted(network: NetworkEngine) {
         NativeGameFaults.onNewSession()
         val game = appKoin.get<Game>()
+        (game.gameRoom as? GameRoomImpl)?.setSessionRwppOptions(RwppRoomOptions(exclusive = true, localOnly = true))
         game.state.multiplayer = false
         game.state.replay = false
         game.state.sandbox = network.sandboxMode
@@ -249,8 +257,10 @@ internal object NativeGameLifecycle {
             announcedHostKind = null
             pendingJoinAddress.also { pendingJoinAddress = null }
         } ?: fallbackAddress
-        synchronized(lifecycleLock) { connectedAddress = address; joinedClientTeam = null }
         synchronized(lifecycleLock) {
+            connectedAddress = address
+            connectedThroughRcn = clientRoomJoinTicket?.throughRcn == true || isRcnJoinAddress(address)
+            joinedClientTeam = null
             clientRoomJoinTicket?.let { ticket ->
                 ticket.acceptTransport(socket)
             }
@@ -317,6 +327,7 @@ internal object NativeGameLifecycle {
             announcedHostKind = null
             joinedClientTeam = null
             connectedAddress = null
+            connectedThroughRcn = false
             keepPendingJoin
         }
         interruptedJoin?.roomReady?.completeExceptionally(
@@ -447,6 +458,7 @@ internal object NativeGameLifecycle {
             pendingJoinAddress = null
             joinedClientTeam = null
             connectedAddress = null
+            connectedThroughRcn = false
             lastPublishedMapKey = null
             announcedHostKind = null
         }

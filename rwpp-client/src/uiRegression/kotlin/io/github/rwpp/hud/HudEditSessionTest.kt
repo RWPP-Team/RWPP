@@ -1,5 +1,6 @@
 package io.github.rwpp.hud
 
+import androidx.compose.ui.geometry.Offset
 import io.github.rwpp.config.HudComponentData
 import io.github.rwpp.config.Settings
 import kotlin.test.Test
@@ -9,6 +10,33 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class HudEditSessionTest {
+    @Test
+    fun defaultStatusFollowsConsoleAndTheEditorCanDetachThenRestoreIt() {
+        val status = HudComponentState(HudComponentData("telemetry", 0f, 0f, dockToConsole = true)).apply {
+            width = 120f
+            height = 32f
+            updateConsolePosition(Offset(760f, 12f))
+            updateViewport(1000f, 600f)
+        }
+        val session = HudEditSession(listOf(status), Settings())
+        assertEquals(760f, status.x + status.width)
+        assertEquals(12f, status.y)
+        status.updateConsolePosition(Offset(860f, 24f))
+        status.updateViewport(1100f, 600f)
+        assertEquals(860f, status.x + status.width)
+        assertEquals(24f, status.y)
+        assertFalse(session.hasChanges(listOf(status)))
+
+        status.detachFromConsole()
+        assertTrue(session.hasChanges(listOf(status)))
+        status.updateConsolePosition(Offset(910f, 32f))
+        status.updateViewport(1100f, 600f)
+        assertEquals(860f, status.x + status.width)
+        session.discard {}
+        assertTrue(status.dockToConsole)
+        assertEquals(910f, status.x + status.width)
+    }
+
     @Test
     fun discardRestoresMovedScaledDeletedAndImportedComponentsAndHudOptions() {
         val settings = Settings()

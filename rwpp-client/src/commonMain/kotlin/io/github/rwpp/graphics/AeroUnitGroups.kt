@@ -6,15 +6,10 @@
 package io.github.rwpp.graphics
 
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import kotlin.math.floor
+import java.util.TreeMap
 
-private const val CELL_SIZE = 56f
-private const val GROUP_PADDING = 12f
-internal const val AERO_GROUP_SAMPLE_MARGIN = 120f
-internal const val AERO_GROUP_REFRESH_NANOS = 83_333_333L
-internal const val AERO_BULK_SELECTION_COUNT = 80
+internal const val AERO_GROUP_MERGE_RANGE = 56f
 
 internal val aeroUnitGroupColors = listOf(
     Color(0xff5ad6fa), Color(0xffffa461), Color(0xffa8e36f), Color(0xffea83e7), Color(0xfff4dc6d),
@@ -23,67 +18,116 @@ internal val aeroUnitGroupColors = listOf(
 
 internal data class AeroUnitGroupVisual(val number: Int, val bounds: Rect, val unitCount: Int)
 
-internal data class AeroSelectionOverlayFrame(
-    val groups: List<AeroUnitGroupVisual>, val camera: Offset, val zoom: Float,
-    val width: Float, val height: Float, val gameAreaWidth: Float = width,
-    val selectionBounds: Rect? = null,
-)
-
-/** Cluster occupied cells per native group. Dense stacks cost one unit pass and one visit per cell. */
+/** Merge actual members near a representative of their own group. A long chain cannot turn
+ * into one label: the join distance is always measured from the representative. */
 internal class AeroUnitGroupClusters {
-    private class Cell(val x: Int, val y: Int) {
-        var left = Float.POSITIVE_INFINITY
-        var top = Float.POSITIVE_INFINITY
-        var right = Float.NEGATIVE_INFINITY
-        var bottom = Float.NEGATIVE_INFINITY
-        var count = 0
-        var visited = false
+    private class Member(var x: Float, var y: Float, var radius: Float)
+    private class Cluster(val seed: Member) {
+        var left = seed.x - seed.radius
+        var top = seed.y - seed.radius
+        var right = seed.x + seed.radius
+        var bottom = seed.y + seed.radius
+        var count = 1
 
-        fun include(left: Float, top: Float, right: Float, bottom: Float, count: Int) {
-            this.left = minOf(this.left, left)
-            this.top = minOf(this.top, top)
-            this.right = maxOf(this.right, right)
-            this.bottom = maxOf(this.bottom, bottom)
-            this.count += count
+        fun include(member: Member) {
+            left = minOf(left, member.x - member.radius)
+            top = minOf(top, member.y - member.radius)
+            right = maxOf(right, member.x + member.radius)
+            bottom = maxOf(bottom, member.y + member.radius)
+            count++
         }
     }
 
-    private val slots = Array(aeroUnitGroupColors.size) { HashMap<Long, Cell>() }
-    private val frontier = ArrayDeque<Cell>()
-    private fun key(x: Int, y: Int) = (x.toLong() shl 32) or (y.toLong() and 0xffffffffL)
+    private class Group {
+        val members = ArrayList<Member>()
+        var count = 0
+        var changed = false
+        var visuals: List<AeroUnitGroupVisual> = emptyList()
+    }
 
-    fun clear() = slots.forEach { it.clear() }
+    private val groups = Array(aeroUnitGroupColors.size) { Group() }
+    private val sorted = ArrayList<Member>()
+    private val active = ArrayDeque<Cluster>()
+    private val byY = TreeMap<Float, Cluster>()
+    private var frame: List<AeroUnitGroupVisual> = emptyList()
+
+    fun clear() {
+        groups.forEach {
+            it.members.clear()
+            it.count = 0
+            it.changed = false
+            it.visuals = emptyList()
+        }
+        frame = emptyList()
+    }
+
+    fun beginFrame() = groups.forEach { it.count = 0 }
 
     fun add(number: Int, x: Float, y: Float, radius: Float) {
-        val tileX = floor(x / CELL_SIZE).toInt()
-        val tileY = floor(y / CELL_SIZE).toInt()
-        val cell = slots[number - 1].getOrPut(key(tileX, tileY)) { Cell(tileX, tileY) }
-        cell.include(x - radius, y - radius, x + radius, y + radius, 1)
+        if (!x.isFinite() || !y.isFinite() || !radius.isFinite()) return
+        val group = groups[number - 1]
+        val index = group.count++
+        val previous = group.members.getOrNull(index)
+        if (previous == null) {
+            group.members += Member(x, y, radius)
+        } else {
+            if (previous.x == x && previous.y == y && previous.radius == radius) return
+            previous.x = x
+            previous.y = y
+            previous.radius = radius
+        }
+        group.changed = true
     }
 
     fun build(): List<AeroUnitGroupVisual> {
-        val visuals = ArrayList<AeroUnitGroupVisual>()
-        for ((slot, cells) in slots.withIndex()) {
-            for (seed in cells.values) {
-                if (seed.visited) continue
-                seed.visited = true
-                frontier.addLast(seed)
-                val area = Cell(seed.x, seed.y)
-                while (frontier.isNotEmpty()) {
-                    val cell = frontier.removeFirst()
-                    area.include(cell.left, cell.top, cell.right, cell.bottom, cell.count)
-                    for (y in cell.y - 1..cell.y + 1) for (x in cell.x - 1..cell.x + 1) {
-                        val next = cells[key(x, y)] ?: continue
-                        if (next.visited) continue
-                        next.visited = true
-                        frontier.addLast(next)
-                    }
+        var changed = false
+        for ((index, group) in groups.withIndex()) {
+            if (group.members.size > group.count) {
+                group.members.subList(group.count, group.members.size).clear()
+                group.changed = true
+            }
+            if (!group.changed) continue
+            group.visuals = merge(index + 1, group.members)
+            group.changed = false
+            changed = true
+        }
+        if (changed) {
+            frame = groups.flatMap { it.visuals }.sortedWith(compareByDescending<AeroUnitGroupVisual> { it.unitCount }
+                .thenBy { it.number }.thenBy { it.bounds.left }.thenBy { it.bounds.top })
+        }
+        return frame
+    }
+
+    private fun merge(number: Int, members: List<Member>): List<AeroUnitGroupVisual> {
+        sorted.addAll(members)
+        sorted.sortWith(compareBy<Member> { it.x }.thenBy { it.y })
+        val clusters = ArrayList<Cluster>()
+        val range = AERO_GROUP_MERGE_RANGE
+        for (member in sorted) {
+            while (active.isNotEmpty() && member.x - active.first().seed.x > range) {
+                byY.remove(active.removeFirst().seed.y)
+            }
+            var best: Cluster? = null
+            var bestDistance = range * range
+            for (cluster in byY.subMap(member.y - range, true, member.y + range, true).values) {
+                val dx = member.x - cluster.seed.x
+                val dy = member.y - cluster.seed.y
+                val distance = dx * dx + dy * dy
+                if (distance <= bestDistance) {
+                    best = cluster
+                    bestDistance = distance
                 }
-                val bounds = Rect(area.left, area.top, area.right, area.bottom).inflate(GROUP_PADDING)
-                visuals += AeroUnitGroupVisual(slot + 1, bounds, area.count)
+            }
+            if (best != null) best.include(member) else {
+                val cluster = Cluster(member)
+                clusters += cluster
+                active.addLast(cluster)
+                byY[member.y] = cluster
             }
         }
-        return visuals.sortedWith(compareByDescending<AeroUnitGroupVisual> { it.unitCount }
-            .thenBy { it.number }.thenBy { it.bounds.left }.thenBy { it.bounds.top })
+        sorted.clear()
+        active.clear()
+        byY.clear()
+        return clusters.map { AeroUnitGroupVisual(number, Rect(it.left, it.top, it.right, it.bottom), it.count) }
     }
 }

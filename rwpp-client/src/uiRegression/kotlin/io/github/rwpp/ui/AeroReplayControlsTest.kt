@@ -12,7 +12,7 @@ class AeroReplayControlsTest {
     @Test
     fun observerCommandGuardRemainsRegisteredOnTheInterfaceEngineMixin() {
         val mixin = AeroObserverCommandAccessMixin::class.java
-        val annotation = mixin.getAnnotation(kim.der.asm.api.annotation.AsmMixin::class.java)
+        val annotation = mixin.getAnnotation(kim.der.relaycn.asm.api.annotation.AsmMixin::class.java)
         assertNotNull(annotation)
         assertTrue(
             annotation.toString().contains("com/corrodinggames/rts/gameFramework/gui/InterfaceEngine"),
@@ -20,7 +20,7 @@ class AeroReplayControlsTest {
         )
         assertTrue(
             mixin.declaredMethods.any { method ->
-                method.name == "readOnly" && method.getAnnotation(kim.der.asm.api.annotation.AsmInject::class.java) != null
+                method.name == "readOnly" && method.getAnnotation(kim.der.relaycn.asm.api.annotation.AsmInject::class.java) != null
             },
             "The command guard must remain a discovered native mixin after leaving the UI package",
         )

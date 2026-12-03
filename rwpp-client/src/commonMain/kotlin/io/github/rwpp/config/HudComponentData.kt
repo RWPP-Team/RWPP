@@ -24,4 +24,6 @@ data class HudComponentData(
     /** Position within the remaining travel area: 0 = start, 0.5 = center, 1 = end. */
     var relativeX: Float? = null,
     var relativeY: Float? = null,
+    /** Default status readout follows the command console until moved in the editor. */
+    var dockToConsole: Boolean = false,
 )

@@ -16,6 +16,8 @@ import com.corrodinggames.rts.gameFramework.network.Packet
 import io.github.rwpp.api.event.GameEventPublisher
 import io.github.rwpp.api.event.events.*
 import io.github.rwpp.api.game.impl.NativeGameLifecycle
+import io.github.rwpp.api.game.impl.RwppRoomProtocol
+import io.github.rwpp.api.net.formatServerEndpoint
 import java.io.File
 import java.lang.reflect.InvocationTargetException
 import java.net.Socket
@@ -79,7 +81,7 @@ internal object NativeNetworkLifecycleCallbacks {
     fun syncClientConnected(started: Boolean, target: Any, socket: Socket) {
         val network = target as NetworkEngine
         if (started && network.networked && !network.isServer) {
-            val address = socket.inetAddress?.hostAddress?.let { "$it:${socket.port}" }
+            val address = socket.inetAddress?.hostAddress?.let { formatServerEndpoint(it, socket.port) }
             NativeGameLifecycle.onClientConnected(network, address, socket)
         }
     }
@@ -127,14 +129,21 @@ internal object NativeNetworkLifecycleCallbacks {
     }
 
     fun onNetworkPacketStarting(target: Any, packet: Packet) {
-        if (io.github.rwpp.api.game.impl.ClientPacketSessionGuard.isStale(target as NetworkEngine, packet)) return
+        val network = target as NetworkEngine
+        if (io.github.rwpp.api.game.impl.ClientPacketSessionGuard.isStale(network, packet)) return
+        RwppRoomProtocol.onNativePacketStarting(network, packet)
         if (packet.type == 178) NativeGameLifecycle.onNativeRedirect(packet.connection)
         if (packet.type == 120) NativeGameLifecycle.onClientNetworkGameStarting(target as NetworkEngine)
+    }
+
+    fun onNativePacketSending(target: Any, connection: Any, packet: Packet) {
+        RwppRoomProtocol.beforeNativeSend(target as NetworkEngine, packet)
     }
 
     fun confirmClientRoom(target: Any, packet: Packet) {
         val network = target as NetworkEngine
         if (io.github.rwpp.api.game.impl.ClientPacketSessionGuard.isStale(network, packet)) return
+        RwppRoomProtocol.afterNativeRegistration(network, packet)
         if (packet.type == 106) NativeGameLifecycle.onServerInfoReceived(network)
         val clientRoster = packet.type == 115 && !network.isServer
         val relayHost = packet.type == 170 && network.isServer && network.usingRelayServer

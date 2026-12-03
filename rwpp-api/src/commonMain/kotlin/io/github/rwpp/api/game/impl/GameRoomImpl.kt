@@ -15,28 +15,52 @@ import com.corrodinggames.rts.gameFramework.network.GameSetup
 import com.corrodinggames.rts.gameFramework.network.GameSetupMapType
 import com.corrodinggames.rts.gameFramework.network.TeamLayout
 import io.github.rwpp.api.ApiRuntime
+import io.github.rwpp.api.aoi.api.i18n.AoiText
+import io.github.rwpp.api.aoi.client.rwml.AoiRoomMaps
+import io.github.rwpp.api.aoi.client.rwml.AoiUnitCatalog
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import io.github.rwpp.api.State
 import io.github.rwpp.api.appKoin
 import io.github.rwpp.api.coroutines.GameScope
+import io.github.rwpp.api.command.CommandText
 import io.github.rwpp.api.event.GameEventPublisher
 import io.github.rwpp.api.game.Game
 import io.github.rwpp.api.game.GameRoom
 import io.github.rwpp.api.game.GameState
 import io.github.rwpp.api.game.RoomOption
 import io.github.rwpp.api.game.map.GameMap
+import io.github.rwpp.api.game.map.MapEdges
+import io.github.rwpp.api.game.map.NativeMapEdges
 import io.github.rwpp.api.game.map.MapNames
 import io.github.rwpp.api.game.mode.GameModeSession
+import io.github.rwpp.api.game.mode.RoomFeatureSession
 import io.github.rwpp.api.game.mode.GameModes
 import io.github.rwpp.api.game.mode.GameSpeedMode
 import io.github.rwpp.api.game.mode.MapTransformMode
+import io.github.rwpp.api.game.mode.BanUnitsMode
+import io.github.rwpp.api.game.mode.DisableHoldFireMode
+import io.github.rwpp.api.game.mode.DisableSurrenderMode
+import io.github.rwpp.api.game.mode.GameMode
+import io.github.rwpp.api.game.mode.RecyclingRulesMode
+import io.github.rwpp.api.game.mode.supportsVisibilityFiltering
 import io.github.rwpp.api.game.team.TeamMode
 import io.github.rwpp.api.map.XMLMap
 import io.github.rwpp.api.net.packets.GamePacket
+import io.github.rwpp.api.net.packets.ModTransferHost
 import io.github.rwpp.api.net.sendPacketToClient
+import io.github.rwpp.api.net.isRcnRoomQuery
 import io.github.rwpp.api.util.Reflect
 import kotlinx.coroutines.launch
 import org.koin.core.annotation.Single
 import java.io.File
+import io.github.rwpp.api.game.RwppRoomOptions
+import io.github.rwpp.api.game.RwppRoomRules
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Shared room behavior over the engine's network API.
@@ -153,6 +177,100 @@ class GameRoomImpl : GameRoom {
         ApiRuntime.extensionContext.own(it)
     }
 
+    override val features = RoomFeatureSession(this)
+
+    private val roomOptions = MutableStateFlow(RwppRoomOptions())
+    override val rwppOptions = roomOptions.asStateFlow()
+
+    internal fun setSessionRwppOptions(options: RwppRoomOptions) {
+        roomOptions.value = options
+        NativeMapEdges.edges = options.mapEdges
+    }
+
+    internal fun updateSpecialRoomRules(active: List<GameMode>) {
+        val options = roomOptions.value
+        if (!options.exclusive || !network.isServer) return
+        val recycling = active.filterIsInstance<RecyclingRulesMode>().firstOrNull { it.id == RecyclingRulesMode.ID }
+        val banned = active.filterIsInstance<BanUnitsMode>().firstOrNull { it.id == BanUnitsMode.ID }
+        val speed = active.filterIsInstance<GameSpeedMode>().firstOrNull { it.id == GameSpeedMode.ID }
+        val rules = RwppRoomRules(
+            gameSpeed = speed?.multiplier ?: 1f,
+            recyclingDisabled = recycling?.disableAllRecycling == true,
+            holdFireDisabled = DisableHoldFireMode in active,
+            bannedUnits = banned?.units.orEmpty(),
+            recyclingDisabledUnits = recycling?.disabledUnitNames.orEmpty(),
+            surrenderDisabled = DisableSurrenderMode in active,
+        )
+        if (options.rules == rules) return
+        setSessionRwppOptions(options.copy(rules = rules))
+        RwppRoomProtocol.broadcastOptions(network)
+    }
+
+    internal fun connectMapEdges(edges: MapEdges): AutoCloseable {
+        val options = roomOptions.value
+        check(isHost && options.exclusive && !options.aoiEnabled && !network.gameStarted)
+        check(edges != MapEdges.Closed && options.mapEdges == MapEdges.Closed)
+        setSessionRwppOptions(options.copy(mapEdges = edges))
+        RwppRoomProtocol.broadcastOptions(network)
+        return AutoCloseable {
+            val current = roomOptions.value
+            if (current.mapEdges == edges) {
+                setSessionRwppOptions(current.copy(mapEdges = MapEdges.Closed))
+                if (isHost) RwppRoomProtocol.broadcastOptions(network)
+            }
+        }
+    }
+
+    override fun setAoiEnabled(enabled: Boolean) {
+        check(network.isServer && network.networked && !network.singlePlayerServer && !network.gameStarted) {
+            "Only the room host can change AOI before the match starts"
+        }
+        val options = roomOptions.value
+        check(options.exclusive) { "AOI requires an RWPP exclusive room" }
+        if (options.aoiEnabled == enabled) return
+        if (enabled) validateVisibilityRules()
+        pendingProtectedStart?.cancel()
+        setSessionRwppOptions(options.copy(aoiEnabled = enabled))
+        RwppRoomProtocol.broadcastOptions(network)
+    }
+
+    override fun enableRcnRwppMode() {
+        check(network.networked && network.isServer && network.usingRelayServer && !network.gameStarted &&
+            io.github.rwpp.api.net.rcnRoomCode(network.relayServerAddress) != null)
+        val options = roomOptions.value
+        if (options.exclusive) return
+        setSessionRwppOptions(options.copy(exclusive = true))
+        RwppRoomProtocol.negotiateRelayPeers(network)
+    }
+
+    override val canConfigureScriptedInputLimit: Boolean
+        get() = network.isServer && network.networked && !network.singlePlayerServer && !network.gameStarted
+
+    override fun setScriptedInputLimit(enabled: Boolean) {
+        check(canConfigureScriptedInputLimit) {
+            "Only the room host can change input moderation before the match starts"
+        }
+        val options = roomOptions.value
+        if (options.limitScriptedInput == enabled) return
+        setSessionRwppOptions(options.copy(limitScriptedInput = enabled))
+        RwppRoomProtocol.broadcastOptions(network)
+    }
+
+    private fun validateVisibilityRules() {
+        check(!network.modsEnabled || (engine.modManager.enabledMods.isEmpty() && !AoiUnitCatalog.hasMods(network))) {
+            AoiText.text("veil.nativeRoom.visibilityVanillaOnly")
+        }
+        check(gameModes.activeModes.all { it.supportsVisibilityFiltering() }) {
+            AoiText.text("veil.nativeRoom.visibilitySkirmishOnly")
+        }
+    }
+
+    internal fun validateVisibilityStart() {
+        validateVisibilityRules()
+        check(setup.mapType != GameSetupMapType.savedGame) { AoiText.text("veil.nativeRoom.savedGamesUnsupported") }
+        AoiRoomMaps.validateVisibilityMap(selectedMap.openInputStream())
+    }
+
     @Deprecated("Use gameModes.replace(GameSpeedMode(multiplier)).")
     override var gameSpeed: Float
         get() = (gameModes.activeModes.firstOrNull { it.id == GameSpeedMode.ID } as? GameSpeedMode)?.multiplier ?: 1f
@@ -170,10 +288,35 @@ class GameRoomImpl : GameRoom {
             else gameModes.replace(MapTransformMode(MapTransformMode.LEGACY_ID, transformer = value))
         }
 
-    override var option: RoomOption = RoomOption()
+    private val advertisedOptions = MutableStateFlow(RoomOption())
+    override val advertisedRoomOptions = advertisedOptions.asStateFlow()
+    override var option: RoomOption
+        get() = withoutRelayModTransfer(advertisedOptions.value)
+        set(value) { advertisedOptions.value = withoutRelayModTransfer(value) }
+
+    private fun withoutRelayModTransfer(value: RoomOption): RoomOption =
+        if (value.canTransferMod && (network.usingRelayServer || NativeGameLifecycle.isRcnConnection() ||
+                isRcnRoomQuery(network.queryString))) {
+            value.copy(canTransferMod = false, allModsSize = 0)
+        } else value
+
+    override fun setModTransferEnabled(enabled: Boolean, allModsSize: Int) {
+        val options = rwppOptions.value
+        check(network.isServer && network.networked && !network.singlePlayerServer && !network.usingRelayServer &&
+                !network.gameStarted && options.exclusive) { CommandText.text("rwpp.room.modTransfer.hostOnly") }
+        if (option.canTransferMod == enabled) return
+        if (enabled) {
+            check(network.modsEnabled) { CommandText.text("rwpp.room.modTransfer.unavailable") }
+            require(allModsSize in 0..ModTransferHost.MAX_ROOM_MOD_BYTES)
+        } else {
+            check(!ModTransferHost.hasPendingTransfers(getPlayers())) { CommandText.text("rwpp.room.modTransfer.active") }
+        }
+        option = option.copy(canTransferMod = enabled, allModsSize = if (enabled) allModsSize else 0)
+    }
     override val isConnecting: Boolean
         get() = network.networked && !network.isServer && network.localTeam == null
 
+    private var pendingProtectedStart: Job? = null
     private var generatedMapIndex = 0
 
     private data class GeneratedMapSelection(
@@ -226,6 +369,10 @@ class GameRoomImpl : GameRoom {
 
     override fun sendSurrender(player: Team) {
         if (!isHost) return
+        if (roomOptions.value.rules.surrenderDisabled) {
+            network.sendCommandError(CommandText.text("rwpp.room.rules.surrenderDisabled"), null)
+            return
+        }
         Reflect.reifiedSet<Team>(player, "surrenderVoted", true)
         val command = engine.commandController.createCommand().apply {
             team = player
@@ -309,7 +456,10 @@ class GameRoomImpl : GameRoom {
     }
 
     internal fun resetRuntimeState() {
+        pendingProtectedStart?.cancel()
+        pendingProtectedStart = null
         option = RoomOption()
+        setSessionRwppOptions(RwppRoomOptions())
         try {
             gameModes.clear()
         } finally {
@@ -359,7 +509,9 @@ class GameRoomImpl : GameRoom {
             if (isHostServer) network.sendChatCommand("-start")
             return
         }
-        check(getPlayers().all { io.github.rwpp.api.net.packets.ModTransferHost.isReady(it) }) {
+        if (pendingProtectedStart != null) return
+        val options = rwppOptions.value
+        check(getPlayers().all(ModTransferHost::isReady)) {
             "Cannot start while players are downloading mods"
         }
         restoreGeneratedMapSelection()
@@ -391,7 +543,59 @@ class GameRoomImpl : GameRoom {
             // Native gameplay consumes mapName; currentGameMapPath is only the lobby cache.
             network.currentGameMapPath = selectedPath
             network.mapName = if (setup.mapType == GameSetupMapType.savedGame) null else selectedPath
-            network.startGame()
+            if (options.aoiEnabled) {
+                runCatching { validateVisibilityStart() }.onFailure {
+                    sendSystemMessage(it.message ?: AoiText.text("veil.nativeRoom.visibilitySkirmishOnly"))
+                    restoreGeneratedMapSelection()
+                    generatedFile?.let { file -> file.delete(); generatedMaps.remove(file) }
+                    return
+                }
+            }
+            val protectedTerrain = options.aoiEnabled && setup.mapType == GameSetupMapType.customMap
+            val protectedMods = options.hybridSync && AoiUnitCatalog.hasMods(network)
+            if (options.hybridSync && (protectedTerrain || protectedMods)) {
+                val hostNetwork = network
+                val mapPath = selectedPath
+                val originalPath = source.enginePath
+                val modeSnapshot = gameModes.activeModes
+                val job = GameScope.launch(start = CoroutineStart.LAZY) {
+                    var started = false
+                    var preparingMods = protectedMods
+                    try {
+                        AoiUnitCatalog.prepare(hostNetwork)
+                        preparingMods = false
+                        if (protectedTerrain) {
+                            AoiRoomMaps.prepare(hostNetwork, originalPath) { generatedFile?.inputStream() ?: source.openInputStream() }
+                        }
+                        check(hostNetwork === network && network.currentGameMapPath == mapPath && network.mapName == mapPath &&
+                            gameModes.activeModes == modeSnapshot && rwppOptions.value == options &&
+                            getPlayers().all(ModTransferHost::isReady)
+                        ) {
+                            "The map or room settings changed during preparation"
+                        }
+                        hostNetwork.startGame()
+                        started = hostNetwork.gameStarted
+                    } catch (failure: TimeoutCancellationException) {
+                        sendSystemMessage(AoiText.text(if (preparingMods) "veil.nativeRoom.modCatalogTimeout" else "veil.nativeRoom.terrainTimeout"))
+                    } catch (failure: CancellationException) {
+                        throw failure
+                    } catch (failure: Exception) {
+                        sendSystemMessage(AoiText.text(if (preparingMods) "veil.nativeRoom.modCatalogFailure" else "veil.nativeRoom.terrainFailure", failure.message))
+                    } finally {
+                        if (pendingProtectedStart === currentCoroutineContext()[Job]) {
+                            pendingProtectedStart = null
+                            if (!started) {
+                                AoiRoomMaps.reset()
+                                AoiUnitCatalog.clearHost()
+                                if (generatedSelection?.generatedPath == mapPath) restoreGeneratedMapSelection()
+                                generatedFile?.let { it.delete(); generatedMaps.remove(it) }
+                            }
+                        }
+                    }
+                }
+                pendingProtectedStart = job
+                job.start()
+            } else network.startGame()
         } catch (failure: Throwable) {
             restoreGeneratedMapSelection()
             generatedFile?.let { file -> file.delete(); generatedMaps.remove(file) }

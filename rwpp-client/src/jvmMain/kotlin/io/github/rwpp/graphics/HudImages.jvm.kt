@@ -11,6 +11,10 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import com.corrodinggames.rts.gameFramework.render.BitmapOrTexture
 import io.github.rwpp.graphics.*
+import org.newdawn.slick.opengl.pbuffer.FBOGraphics
+import org.newdawn.slick.opengl.pbuffer.GraphicsFactory
+
+internal actual fun nativeHudCanvasAvailable(): Boolean = GraphicsFactory.usingFBO()
 
 internal actual fun prepareHudTexture(texture: BitmapOrTexture) {
     SkiaNativeTextures.image(texture)
@@ -33,11 +37,15 @@ internal actual fun hudImageFromPixels(pixels: IntArray, width: Int, height: Int
 internal actual fun withNativeHudCanvas(draw: (com.corrodinggames.rts.gameFramework.render.GraphicsEngine) -> Unit): ImageBitmap {
     val engine = com.corrodinggames.rts.gameFramework.GameEngine.getInstance()
     check(Thread.holdsLock(engine.renderLock)) { "HUD images require the native render boundary" }
+    check(nativeHudCanvasAvailable()) { "Native HUD image framebuffer unavailable" }
     val original = engine.graphics as com.corrodinggames.rts.java.JavaCanvas
     original.PENDING_syncCanvasPublic()
     val image = original.createImage(96, 96, true)
-    val canvas = original.createBitmapCanvas(image) as com.corrodinggames.rts.java.JavaCanvas
+    var target: com.corrodinggames.rts.java.JavaCanvas? = null
     try {
+        val canvas = original.createBitmapCanvas(image) as com.corrodinggames.rts.java.JavaCanvas
+        target = canvas
+        check(canvas.slickGraphics is FBOGraphics) { "Native HUD image framebuffer unavailable" }
         engine.graphics = canvas
         canvas.setPorterDuffMode(0, android.graphics.PorterDuff.Mode.CLEAR)
         draw(canvas)
@@ -61,7 +69,11 @@ internal actual fun withNativeHudCanvas(draw: (com.corrodinggames.rts.gameFramew
     } finally {
         engine.graphics = original
         try {
-            canvas.PENDING_syncCanvasPublic(); canvas.PENDING_noop_q(); image.disposeBitmap()
+            target?.let {
+                if (it.slickGraphics is FBOGraphics) it.PENDING_syncCanvasPublic()
+                it.PENDING_noop_q()
+            }
+            image.disposeBitmap()
         } finally {
             original.makeCurrent()
         }

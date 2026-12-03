@@ -8,15 +8,16 @@
 package io.github.rwpp.mixin.graphics
 
 import io.github.rwpp.graphics.ActionImages
+import io.github.rwpp.graphics.nativeHudCanvasAvailable
 
 /** drawAllSynchronized owns renderLock through this boundary. */
-@kim.der.asm.api.annotation.AsmMixin("com/corrodinggames/rts/game/RWGameEngine")
+@kim.der.relaycn.asm.api.annotation.AsmMixin("com/corrodinggames/rts/game/RWGameEngine")
 object NativeHudImagesMixin {
-    @kim.der.asm.api.annotation.AsmInject(
+    @kim.der.relaycn.asm.api.annotation.AsmInject(
         method = "drawAll(Lcom/corrodinggames/rts/gameFramework/render/CanvasLike;F)V",
-        target = kim.der.asm.api.annotation.InjectionPoint.RETURN, require = 1
+        target = kim.der.relaycn.asm.api.annotation.InjectionPoint.RETURN, require = 1
     )
-    fun completedFrame(@Suppress("UNUSED_PARAMETER") callback: kim.der.asm.api.annotation.CallbackInfo) {
-        ActionImages.renderPending()
+    fun completedFrame(@Suppress("UNUSED_PARAMETER") callback: kim.der.relaycn.asm.api.annotation.CallbackInfo) {
+        if (nativeHudCanvasAvailable()) ActionImages.renderPending()
     }
 }

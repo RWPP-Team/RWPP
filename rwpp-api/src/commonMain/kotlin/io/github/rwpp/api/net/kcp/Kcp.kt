@@ -76,6 +76,10 @@ class Kcp(
     /** Includes queued and unacknowledged fragments, rather than messages. */
     val pendingSegments: Int get() = sendQueue.size + sendBuffer.size
 
+    /** Whether time alone can trigger output. Check again after send, input or receive. */
+    val needsTimer: Boolean get() = pendingSegments != 0 || acknowledgements.isNotEmpty() ||
+        askWindow || tellWindow || remoteWindow == 0
+
     init {
         require(mtu in (HEADER_SIZE + 1)..65_507)
         require(sendWindow in 1..65_535 && receiveWindow in 1..65_535)
@@ -213,25 +217,31 @@ class Kcp(
         val first = receiveQueue.firstOrNull() ?: return null
         val count = first.fragment + 1
         if (receiveQueue.size < count) return null
-        var length = 0
-        for (index in 0 until count) {
-            val fragment = receiveQueue[index]
-            if (fragment.fragment != count - index - 1 ||
-                length > MAX_MESSAGE_SIZE - fragment.data.size
-            ) {
-                isDead = true
-                return null
-            }
-            length += fragment.data.size
-        }
         val wasFull = receiveQueue.size >= receiveWindow || queuedReceiveBytes >= maxQueuedBytes - mtu
-        val message = ByteArray(length)
-        var offset = 0
-        repeat(count) {
+        val message = if (count == 1) {
+            // input() already copied this segment out of the caller's datagram.
             val segment = receiveQueue.removeFirst()
-            segment.data.copyInto(message, offset)
-            offset += segment.data.size
             queuedReceiveBytes -= segment.cost
+            segment.data
+        } else {
+            var length = 0
+            for (index in 0 until count) {
+                val fragment = receiveQueue[index]
+                if (fragment.fragment != count - index - 1 || length > MAX_MESSAGE_SIZE - fragment.data.size) {
+                    isDead = true
+                    return null
+                }
+                length += fragment.data.size
+            }
+            val joined = ByteArray(length)
+            var offset = 0
+            repeat(count) {
+                val segment = receiveQueue.removeFirst()
+                segment.data.copyInto(joined, offset)
+                offset += segment.data.size
+                queuedReceiveBytes -= segment.cost
+            }
+            joined
         }
         moveReceiveBuffer()
         if (wasFull) tellWindow = true

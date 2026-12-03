@@ -7,6 +7,8 @@
 
 package io.github.rwpp.graphics
 
+import io.github.rwpp.game.camera.ConnectedMapPeriods
+
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -190,7 +192,7 @@ internal data class SelectedVisual(
     val center: Offset, val radius: Float, val hp: Float,
     val shield: Float, val color: Color, val entrance: Float = 0f,
     val selected: Boolean = true, val hovered: Boolean = false, val healthVisible: Boolean = true,
-    val construction: Float = -1f, val secondary: Float = -1f, val shieldVisible: Boolean = shield > 0f,
+    val construction: Float = -1f, val secondary: Float = -1f, val shieldVisible: Boolean = shield > 0f && shield < 1f,
     val glowHighlight: Boolean = false,
     /** Selection brackets follow the native ally/enemy relation, the health fill keeps [color]. */
     val selectionColor: Color = color,
@@ -199,6 +201,12 @@ internal data class SelectedVisual(
     val secondaryRecharging: Boolean = false,
     val trail: Float = hp,
 )
+
+internal data class AeroSelectionMark(
+    val center: Offset, val radius: Float, val color: Color, val emphasized: Boolean,
+)
+
+internal data class AeroSelectionStyle(val accent: Color, val emphasized: Boolean, val observing: Boolean, val replay: Boolean)
 
 internal data class WorldVisuals(
     val selected: List<SelectedVisual> = emptyList(),
@@ -217,13 +225,21 @@ internal data class WorldVisuals(
     val collisionBounds: List<AeroCollisionVisual> = emptyList(),
     val targetLines: List<Pair<Offset, Offset>> = emptyList(),
     val unitGroups: List<AeroUnitGroupVisual> = emptyList(),
-    val bulkSelectionBounds: Rect? = null,
+    val selectionMarks: List<AeroSelectionMark> = emptyList(),
+    val denseSelection: AeroDenseSelectionPlan = AeroDenseSelectionPlan.Empty,
+    val hoveredSelectionIndex: Int = -1,
+    val selectionStyle: AeroSelectionStyle? = null,
+    val trackUnitGroups: Boolean = false,
+    val mapPeriods: ConnectedMapPeriods = ConnectedMapPeriods.Closed,
 ) {
     val hasWorldCanvasEffects: Boolean get() =
-        selected.isNotEmpty() || orders.isNotEmpty() || ranges.isNotEmpty() || damageNumbers.isNotEmpty() ||
-            production.isNotEmpty() || collisionBounds.isNotEmpty() || targetLines.isNotEmpty()
+        ranges.isNotEmpty() || hasWorldCanvasEffectsBesidesRanges
+    val hasWorldCanvasEffectsBesidesRanges: Boolean get() =
+        selected.isNotEmpty() || orders.isNotEmpty() || damageNumbers.isNotEmpty() ||
+            production.isNotEmpty() || collisionBounds.isNotEmpty() || targetLines.isNotEmpty() ||
+            selectionMarks.isNotEmpty() || unitGroups.isNotEmpty()
     val hasDrawableEffects: Boolean get() =
-        hasWorldCanvasEffects || unitGroups.isNotEmpty() || bulkSelectionBounds != null
+        hasWorldCanvasEffects || selectionStyle != null || trackUnitGroups
 }
 
 internal data class AeroDamageNumber(

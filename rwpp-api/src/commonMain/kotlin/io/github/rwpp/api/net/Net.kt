@@ -65,6 +65,9 @@ interface Net :
      */
     val roomListProvider: MutableMap<String, suspend () -> List<RoomDescription>>
 
+    /** Live room-list protocols, keyed by a server configuration's provider name. */
+    val roomListProtocols: MutableMap<String, RoomListProtocol>
+
     /**
      * The map of room list host protocols, key is the name, value is a lambda that returns the host url of the room list.
      */

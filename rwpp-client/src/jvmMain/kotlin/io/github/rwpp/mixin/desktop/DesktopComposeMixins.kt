@@ -8,7 +8,7 @@
 package io.github.rwpp.mixin.desktop
 
 import io.github.rwpp.ui.DesktopComposeRuntime
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 
 @AsmMixin("com/corrodinggames/rts/java/SlickMainGame")
 object DesktopComposeMixin {

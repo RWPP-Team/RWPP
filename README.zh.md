@@ -1,6 +1,6 @@
 <h1 align="center">RWPP</h1>
 
-<p align="center">Rusted Warfare 的多平台客户端与无界面服务端。</p>
+<p align="center">Rusted Warfare 的多平台客户端。</p>
 
 <div align="center"><img alt="RWPP" src="./rwpp-client/src/commonMain/composeResources/drawable/logo.png" width="100"></div>
 
@@ -20,29 +20,30 @@
 
 ## 简介
 
-RWPP 为《铁锈战争》提供桌面和 Android 上的 Aero 客户端，以及无界面服务端。两者都以 [RWML](https://github.com/RWPP-Team/RWML) 扩展的形式运行。
+RWPP 为《铁锈战争》提供桌面和 Android 上的 Aero 客户端，并以 [RWML](https://github.com/RWPP-Team/RWML) 扩展的形式运行。
 
 | 模块 | 职责 |
 |------|------|
 | `rwpp-api` | 共用的游戏与扩展接口 |
 | `rwpp-client` | Aero 界面、可配置的 HUD、多人房间工具与回放浏览 |
-| `rwpp-server` | 支持控制台与扩展加载的无界面服务端 |
+
+开房及玩法扩展开发见 [RWPP 专有房间与 AOI](docs/rwpp-room-features.md)。
 
 ## 安装
 
-1. 安装 [RWML 1.0.3 或更新版本](https://github.com/RWPP-Team/RWML/releases/latest)。
-2. 从 [RWPP 最新发布页](https://github.com/RWPP-Team/RWPP/releases/latest) 下载对应平台的扩展包并导入 RWML。
-3. 重启游戏。分别导入 JAR 时，API 与客户端须来自同一个发行版本。
+1. 安装[支持分包下载的 RWML](https://github.com/RWPP-Team/RWML/releases/latest)。
+2. 打开 RWML 扩展浏览页并安装 RWPP。RWML 会下载 API、客户端和当前平台所需的库。
+3. 重启游戏。
 
 [安装教程](https://rwpp-team.top/rwpp/install/)
 
 ## 使用
 
-在「设置 → 客户端」调整游戏选项，在「扩展」查看已加载扩展的设置，在「资源浏览器」查找模组与地图。[功能说明](https://rwpp-team.top/rwpp/features/) · [服务端指南](rwpp-server/README.md)
+在「设置 → 客户端」调整游戏选项，在「扩展」查看已加载扩展的设置，在「资源浏览器」查找模组与地图。[功能说明](https://rwpp-team.top/rwpp/features/)
 
 ## 本地构建
 
-配置 JDK 25 和 Android SDK 后运行 `./gradlew build`（Windows 使用 `.\gradlew.bat build`）。扩展包和校验文件位于 `build/release-assets`。只构建发布文件可运行 `./gradlew :releasePackages`。
+配置 JDK 25 后，日常桌面构建使用 `./gradlew :verifyJvmExtensionPack`。配置 Android SDK 后，`./gradlew :releasePackages` 将分包和校验文件放入 `build/release-assets`。可用 `-PrwmlVersion=…` 切换到兼容的 RWML 版本。
 
 ## 扩展开发
 

@@ -15,8 +15,10 @@ import com.corrodinggames.rts.gameFramework.network.GameSetupMapType
 import io.github.rwpp.api.command.GameCommandRuntime
 import io.github.rwpp.api.game.map.GameMap
 import io.github.rwpp.api.game.mode.GameModeSession
+import io.github.rwpp.api.game.mode.RoomFeatureSession
 import io.github.rwpp.api.game.team.TeamMode
 import io.github.rwpp.api.map.XMLMap
+import kotlinx.coroutines.flow.StateFlow
 
 interface GameRoom {
     var maxPlayerCount: Int
@@ -43,6 +45,26 @@ interface GameRoom {
 
     /** Independently composable gameplay rules owned by this room. */
     val gameModes: GameModeSession
+    val features: RoomFeatureSession? get() = null
+
+    /** Host-owned settings, mirrored on compatible guests. */
+    val rwppOptions: StateFlow<RwppRoomOptions> get() = ordinaryRwppRoomOptions
+
+    /** Changes the AOI setting in the lobby of an exclusive room. */
+    fun setAoiEnabled(enabled: Boolean) {
+        throw UnsupportedOperationException("AOI hosting is unavailable")
+    }
+
+    fun enableRcnRwppMode() {
+        throw UnsupportedOperationException("RWPP relay hosting is unavailable")
+    }
+
+    val canConfigureScriptedInputLimit: Boolean get() = false
+
+    /** Enables match-scoped input moderation before this client hosts a networked match. */
+    fun setScriptedInputLimit(enabled: Boolean) {
+        throw UnsupportedOperationException("Input moderation is unavailable")
+    }
 
     @Deprecated("Use gameModes.replace(GameSpeedMode(multiplier)).")
     var gameSpeed: Float
@@ -50,6 +72,12 @@ interface GameRoom {
     @Deprecated("Use gameModes.activate(MapTransformMode(id, transformer)).")
     var gameMapTransformer: ((XMLMap) -> Unit)?
     var option: RoomOption
+    val advertisedRoomOptions: StateFlow<RoomOption> get() = defaultAdvertisedRoomOptions
+
+    /** Advertises mod transfer to clients that subsequently join this lobby. */
+    fun setModTransferEnabled(enabled: Boolean, allModsSize: Int = 0) {
+        throw UnsupportedOperationException("Mod transfer hosting is unavailable")
+    }
     val isConnecting: Boolean
 
     fun getPlayers(): List<Team>

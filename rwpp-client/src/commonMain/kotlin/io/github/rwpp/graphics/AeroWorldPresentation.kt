@@ -9,8 +9,14 @@ package io.github.rwpp.graphics
 
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
+import io.github.rwpp.game.camera.ConnectedMapPeriods
+import io.github.rwpp.game.camera.connectedMapPeriods
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import com.corrodinggames.rts.game.Team
+import com.corrodinggames.rts.game.units.OrderableUnit
 import com.corrodinggames.rts.gameFramework.GameEngine
+import io.github.rwpp.game.hud.NativeHudGroups
 import io.github.rwpp.ui.requestWorldPresentationFrame
 import java.util.*
 import java.util.concurrent.CopyOnWriteArrayList
@@ -62,7 +68,16 @@ internal class AeroWorldPresentation {
     @Volatile
     private var samples: Samples? = null
     val frame = mutableStateOf<WorldVisuals?>(null)
-    val selectionOverlay = mutableStateOf<AeroSelectionOverlayFrame?>(null)
+    private val groupClusters = AeroUnitGroupClusters()
+    private var trackingGroups = false
+    private var selectionFrame: List<AeroSelectionMark> = emptyList()
+    private val selectionScratch = ArrayList<AeroSelectionMark>()
+    private var hoveredSelectionIndex = -1
+    private val denseSelection = AeroDenseSelection()
+    private var denseSource: List<AeroSelectionMark>? = null
+    private var denseReferenceSide = 0f
+    private var denseAccent = Color.Unspecified
+    private var densePlan = AeroDenseSelectionPlan.Empty
 
     private data class CapturedUnitVisual(val sampled: SelectedVisual, val presented: SelectedVisual)
     private data class CapturedRangeState(val x: Float, val y: Float, val visible: Boolean)
@@ -120,9 +135,8 @@ internal class AeroWorldPresentation {
     }
 
     fun clear() {
-        if (samples == null && frame.value == null && selectionOverlay.value == null) return
+        if (samples == null && frame.value == null) return
         samples = null; frame.value = null
-        selectionOverlay.value = null
         // clear() can be called by Compose disposal while capture() runs on the native draw
         // thread. Let that single writer reset its own scratch state on its next capture.
         resetCapturedCache = true
@@ -132,12 +146,16 @@ internal class AeroWorldPresentation {
         if (!resetCapturedCache) return
         unitSource = null; unitVisuals.clear(); selectedScratch.clear(); selectedFrame = emptyList()
         rangeSource = null; rangeViewer = null; rangeStates.clear(); rangeFrame = emptyList()
+        groupClusters.clear(); trackingGroups = false
+        selectionScratch.clear(); selectionFrame = emptyList()
+        hoveredSelectionIndex = -1
+        denseSource = null; densePlan = AeroDenseSelectionPlan.Empty
         resetCapturedCache = false
     }
 
     private fun captureUnits(
         source: List<Pair<GameUnit, SelectedVisual>>,
-        world: NativeWorldFrame
+        world: NativeWorldFrame,
     ): List<SelectedVisual> {
         if (unitSource !== source) {
             unitSource = source
@@ -155,17 +173,19 @@ internal class AeroWorldPresentation {
             ) continue
             val center = Offset(unit.x, unit.y - unit.height)
             val selected = visual.selected && unit.selected
+            val shieldVisible = visual.shieldVisible && unit.maxShield > 0f && unit.shield < unit.maxShield
             val barRadius = unit.radius
             val barScaledDown = unit.drawnScaledDown
             val previous = unitVisuals[unit]
             val presented = if (previous != null && previous.sampled === visual &&
                 previous.presented.center == center && previous.presented.selected == selected &&
-                previous.presented.barRadius == barRadius && previous.presented.barScaledDown == barScaledDown
+                previous.presented.barRadius == barRadius && previous.presented.barScaledDown == barScaledDown &&
+                previous.presented.shieldVisible == shieldVisible
             ) {
                 previous.presented
             } else {
                 visual.copy(
-                    center = center, selected = selected,
+                    center = center, selected = selected, shieldVisible = shieldVisible,
                     barRadius = barRadius, barScaledDown = barScaledDown
                 ).also { unitVisuals[unit] = CapturedUnitVisual(visual, it) }
             }
@@ -213,6 +233,83 @@ internal class AeroWorldPresentation {
         return rangeFrame
     }
 
+    private fun captureGroups(world: NativeWorldFrame, view: Rect?, enabled: Boolean): List<AeroUnitGroupVisual> {
+        if (!enabled || view == null) {
+            if (trackingGroups) groupClusters.clear()
+            trackingGroups = false
+            return emptyList()
+        }
+        trackingGroups = true
+        val engine = world.engine
+        val area = view.inflate(AERO_GROUP_MERGE_RANGE + 26f)
+        groupClusters.beginFrame()
+        NativeHudGroups.forEachMember(engine) { number, unit ->
+            if (unit !is OrderableUnit || unit.dead || unit.transportedBy != null) return@forEachMember
+            val x = unit.x
+            val y = unit.y - unit.height
+            if (x < area.left || x > area.right || y < area.top || y > area.bottom ||
+                !nativeUnitVisibleInFrame(world, unit) || !engine.interfaceEngine.canPlayerControlUnit(unit)
+            ) return@forEachMember
+            val radius = if (unit.radius.isFinite()) unit.radius.coerceIn(6f, 26f) else 6f
+            groupClusters.add(number, x, y, radius)
+        }
+        return groupClusters.build()
+    }
+
+    private fun captureSelection(
+        world: NativeWorldFrame, source: Samples, periods: ConnectedMapPeriods, centerOfView: Offset,
+    ): List<AeroSelectionMark> {
+        val style = source.frame.selectionStyle
+        val engine = world.engine
+        val selection = engine.interfaceEngine.selectedUnits
+        hoveredSelectionIndex = -1
+        if (style == null || selection.isEmpty()) {
+            selectionFrame = emptyList()
+            return selectionFrame
+        }
+        val hovered = source.units.firstOrNull { it.second.hovered }?.first
+        selectionScratch.clear()
+        var changed = false
+        for (entry in selection) {
+            val unit = entry as? GameUnit ?: continue
+            if (!unit.selected || unit.dead || unit.transportedBy != null) continue
+            val radius = unit.selectionRadius.coerceAtLeast(8f)
+            val y = unit.y - unit.height
+            if (!radius.isFinite() || !y.isFinite() || !nativeUnitVisibleInFrame(world, unit)) continue
+            val center = periods.imageNear(Offset(unit.x, y), centerOfView)
+            val color = aeroSelectionHighlightColor(
+                unit.team === engine.playerTeam, unit.team.isEnemy(world.viewer), style.observing, style.replay, style.accent
+            )
+            if (unit === hovered) hoveredSelectionIndex = selectionScratch.size
+            val previous = selectionFrame.getOrNull(selectionScratch.size)
+            if (previous != null && previous.center == center && previous.radius == radius &&
+                previous.color == color && previous.emphasized == style.emphasized
+            ) selectionScratch += previous else {
+                selectionScratch += AeroSelectionMark(center, radius, color, style.emphasized)
+                changed = true
+            }
+        }
+        if (changed || selectionScratch.size != selectionFrame.size) selectionFrame = selectionScratch.toList()
+        return selectionFrame
+    }
+
+    private fun captureDenseSelection(
+        world: NativeWorldFrame, marks: List<AeroSelectionMark>, style: AeroSelectionStyle?,
+    ): AeroDenseSelectionPlan {
+        val map = world.map
+        val referenceSide = aeroDenseSelectionReferenceSide(
+            map.tileWidth.toFloat() * map.mapWidthInTiles, map.tileHeight.toFloat() * map.mapHeightInTiles,
+        )
+        val accent = style?.accent ?: Color.Unspecified
+        if (denseSource !== marks || denseReferenceSide != referenceSide || denseAccent != accent) {
+            denseSource = marks
+            denseReferenceSide = referenceSide
+            denseAccent = accent
+            densePlan = denseSelection.layout(marks, referenceSide, accent, densePlan)
+        }
+        return densePlan
+    }
+
     fun capture(engine: GameEngine) {
         // Do not even lock an engine that has already been replaced by the host.
         if (GameEngine.getInstance() !== engine) {
@@ -233,25 +330,22 @@ internal class AeroWorldPresentation {
             val width = engine.screenWidth.coerceAtLeast(1f)
             val height = engine.screenHeight.coerceAtLeast(1f)
             val zoom = engine.zoomScale
-            val groups = source.frame.unitGroups
-            val bounds = source.frame.bulkSelectionBounds
-            val previous = selectionOverlay.value
-            if (groups.isEmpty() && bounds == null) {
-                if (previous != null) selectionOverlay.value = null
-            } else if (previous == null || previous.groups !== groups || previous.camera != camera ||
-                previous.width != width || previous.height != height || previous.zoom != zoom ||
-                previous.gameAreaWidth != engine.gameAreaWidth || previous.selectionBounds != bounds
-            ) {
-                selectionOverlay.value = AeroSelectionOverlayFrame(
-                    groups, camera, zoom, width, height, engine.gameAreaWidth, bounds,
-                )
-            }
+            val view = if (zoom.isFinite() && zoom > 0f) Rect(
+                camera.x, camera.y, camera.x + engine.gameAreaWidth / zoom, camera.y + height / zoom
+            ) else null
             val selected = captureUnits(source.units, world)
             val ranges = captureRanges(source.ranges, world)
+            val periods = connectedMapPeriods(engine)
+            val selectionMarks = captureSelection(world, source, periods, view?.center ?: camera)
             frame.value = source.frame.copy(
                 selected = selected, ranges = ranges,
+                unitGroups = captureGroups(world, view, source.frame.trackUnitGroups),
+                selectionMarks = selectionMarks,
+                denseSelection = captureDenseSelection(world, selectionMarks, source.frame.selectionStyle),
+                hoveredSelectionIndex = hoveredSelectionIndex,
                 camera = camera, zoom = zoom, width = width, height = height,
-                phase = if (source.frame.orders.isNotEmpty() || ranges.isNotEmpty()) {
+                mapPeriods = periods,
+                phase = if (source.frame.orders.isNotEmpty()) {
                     (System.nanoTime() % 2_000_000_000L) / 2_000_000_000f
                 } else 0f
             )
@@ -261,7 +355,7 @@ internal class AeroWorldPresentation {
 
 }
 
-/** No world scans: only already sampled visible units/ranges are followed in the render phase. */
+/** Follow tracked effects, selected units and native group members without scanning the world. */
 internal object NativeWorldPresentation {
     private val listeners = CopyOnWriteArrayList<AeroWorldPresentation>()
     fun register(presentation: AeroWorldPresentation): AutoCloseable {

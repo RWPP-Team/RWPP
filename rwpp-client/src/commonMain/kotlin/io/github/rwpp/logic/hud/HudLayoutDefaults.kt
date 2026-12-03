@@ -9,44 +9,77 @@ package io.github.rwpp.logic.hud
 
 import io.github.rwpp.config.HudComponentData
 import io.github.rwpp.config.HudComponentDataList
+import kotlin.math.abs
 
-/** Upgrade the previously empty layout once; preserve custom layouts and later explicit native-HUD choices. */
+internal fun defaultHudComponents(): List<HudComponentData> = listOf(
+    HudComponentData("hud_console_vertical", 0f, 0f, relativeX = 1f, relativeY = 0f),
+    HudComponentData("telemetry", 0f, 0f, relativeX = 1f, relativeY = 0f, dockToConsole = true),
+) + defaultHudMessages() + defaultObserverHud()
+
+private fun defaultObserverHud() =
+    HudComponentData("observer_statistics", 0f, 0f, relativeX = 0.70f, relativeY = 0.16f)
+
+private fun defaultHudMessages() = listOf(
+    HudComponentData("chat", 0f, 0f, relativeX = 0.02f, relativeY = 0.28f),
+    HudComponentData("events", 0f, 0f, relativeX = 0.5f, relativeY = 0.10f),
+)
+
+private val previousDefaultAnchors = mapOf(
+    "hud_console_vertical" to (1f to 0f),
+    "telemetry" to (0.06f to 0.01f),
+    "chat" to (0.02f to 0.28f),
+    "events" to (0.5f to 0.10f),
+    "quick_selection" to (0.02f to 0.98f),
+    "unit_groups" to (0.48f to 0.98f),
+    "observer_statistics" to (0.70f to 0.16f),
+)
+
+private val separatelySeededHudIds = setOf("sandbox_editor", "survival_wave", "touch_selection_controls")
+private val consoleAndStatusAnchors = mapOf("hud_console_vertical" to (1f to 0f), "telemetry" to (1f to 0f))
+private val messageHudAnchors = consoleAndStatusAnchors + previousDefaultAnchors.filterKeys { it == "chat" || it == "events" }
+
+/** Recognize the original stock layout by all of its anchors and scales. */
+private fun isPreviousDefault(components: List<HudComponentData>): Boolean =
+    components.map { it.id }.sorted() == previousDefaultAnchors.keys.sorted() && components.all { component ->
+        val (x, y) = previousDefaultAnchors.getValue(component.id)
+        val actualX = component.relativeX ?: return@all false
+        val actualY = component.relativeY ?: return@all false
+        val atDefaultX = abs(actualX - x) < 0.0001f || (component.id == "telemetry" && abs(actualX - 0.02f) < 0.0001f)
+        component.scale == 1f && !component.dockToConsole && atDefaultX && abs(actualY - y) < 0.0001f
+    }
+
+private fun matchesDockedDefault(components: List<HudComponentData>, anchors: Map<String, Pair<Float, Float>>): Boolean =
+    components.map { it.id }.sorted() == anchors.keys.sorted() && components.all { component ->
+        val (x, y) = anchors.getValue(component.id)
+        component.scale == 1f && component.dockToConsole == (component.id == "telemetry") &&
+            abs((component.relativeX ?: return@all false) - x) < 0.0001f &&
+            abs((component.relativeY ?: return@all false) - y) < 0.0001f
+    }
+
+/** Fill a new layout or update the previous stock layout. */
 internal fun initializeDefaultHud(layout: HudComponentDataList) {
-    // An existing layout belongs to a returning player. Never re-add the touch panel there, even
-    // though the one-time marker did not exist in older builds.
-    val returningPlayer = layout.defaultsInitialized
-    if (!layout.defaultsInitialized && layout.hudComponentDataList.isEmpty()) {
-        layout.hudComponentDataList.addAll(
-            listOf(
-                HudComponentData("hud_console_vertical", 0f, 0f, relativeX = 1f, relativeY = 0f),
-                HudComponentData("telemetry", 0f, 0f, relativeX = 0.06f, relativeY = 0.01f),
-                HudComponentData("chat", 0f, 0f, relativeX = 0.02f, relativeY = 0.28f),
-                HudComponentData("events", 0f, 0f, relativeX = 0.5f, relativeY = 0.10f),
-            )
-        )
+    val components = layout.hudComponentDataList
+    val standard = components.filterNot { it.id in separatelySeededHudIds }
+    val oldDefault = !layout.modeDefaultsInitialized && isPreviousDefault(standard)
+    val consoleAndStatusDefault = matchesDockedDefault(standard, consoleAndStatusAnchors)
+    val restoreObserver = !layout.modeDefaultsInitialized &&
+        (matchesDockedDefault(standard, messageHudAnchors) || (consoleAndStatusDefault && !layout.messageDefaultsInitialized))
+    when {
+        !layout.defaultsInitialized && components.isEmpty() -> components.addAll(defaultHudComponents())
+        oldDefault -> {
+            components.removeAll { it.id !in separatelySeededHudIds }
+            components.addAll(defaultHudComponents())
+        }
+        else -> {
+            if (!layout.messageDefaultsInitialized && consoleAndStatusDefault) components.addAll(defaultHudMessages())
+            if (restoreObserver) components.add(defaultObserverHud())
+        }
+    }
+    // Preserve a returning player's touch layout, except when upgrading an unedited stock layout.
+    if (!layout.modeDefaultsInitialized && layout.defaultsInitialized && !oldDefault && !restoreObserver) {
+        layout.touchControlsInitialized = true
     }
     layout.defaultsInitialized = true
-    if (!layout.selectionPanelsInitialized && layout.hudComponentDataList.any { it.id == "hud_console_vertical" }) {
-        for ((id, x) in listOf("quick_selection" to 0.02f, "unit_groups" to 0.48f)) {
-            if (layout.hudComponentDataList.none { it.id == id }) {
-                layout.hudComponentDataList.add(HudComponentData(id, 0f, 0f, relativeX = x, relativeY = 0.98f))
-            }
-        }
-    }
-    layout.selectionPanelsInitialized = true
-    if (!layout.observerStatisticsInitialized && layout.hudComponentDataList.any { it.id == "hud_console_vertical" }) {
-        if (layout.hudComponentDataList.none { it.id == "observer_statistics" }) {
-            layout.hudComponentDataList.add(
-                HudComponentData(
-                    "observer_statistics",
-                    0f,
-                    0f,
-                    relativeX = 0.70f,
-                    relativeY = 0.16f
-                )
-            )
-        }
-    }
-    layout.observerStatisticsInitialized = true
-    if (returningPlayer) layout.touchControlsInitialized = true
+    layout.messageDefaultsInitialized = true
+    layout.modeDefaultsInitialized = true
 }

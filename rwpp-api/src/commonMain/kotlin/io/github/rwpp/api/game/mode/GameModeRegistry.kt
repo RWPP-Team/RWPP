@@ -9,6 +9,7 @@ package io.github.rwpp.api.game.mode
 
 import io.github.rwpp.api.event.EventOwner
 import io.github.rwpp.api.game.GameRoom
+import io.github.rwpp.api.game.map.MapEdges
 import java.util.concurrent.ConcurrentHashMap
 
 /** Thread-safe registry of definitions used to resolve mode IDs and dependencies. */
@@ -50,6 +51,9 @@ object GameModes {
     val registry: GameModeRegistry = GameModeRegistry().apply {
         register(SkirmishGameMode())
         register(SurvivalGameMode())
+        register(ConnectedMapMode(MapEdges.Horizontal, "horizontal", "Connected Map (Left/Right)"))
+        register(ConnectedMapMode(MapEdges.Vertical, "vertical", "Connected Map (Top/Bottom)"))
+        register(ConnectedMapMode(MapEdges.Both, "both", "Connected Map (Both Axes)"))
     }
 
     /** Registers an extension or application mode in the shared default registry. */

@@ -9,9 +9,9 @@ package io.github.rwpp.api.mixin.game
 
 import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.api.game.impl.NativeGameFaults
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.Operation
-import kim.der.asm.api.annotation.WrapMethod
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.Operation
+import kim.der.relaycn.asm.api.annotation.WrapMethod
 
 /** The native synchronized frame unwinds its locks before recovery handles the failure. */
 @AsmMixin("com/corrodinggames/rts/game/RWGameEngine")

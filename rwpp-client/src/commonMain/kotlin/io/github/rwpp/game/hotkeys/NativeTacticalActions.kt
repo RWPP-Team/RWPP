@@ -7,6 +7,7 @@
 
 package io.github.rwpp.game.hotkeys
 
+import io.github.rwpp.api.game.impl.RwppCommandOperation
 import com.corrodinggames.rts.game.units.OrderableUnit
 import com.corrodinggames.rts.game.units.WaypointType
 import com.corrodinggames.rts.game.units.custom.CustomUnit
@@ -111,7 +112,7 @@ internal object NativeTacticalActions {
         }
         val assignments = assignTransportSeats(spaces, candidates)
         val passengerById = passengers.associateBy { it.id }
-        assignments.groupBy { it.carrierId }.forEach { (carrierId, group) ->
+        val commands = assignments.groupBy { it.carrierId }.map { (carrierId, group) ->
             val carrier = carrierById.getValue(carrierId)
             val command = ui.getPlayerCommand()
             group.forEach { assignment ->
@@ -120,7 +121,9 @@ internal object NativeTacticalActions {
                 pendingSeats[passenger.id] = PendingSeat(passenger, carrier, now)
             }
             command.setLoadWaypoint(carrier)
+            command
         }
+        commands.chunked(RwppCommandOperation.TransportLoad.maxOrders).forEach(RwppCommandOperation.TransportLoad::track)
         ui.showImportantScreenMessage(
             readI18n(
                 "rwpp.tactical.loadResult", assignments.size,

@@ -9,9 +9,9 @@ package io.github.rwpp.api.mixin.event
 
 import com.corrodinggames.rts.gameFramework.render.CanvasLike
 import io.github.rwpp.api.event.hooks.publishNativeDrawFrame
-import kim.der.asm.api.annotation.AsmInject
-import kim.der.asm.api.annotation.AsmMixin
-import kim.der.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.AsmInject
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
 
 @AsmMixin("com/corrodinggames/rts/game/RWGameEngine")
 object DrawEventMixin {

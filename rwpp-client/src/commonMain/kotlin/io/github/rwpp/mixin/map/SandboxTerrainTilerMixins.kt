@@ -13,7 +13,7 @@ import com.corrodinggames.rts.game.map.MapTile
 import com.corrodinggames.rts.game.units.TerrainType
 import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.game.map.TerrainTilerWriteCapture
-import kim.der.asm.api.annotation.*
+import kim.der.relaycn.asm.api.annotation.*
 
 private const val TERRAIN_TILER_CLASS = "com/corrodinggames/rts/game/units/TerrainTiler"
 private const val TERRAIN_LAYER_SET_TILE =
