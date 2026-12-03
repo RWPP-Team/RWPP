@@ -73,6 +73,33 @@ jobs:
           fi
           test -f "$platforms/android-37/android.jar"
       - uses: gradle/actions/setup-gradle@v4
+      - name: Check whether the preview's RWML dependency is available
+        if: github.event.release.prerelease
+        id: preview-rwml
+        env:
+          RWML_VERSION: ${{ vars.RWML_VERSION }}
+        run: |
+          set -euo pipefail
+          version="${RWML_VERSION:-$(python3 -c 'import tomllib; print(tomllib.load(open("gradle/libs.versions.toml", "rb"))["versions"]["rwml-core"])')}"
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if ! curl --fail --silent --head --max-time 15 \
+              "https://repo.maven.apache.org/maven2/io/github/rwpp-team/rwml-core/$version/rwml-core-$version.pom" >/dev/null; then
+            echo 'build=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Check out the matching RWML release while Maven Central syncs
+        if: steps.preview-rwml.outputs.build == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: RWPP-Team/RWML
+          ref: refs/tags/${{ steps.preview-rwml.outputs.version }}
+          path: .preview-rwml
+          persist-credentials: false
+      - name: Build RWML Core for this preview job
+        if: steps.preview-rwml.outputs.build == 'true'
+        run: |
+          sdkmanager 'platforms;android-36'
+          ./.preview-rwml/gradlew -p .preview-rwml :core:publishToMavenLocal
       - name: Verify the standalone packs and stage the split release
         if: '!github.event.release.prerelease'
         env:
