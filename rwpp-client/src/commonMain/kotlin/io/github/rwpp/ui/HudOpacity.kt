@@ -7,7 +7,6 @@
 
 package io.github.rwpp.ui
 
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.setValue
@@ -52,13 +51,3 @@ internal val LocalPanelAlphaOverride = staticCompositionLocalOf<Float?> { null }
 /** Slider offset from the designed look; callable from draw scopes, which cannot read locals. */
 internal fun hudPanelAlpha(designed: Float): Float =
     (designed + HudOpacity.value - DEFAULT_HUD_PANEL_OPACITY).coerceIn(0.05f, 1f)
-
-/**
- * Same shift for composables, but a surrounding [LocalPanelAlphaOverride] wins. The setting exists
- * for surfaces over terrain; a modal must stay readable whatever the slider says.
- */
-@Composable
-internal fun scopedPanelAlpha(designed: Float): Float {
-    val override = LocalPanelAlphaOverride.current
-    return override?.coerceIn(0.05f, 1f) ?: hudPanelAlpha(designed)
-}

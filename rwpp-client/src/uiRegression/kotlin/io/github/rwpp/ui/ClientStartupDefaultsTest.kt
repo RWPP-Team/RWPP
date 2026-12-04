@@ -5,6 +5,7 @@ import io.github.rwpp.config.HudComponentData
 import io.github.rwpp.config.HudComponentDataList
 import io.github.rwpp.config.Settings
 import io.github.rwpp.logic.hud.initializeDefaultHud
+import io.github.rwpp.logic.hud.REPLAY_CONTROLS_HUD_ID
 import io.github.rwpp.screen.Screen
 import io.github.rwpp.screen.ScreenNavigator
 import io.github.rwpp.sound.Sounds
@@ -12,7 +13,19 @@ import org.koin.dsl.koinApplication
 import kotlin.test.*
 
 class ClientStartupDefaultsTest {
-    private val defaultHudIds = listOf("hud_console_vertical", "telemetry", "chat", "events", "observer_statistics")
+    private val defaultHudIds = listOf("hud_console_vertical", "telemetry", "chat", "events", "observer_statistics", REPLAY_CONTROLS_HUD_ID)
+
+    @Test
+    fun replayControlsAreSeededOnceAtTheirPreviousPosition() {
+        val layout = HudComponentDataList(defaultsInitialized = true, modeDefaultsInitialized = true)
+        initializeDefaultHud(layout)
+        val controls = layout.hudComponentDataList.single { it.id == REPLAY_CONTROLS_HUD_ID }
+        assertEquals(8f, controls.xDp)
+        assertEquals(52f, controls.yDp)
+        layout.hudComponentDataList.remove(controls)
+        initializeDefaultHud(layout)
+        assertTrue(layout.hudComponentDataList.none { it.id == REPLAY_CONTROLS_HUD_ID })
+    }
 
     @Test
     fun emptyLegacyHudGetsUsableAeroControlsOnce() {
@@ -35,7 +48,7 @@ class ClientStartupDefaultsTest {
         val layout = HudComponentDataList(mutableListOf(component))
         val settings = Settings(hideOriginalHud = false)
         initializeDefaultHud(layout)
-        assertEquals(listOf(component), layout.hudComponentDataList)
+        assertEquals(listOf(component), layout.hudComponentDataList.filterNot { it.id == REPLAY_CONTROLS_HUD_ID })
         assertFalse(settings.hideOriginalHud)
     }
 
@@ -45,7 +58,7 @@ class ClientStartupDefaultsTest {
         val layout = HudComponentDataList(mutableListOf(console), defaultsInitialized = true)
         initializeDefaultHud(layout)
         initializeDefaultHud(layout)
-        assertSame(console, layout.hudComponentDataList.single())
+        assertSame(console, layout.hudComponentDataList.single { it.id != REPLAY_CONTROLS_HUD_ID })
     }
 
     @Test
@@ -65,7 +78,7 @@ class ClientStartupDefaultsTest {
 
         val custom = HudComponentDataList(mutableListOf(console.copy(relativeY = 0.2f), status), defaultsInitialized = true)
         initializeDefaultHud(custom)
-        assertEquals(listOf("hud_console_vertical", "telemetry"), custom.hudComponentDataList.map { it.id })
+        assertEquals(listOf("hud_console_vertical", "telemetry", REPLAY_CONTROLS_HUD_ID), custom.hudComponentDataList.map { it.id })
     }
 
     @Test
@@ -107,7 +120,7 @@ class ClientStartupDefaultsTest {
         val customized = HudComponentDataList(oldComponents.toMutableList(), defaultsInitialized = true)
         customized.hudComponentDataList.first { it.id == "chat" }.scale = 1.25f
         initializeDefaultHud(customized)
-        assertEquals(oldComponents, customized.hudComponentDataList)
+        assertEquals(oldComponents, customized.hudComponentDataList.filterNot { it.id == REPLAY_CONTROLS_HUD_ID })
     }
 
     private class TestScreen : Screen {

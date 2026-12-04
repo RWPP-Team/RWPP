@@ -30,7 +30,9 @@ class GameEventRegistration : Initialization {
         GlobalEventChannel.filter(PlayerJoinEvent::class).subscribeAlways(owner) { event ->
             GameScope.launch {
                 val room = appKoin.get<Game>().gameRoom
-                room.teamMode?.onPlayerJoin(room, event.player)
+                if (GameEngine.getInstance()?.networkEngine?.gameStarted != true) {
+                    room.teamMode?.onPlayerJoin(room, event.player)
+                }
             }
         }
 

@@ -7,7 +7,7 @@
 
 rootProject.name = "RWPP"
 
-include(":rwpp-api", ":rwpp-client")
+include(":rwpp-api", ":rwpp-client", ":rwpp-late-join")
 
 pluginManagement {
     resolutionStrategy {

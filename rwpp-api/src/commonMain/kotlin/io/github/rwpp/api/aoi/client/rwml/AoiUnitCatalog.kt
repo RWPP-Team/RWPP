@@ -108,7 +108,7 @@ internal object AoiUnitCatalog {
             false -> error(AoiText.text("veil.nativeRoom.modCatalogRejected", peer.player?.name.orEmpty()))
             null -> Unit
         }
-        if (RwppRoomProtocol.isAdmitted(peer) && net.supportsPayload(peer, offer) && checking.offered.add(peer)) {
+        if (RwppRoomProtocol.eligiblePeer(GameEngine.getInstance().networkEngine, peer) && net.supportsPayload(peer, offer) && checking.offered.add(peer)) {
             try {
                 net.sendPayloadToClient(peer, offer, checking.catalog.digest)
             } catch (failure: Exception) {

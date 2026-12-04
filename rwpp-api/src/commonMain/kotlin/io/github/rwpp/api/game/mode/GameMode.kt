@@ -23,8 +23,8 @@ enum class GameModeKind { BASE, MODIFIER }
 
 /**
  * A mode definition. Requirements are activated before the mode; conflicts are checked against
- * both active modes and each other. Independent modes are ordered by [order], then by activation
- * order. Lower values run first when applying map transforms.
+ * both active modes and each other, even when only one mode declares a conflict. Independent
+ * modes are ordered by [order], then by selection order. Lower values run first.
  */
 interface GameMode : KoinComponent {
     override fun getKoin(): Koin = appKoin
@@ -44,6 +44,12 @@ interface GameMode : KoinComponent {
     val order: Int get() = 0
     val requires: Set<String> get() = emptySet()
     val conflictsWith: Set<String> get() = emptySet()
+    /** Modes sharing this group exclude one another. Native base modes are always exclusive. */
+    val exclusiveGroup: String? get() = null
+    /** An optional localized label for the room's dropdown of alternatives in [exclusiveGroup]. */
+    val exclusiveGroupLabel: String? get() = null
+    /** An optional compact name for this alternative. [displayName] is used in the room summary. */
+    val exclusiveOptionLabel: String get() = displayName
 
     /** Whether changing or applying this mode requires authority over the room's native game state. */
     val requiresHostAuthority: Boolean get() = false
@@ -105,9 +111,12 @@ open class GameModeException(message: String, cause: Throwable? = null) : Illega
 
 class DuplicateGameModeException(id: String) : GameModeException("Game mode '$id' is already active or registered.")
 
-class MissingGameModeException(id: String) : GameModeException("Game mode '$id' is not registered.")
+class MissingGameModeException(id: String) : GameModeException("Game mode '$id' is not registered.") {
+    val modeId = id
+}
 
-class GameModeConflictException(message: String) : GameModeException(message)
+class GameModeConflictException @JvmOverloads constructor(message: String, val modeIds: List<String> = emptyList()) :
+    GameModeException(message)
 
 class GameModeDependencyException(message: String) : GameModeException(message)
 

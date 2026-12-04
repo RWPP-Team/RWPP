@@ -252,7 +252,7 @@ private suspend fun cloudflareStunAddresses(): List<InetAddress> = coroutineScop
 private val ipv4Literal = Regex("""(?:[0-9]{1,3}\.){3}[0-9]{1,3}""")
 private val ipv6Literal = Regex("[0-9A-Fa-f:.]{2,45}")
 
-private fun literalAddress(value: String): InetAddress? {
+internal fun literalAddress(value: String): InetAddress? {
     if (value.length !in 2..45) return null
     if (':' in value) {
         if (!ipv6Literal.matches(value)) return null
@@ -264,7 +264,7 @@ private fun literalAddress(value: String): InetAddress? {
     }
 }
 
-private fun InetAddress.isPublicIceAddress(): Boolean {
+internal fun InetAddress.isPublicIceAddress(): Boolean {
     if (isAnyLocalAddress || isLoopbackAddress || isLinkLocalAddress || isSiteLocalAddress || isMulticastAddress) return false
     val bytes = address.map { it.toInt() and 255 }
     val (a, b, c, d) = bytes

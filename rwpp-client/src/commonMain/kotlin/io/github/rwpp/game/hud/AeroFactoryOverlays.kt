@@ -70,7 +70,10 @@ internal class AeroProductionSampler {
                 Color(unit.team.color), pendingProduction = pending,
             )
         }
-        val progress = (if (factory.currentQueuedItem === item) {
+        val projectedProgress = (unit as? com.corrodinggames.rts.game.units.buildings.Factory)?.let {
+            io.github.rwpp.api.aoi.client.rwml.projectedProductionProgress(it, item)
+        }
+        val progress = (projectedProgress ?: if (factory.currentQueuedItem === item) {
             NativeFactoryOverlays.queue(unit)?.buildProgress ?: item.progress
         } else item.progress).coerceIn(0f, 1f)
         live += unit

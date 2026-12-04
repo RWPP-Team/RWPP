@@ -11,13 +11,19 @@ import com.corrodinggames.rts.game.units.OrderableUnit
 import com.corrodinggames.rts.game.units.actions.AttackModeToggle
 import com.corrodinggames.rts.game.units.actions.CutSpecialAction
 import com.corrodinggames.rts.gameFramework.GameEngine
+import com.corrodinggames.rts.gameFramework.gui.InterfaceEngine
 import io.github.rwpp.api.i18n.readI18n
 import io.github.rwpp.appKoin
 import io.github.rwpp.config.Settings
 import io.github.rwpp.game.hud.HoldFireAction
 import io.github.rwpp.game.hud.ShowSelectedUnitAttackRangeAction
 import io.github.rwpp.game.hud.isAeroLiveObserver
+import io.github.rwpp.game.hud.hudRoomRules
+import io.github.rwpp.game.hud.isHudReclaimTargetRestricted
+import kim.der.relaycn.asm.api.annotation.AsmInject
 import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.CallbackInfo
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
 import kim.der.relaycn.asm.api.annotation.ModifyReturnValue
 import kim.der.relaycn.asm.api.annotation.Operation
 import kim.der.relaycn.asm.api.annotation.WrapMethod
@@ -59,7 +65,7 @@ object NativeBattleUiMixin {
     private fun restoreHoldFire(actions: ArrayList<Any>, selection: ArrayList<*>) {
         val engine = GameEngine.getInstance()
         if (engine.replayEngine.isPlayingReplay || isAeroLiveObserver(engine) ||
-            !HoldFireAction.isAvailable(engine, selection)
+            !HoldFireAction.isVisible(engine, selection)
         ) return
         val existing = actions.indexOfFirst { it is AttackModeToggle }
         if (existing >= 0) actions[existing] = HoldFireAction
@@ -77,6 +83,25 @@ object NativeBattleUiMixin {
         } finally {
             engine.settings.showUnitGroups = nativeShowGroups
         }
+    }
+}
+
+@AsmMixin("com/corrodinggames/rts/gameFramework/gui/InterfaceEngine")
+object NativeReclaimFeedbackMixin {
+    @AsmInject(
+        method = "orderReclaim(Lcom/corrodinggames/rts/game/units/Unit;)V",
+        target = InjectionPoint.HEAD,
+        cancellable = true,
+        require = 1,
+    )
+    fun rejectRestrictedTarget(callback: CallbackInfo, receiver: Any, target: GameUnit?) {
+        if (target == null) {
+            callback.cancel()
+            return
+        }
+        if (!isHudReclaimTargetRestricted(hudRoomRules(), target.unitTypeInterface?.internalName)) return
+        (receiver as InterfaceEngine).playOrderErrorEffect(target.x, target.y, target.height)
+        callback.cancel()
     }
 }
 

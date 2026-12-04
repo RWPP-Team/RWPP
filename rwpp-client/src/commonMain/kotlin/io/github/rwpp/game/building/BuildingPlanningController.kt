@@ -1300,6 +1300,8 @@ internal object BuildingPlanningController {
         rect: BuildingPlanningScreenRect,
     ): ReclaimResult {
         if (!canIssueNativeCommands(engine)) return ReclaimResult(0, false)
+        val roomRules = io.github.rwpp.game.hud.hudRoomRules()
+        if (roomRules.recyclingDisabled) return ReclaimResult(0, false)
         val access = engine.interfaceEngine as? NativeInterfaceAccess ?: return ReclaimResult(0, false)
         val actions = screenPlanningUnits(engine).filter(engine.interfaceEngine::canPlayerControlUnit).associateWith { builder ->
             reclaimActions(builder).filter { io.github.rwpp.game.hud.hudActionUnlocked(it, builder) }
@@ -1307,6 +1309,7 @@ internal object BuildingPlanningController {
         val targets = nativeUnitSnapshot().asSequence()
             .filter { target ->
                 !target.dead && target.transportedBy == null && target.attachedToUnit == null &&
+                        !io.github.rwpp.game.hud.isHudReclaimTargetRestricted(roomRules, target.unitTypeInterface?.internalName) &&
                         !target.isUnselectableAsTarget && planningRectContains(rect, target) &&
                         (target.team === engine.playerTeam || target.isVisibleToPlayer) &&
                         (!engine.playerTeam.isEnemy(target.team) || target.isVisibleToAllPlayers)

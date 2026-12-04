@@ -181,6 +181,29 @@ object ClientConnectionMixin {
     }
 }
 
+@AsmMixin("com/corrodinggames/rts/game/units/Unit")
+object ProtectedConstructionOverlayMixin {
+    @JvmStatic
+    @AsmInject(method = "getConstructionProgress()F", cancellable = true, require = 1, allow = 1)
+    fun showConstructionProgress(callback: CallbackInfo, receiver: Any) {
+        val unit = receiver as com.corrodinggames.rts.game.units.Unit
+        if (unit.buildProgress >= 1f || unit.attachedToUnit?.let { it.buildProgress < 1f } == true) return
+        ProtectedNativeRuntime.constructionProgress(unit)?.let(callback::setReturnValue)
+    }
+}
+
+@AsmMixin("com/corrodinggames/rts/game/units/buildings/Factory")
+object ProtectedFactoryOverlayMixin {
+    @JvmStatic
+    @AsmInject(method = "getConstructionProgress()F", cancellable = true, require = 1, allow = 1)
+    fun showProductionProgress(callback: CallbackInfo, receiver: Any) {
+        val factory = receiver as com.corrodinggames.rts.game.units.buildings.Factory
+        if (!factory.isBuiltAndNotTransported()) return
+        val item = factory.queuedItems.firstOrNull() as? com.corrodinggames.rts.game.units.buildings.BuildQueueItem ?: return
+        ProtectedNativeRuntime.productionProgress(factory, item)?.let(callback::setReturnValue)
+    }
+}
+
 @AsmMixin("com/corrodinggames/rts/game/Team")
 object ProtectedTeamRosterMixin {
     internal val redactRoster = ThreadLocal<Boolean>()
@@ -214,6 +237,19 @@ object ClientNetworkEngineMixin {
     )
     fun sendRwppOperation(command: CommandControllerCommand, original: Operation<Boolean>): Boolean =
         original.call(command) || NativeRoomOperations.sendIfTracked(command)
+
+    // Leave issued commands available to the projected client's translator. The native loop
+    // otherwise serializes them and clears the queue before the translator can consume them.
+    @JvmStatic
+    @WrapOperation(
+        method = "update(F)V",
+        at = At(InjectionPoint.INVOKE, target = "java/util/ArrayList.isEmpty()Z"),
+        ordinal = 1,
+        require = 1,
+    )
+    fun skipNativeSendLoop(commands: ArrayList<*>, original: Operation<Boolean>): Boolean =
+        SessionMode.nativeGuest || original.call(commands)
+
     private var localObjectId = -1_000_000_000L
 
     @JvmStatic
@@ -310,7 +346,9 @@ object ClientNetworkEngineMixin {
         if (!network.isServer && packet.type == 120 && ProtectedNativeRuntime.protectsGuestStart(network)) {
             if (ProtectedNativeRuntime.consumeNativeStartMode(network, packet) < 0) callback.cancel()
         }
-        if (SessionMode.nativeGuest && SessionMode.visibilityRestricted && network.gameStarted && packet.type == 115) callback.cancel()
+        if (SessionMode.nativeGuest && SessionMode.visibilityRestricted && network.gameStarted && packet.type == 115 &&
+            !ProtectedNativeRuntime.isIncrementalRoster(packet, packet.connection?.version ?: 0)
+        ) callback.cancel()
     }
 
     @JvmStatic
@@ -659,32 +697,6 @@ object ClientCommandControllerCommandMixin {
     fun disableQueuePathfinding(callback: CallbackInfo) {
         if (SessionMode.aoi && !SessionMode.localCommand) {
             callback.cancel()
-        }
-    }
-
-    @JvmStatic
-    @AsmInject(
-        method = "write(Lcom/corrodinggames/rts/gameFramework/network/OutputNetStream;)V",
-        cancellable = true,
-        require = 1,
-        allow = 1,
-    )
-    fun rejectWrite(callback: CallbackInfo, self: Any, stream: Any) {
-        if (SessionMode.nativeGuest && !NativeCommandPayload.isWritingCarrier(self)) {
-            ClientHooks.reject()
-        }
-    }
-
-    @JvmStatic
-    @AsmInject(
-        method = "read(Lcom/corrodinggames/rts/gameFramework/network/InputNetStream;)V",
-        cancellable = true,
-        require = 1,
-        allow = 1,
-    )
-    fun rejectRead(callback: CallbackInfo) {
-        if (SessionMode.aoi && !SessionMode.localCommand) {
-            ClientHooks.reject()
         }
     }
 

@@ -101,6 +101,7 @@ internal data class CommandButton(
     /** Minimum economy to keep every eligible factory producing this unit; null hides it. */
     val economy: FactoryEconomy? = null,
     val shortages: CommandCostShortages = CommandCostShortages.None,
+    val restricted: Boolean = false,
 )
 
 internal enum class HudActionGlyph { WAYPOINT, RALLY, UPGRADE }
@@ -124,7 +125,7 @@ internal fun sameCommandVisuals(a: CommandFrame, b: CommandFrame): Boolean =
                 x.usable == y.usable && x.flash == y.flash && x.active == y.active &&
                 x.demoBlocked == y.demoBlocked && x.pendingProduction == y.pendingProduction &&
                 x.opensBuildingPlacement == y.opensBuildingPlacement && x.opensTouchQueue == y.opensTouchQueue &&
-                x.economy == y.economy && x.shortages == y.shortages
+                x.economy == y.economy && x.shortages == y.shortages && x.restricted == y.restricted
     }
 
 internal data class CommandInfo(val title: String, val text: AnnotatedString) {
@@ -483,6 +484,7 @@ private class CommandButtonFrameBuilder {
         val primaryType = primary?.unitTypeInterface
         val productionId = productionSelection.identity
         val allowSalvo = !engine.replayEngine.isPlayingReplay && !isAeroLiveObserver(engine)
+        val roomRules = hudRoomRules()
         for (index in actions.indices) {
             val action = actions[index]
             var callbacksForAction = callbacks.getOrNull(index)
@@ -515,6 +517,7 @@ private class CommandButtonFrameBuilder {
             else selection.sumOf { hudActionCountForUnit(action, it, true) }
             val pending = OverflowProductionQueue.pendingCount(action, selection)
             val holdFire = if (action === HoldFireAction) HoldFireAction.state(engine, selection) else null
+            val restricted = isHudActionRestricted(action, roomRules, holdFire)
             val label = if (action === HoldFireAction) HoldFireAction.buttonLabel(holdFire)
             else actionCallbacks.label(action.priceValue, nowNanos)
             val glyph = actionCallbacks.glyph
@@ -524,20 +527,20 @@ private class CommandButtonFrameBuilder {
                 ActionImages.load(action, owner, visible = true)?.also { displayedImages[identity] = it }
                     ?: displayedImages[identity]
             } else null
-            val queuePanel = hudUsesTouchQueuePanel(
+            val queuePanel = !restricted && hudUsesTouchQueuePanel(
                 touch, action.actionType, action.hasPersistentTooltip(),
                 touch && hudActionQueueEntry(action, selection),
             )
-            val canAdd = available || unlocked && OverflowProductionQueue.supports(action, selection)
-            val enabled = canAdd || pending > 0 || queuePanel && queued > 0 ||
-                    action.actionType == ActionType.placeBuilding && unlocked
+            val canAdd = !restricted && (available || unlocked && OverflowProductionQueue.supports(action, selection))
+            val enabled = !restricted && (canAdd || pending > 0 || queuePanel && queued > 0 ||
+                    action.actionType == ActionType.placeBuilding && unlocked)
             val nativeProgress = hudActionProgressForSelection(action, selection)
             val progress = nativeProgress.coerceIn(0f, 1f)
             val cooldown = hudActionCooldownForSelection(action, nativeProgress)
             val showInfo = action.actionType != ActionType.infoOnly ||
                     !touch && (action is UnitTypeInfo || action is UnitInfoBox)
             val clickSound = if (queuePanel || usesNativeActionFeedback(action.actionType)) null else io.github.rwpp.sound.Sounds.select
-            val dimmed = !available || action.isDimmedInActionBar
+            val dimmed = restricted || !available || action.isDimmedInActionBar
             // renderActionBar paints the surface from isSpecialActionUsableBySelection and only the
             // border pulse from isSpecialActionUsable. Using the pulse as "usable" turned every
             // unaffordable action red.
@@ -561,7 +564,7 @@ private class CommandButtonFrameBuilder {
                             old, label, action.buttonWidthScale, action.buttonColumnSpan, enabled, progress, queued,
                             image, showInfo, glyph, canAdd, clickSound, identity, dimmed, hotkey,
                             category, techLevel, usable, flash, active, demoBlocked, cooldown, pending,
-                            action.actionType == ActionType.placeBuilding, queuePanel, economyValue, shortages,
+                            action.actionType == ActionType.placeBuilding, queuePanel, economyValue, shortages, restricted,
                         ),
                     )
                 ) old else CommandButton(
@@ -593,6 +596,7 @@ private class CommandButtonFrameBuilder {
                     opensTouchQueue = queuePanel,
                     economy = economyValue,
                     shortages = shortages,
+                    restricted = restricted,
                 )
             )
             if (showSalvo) {
@@ -717,6 +721,7 @@ private fun sameCommandButtonVisuals(
     opensTouchQueue: Boolean,
     economy: FactoryEconomy?,
     shortages: CommandCostShortages,
+    restricted: Boolean,
 ): Boolean = button.label == label && button.heightScale == heightScale && button.columns == columns &&
         button.enabled == enabled && button.progress == progress && button.cooldown == cooldown && button.queued == queued && button.image === image &&
         button.showInfo == showInfo && button.glyph == glyph && button.canAdd == canAdd &&
@@ -725,7 +730,7 @@ private fun sameCommandButtonVisuals(
         button.usable == usable && button.flash == flash && button.active == active &&
         button.demoBlocked == demoBlocked && button.pendingProduction == pendingProduction &&
         button.opensBuildingPlacement == opensBuildingPlacement && button.opensTouchQueue == opensTouchQueue &&
-        button.economy == economy && button.shortages == shortages
+        button.economy == economy && button.shortages == shortages && button.restricted == restricted
 
 private data class CommandHotkey(
     val button: InputControllerButton?,
@@ -1023,7 +1028,7 @@ internal fun CommandSurface(
                                         } else CommandHover.current.value = null
                                         invalidateHoverInfo()
                                     }
-                                    if (it.enabled || secondary || openingQueue) {
+                                    if (!it.restricted && (it.enabled || secondary || openingQueue)) {
                                         it.clickSound?.let { sound ->
                                             io.github.rwpp.sound.Sounds.playSound(if (secondary) io.github.rwpp.sound.Sounds.cancel else sound)
                                         }
@@ -1108,6 +1113,10 @@ internal fun CommandSurface(
         // BattleInterface.renderActionBar paints a translucent solid, then a border that pulses
         // while the action is usable. Reproduced here so a modded action looks the same.
         fun actionBackground(origin: Offset, extent: Size, button: CommandButton, hovered: Boolean) {
+            if (button.restricted) {
+                drawRect(Color(145, 25, 30, 180), origin, extent)
+                return
+            }
             val usable = button.usable || button.category == SpecialActionCategory.infoOnlyStockpile
             var fill = when {
                 button.demoBlocked -> Color(180, 100, 100, 100)
@@ -1126,6 +1135,7 @@ internal fun CommandSurface(
             // border, exactly as renderActionBar keeps var53 and var58 separate.
             val pulse = kotlin.math.abs(kotlin.math.cos(borderPulseState.value * kotlin.math.PI.toFloat()))
             val color = when {
+                button.restricted -> shortageColor
                 button.dimmed -> Color(155, 155, 155, 50)
                 button.flash -> Color(255, 255, 255, (100 + 150 * pulse).toInt().coerceIn(0, 255))
                 else -> Color(0, 0, 0, 100)
@@ -1136,6 +1146,7 @@ internal fun CommandSurface(
         fun actionCaptionColor(button: CommandButton, fallback: Color): Color {
             val usable = button.usable || button.category == SpecialActionCategory.infoOnlyStockpile
             return when {
+                button.restricted -> shortageColor
                 button.category == SpecialActionCategory.rally -> Color.White
                 button.category == SpecialActionCategory.upgrade ||
                         button.category == SpecialActionCategory.action ->
@@ -1241,8 +1252,14 @@ internal fun CommandSurface(
                                 Size(extent.width * progress, 2.dp.toPx())
                             )
                         }
-                        if (activeFeedback) drawRect(colors.primary.copy(alpha = feedback), origin, extent)
+                        if (activeFeedback && !button.restricted) drawRect(colors.primary.copy(alpha = feedback), origin, extent)
                         actionBorder(origin, extent, button)
+                        if (button.restricted) {
+                            val corner = origin + Offset(extent.width - 14.dp.toPx(), 5.dp.toPx())
+                            val side = 8.dp.toPx()
+                            drawLine(shortageColor, corner, corner + Offset(side, side), 2.dp.toPx())
+                            drawLine(shortageColor, corner + Offset(side, 0f), corner + Offset(0f, side), 2.dp.toPx())
+                        }
                         var economyReserved = 0f
                         button.economy?.let { economy ->
                             // Same square-cut chip language as the queue badge: dark translucent
@@ -1423,7 +1440,10 @@ internal fun GameScreen.AeroCommandConsole() {
     }
     Column(Modifier.fillMaxSize().padding(6.dp)) {
         // Leave room for the divider, the command grid inset and one row of actions on tall maps.
-        AeroMinimap(reservedControlsHeight = 74.dp)
+        AeroMinimap(
+            reservedControlsHeight = 74.dp,
+            compactAndroid = touch && io.github.rwpp.LocalWindowManager.current == io.github.rwpp.widget.WindowManager.Small,
+        )
         Spacer(Modifier.height(6.dp))
         if (target != null || isEditMode) {
             if (touch && target !is com.corrodinggames.rts.game.units.EditorUnit) io.github.rwpp.widget.v2.AeroButton(

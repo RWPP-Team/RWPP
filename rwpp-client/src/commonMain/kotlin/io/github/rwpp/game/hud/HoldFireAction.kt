@@ -32,12 +32,8 @@ internal object HoldFireAction : AttackModeToggle() {
     private fun roomAllowsHoldFire(): Boolean =
         !appKoin.get<Game>().gameRoom.rwppOptions.value.rules.holdFireDisabled
 
-    fun isAvailable(engine: GameEngine, selection: Iterable<*>): Boolean =
-        isEnabled() && when (state(engine, selection)) {
-            HoldFireState.ON -> true
-            HoldFireState.OFF, HoldFireState.MIXED -> roomAllowsHoldFire()
-            null -> false
-        }
+    fun isVisible(engine: GameEngine, selection: Iterable<*>): Boolean =
+        isEnabled() && state(engine, selection) != null
 
     fun canApply(engine: GameEngine, unit: OrderableUnit): Boolean =
         unit !is EditorUnit && !unit.dead && !unit.removed &&

@@ -50,7 +50,8 @@ class MapPreviewGenerationService {
     fun supports(map: GameMap): Boolean = map.mapType != GameSetupMapType.savedGame &&
             map.enginePath.endsWith(".tmx", ignoreCase = true)
 
-    internal suspend fun spawnPositions(map: GameMap): List<MapSpawnPosition> {
+    /** Reads the native starting positions from a TMX map. */
+    suspend fun spawnPositions(map: GameMap): List<MapSpawnPosition> {
         if (!supports(map)) return emptyList()
         return withContext(Dispatchers.IO) {
             try {
@@ -161,7 +162,7 @@ private const val FLAG_H = 0x80000000.toInt()
 private const val FLAG_V = 0x40000000
 private const val FLAG_D = 0x20000000
 
-internal data class MapSpawnPosition(val slot: Int, val xFraction: Float, val yFraction: Float)
+data class MapSpawnPosition(val slot: Int, val xFraction: Float, val yFraction: Float)
 
 private enum class StartingUnit { Builder, CommandCenter }
 

@@ -21,6 +21,8 @@ import io.github.rwpp.api.net.formatServerEndpoint
 import io.github.rwpp.net.p2p.GuestGameTunnel
 import io.github.rwpp.net.p2p.RoomP2p
 import io.github.rwpp.net.p2p.p2pRoomId
+import io.github.rwpp.net.p2p.isPublicIceAddress
+import io.github.rwpp.net.p2p.literalAddress
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.currentCoroutineContext
@@ -39,6 +41,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.io.IOException
+import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.NetworkInterface
@@ -160,7 +163,7 @@ internal object Ipv6RoomDirectory : RoomListProtocol {
                 } else if (room != null) {
                     minimumDelay = MAX_RETRY_MS
                     disconnect = when {
-                        hasPublicInterface() == false -> Status.NoPublicAddress
+                        hasNetworkInterface() == false -> Status.NoPublicAddress
                         failure is UnknownHostException -> Status.DnsUnavailable
                         else -> Status.ConnectionUnavailable
                     }
@@ -244,7 +247,9 @@ internal object Ipv6RoomDirectory : RoomListProtocol {
                 val reason = when (response?.code) {
                     403 -> if (room == null) failure else {
                         val error = runCatching { Json.parse(response.peekBody(512).string()).asObject().getString("error", "") }.getOrNull()
-                        val status = if (error == "public_ipv6_required") Status.SourceAddressRejected else Status.RegistrationRejected
+                        val status = if (error == "public_ipv6_required" || error == "public_address_required") {
+                            Status.SourceAddressRejected
+                        } else Status.RegistrationRejected
                         JoinFailure(status, MAX_RETRY_MS)
                     }
                     429, 503 -> JoinFailure(Status.Limited, retryMs.coerceAtLeast(30_000))
@@ -274,18 +279,23 @@ internal object Ipv6RoomDirectory : RoomListProtocol {
             ?.any { publicIpv6(it.hostAddress.orEmpty().substringBefore('%')) } ?: false
     }.getOrNull()
 
+    private fun hasNetworkInterface(): Boolean? = runCatching {
+        NetworkInterface.getNetworkInterfaces()?.asSequence()?.any { it.isUp && !it.isLoopback } ?: false
+    }.getOrNull()
+
     private fun publicationDns(client: OkHttpClient): Dns {
         val windowsResolver by lazy { windowsDnsClient(client) }
         return Dns { host ->
-            val system = runCatching { client.dns.lookup(host).filterIsInstance<Inet6Address>() }.getOrDefault(emptyList())
-            system.ifEmpty {
+            val system = runCatching { client.dns.lookup(host) }.getOrDefault(emptyList())
+            val ipv6 = system.filterIsInstance<Inet6Address>().ifEmpty {
                 if (host == HOST && hasPublicInterface() != false) {
                     // A literal endpoint can resolve the directory when the local resolver filters AAAA.
                     publicDnsAnswers(client, "https://1.1.1.1/dns-query") { windowsResolver }.ifEmpty {
                         publicDnsAnswers(client, "https://cloudflare-dns.com/dns-query") { windowsResolver }
                     }
                 } else emptyList()
-            }.ifEmpty { throw UnknownHostException(host) }
+            }
+            (ipv6 + system.filterIsInstance<Inet4Address>()).ifEmpty { throw UnknownHostException(host) }
         }
     }
 
@@ -342,7 +352,9 @@ internal object Ipv6RoomDirectory : RoomListProtocol {
             runCatching {
                 val entry = item.asObject()
                 val id = entry.getString("id", "")
-                val host = entry.getString("ipv6", "")
+                val ipv6 = entry.getString("ipv6", "")
+                val ipv4 = entry.getString("ipv4", "")
+                val host = ipv6.takeIf(::publicIpv6) ?: ipv4.takeIf(::publicIpv4).orEmpty()
                 val relay = entry.getString("relayRoom", "")
                 val port = entry.getInt("port", 0)
                 val name = entry.getString("name", "")
@@ -350,7 +362,7 @@ internal object Ipv6RoomDirectory : RoomListProtocol {
                 val maxPlayers = entry.getInt("maxPlayers", 0)
                 val version = entry.getInt("version", 0)
                 if (id.isBlank() || id.length > 64 || name.isBlank() || players !in 1..maxPlayers || maxPlayers > 100 || version <= 0 ||
-                    (if (relay.isEmpty()) port !in 1..65535 || !publicIpv6(host) else !isRcnRoomCode(relay))
+                    (if (relay.isEmpty()) port !in 1..65535 || host.isEmpty() else !isRcnRoomCode(relay))
                 ) return@runCatching null
                 val map = entry.getString("map", "")
                 RoomDescription(uuid = id, creator = name, roomOwner = name, gameVersion = version,
@@ -366,6 +378,11 @@ internal object Ipv6RoomDirectory : RoomListProtocol {
 
     private fun publicIpv6(host: String): Boolean {
         if (':' !in host || host.length > 39 || host.any { it !in "0123456789abcdefABCDEF:" }) return false
-        return (InetAddress.getByName(host) as? Inet6Address)?.isPublicRoomAddress() == true
+        return (literalAddress(host) as? Inet6Address)?.isPublicRoomAddress() == true
+    }
+
+    private fun publicIpv4(host: String): Boolean {
+        val address = literalAddress(host) as? Inet4Address ?: return false
+        return host == address.hostAddress && address.isPublicIceAddress()
     }
 }

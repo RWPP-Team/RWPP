@@ -18,6 +18,7 @@ import io.github.rwpp.api.aoi.core.AssetSource
 import io.github.rwpp.api.aoi.core.CommandReceipt
 import io.github.rwpp.api.aoi.core.GroupRef
 import io.github.rwpp.api.aoi.core.MapArchive
+import io.github.rwpp.api.aoi.core.NativeObjectState
 import io.github.rwpp.api.aoi.core.NativeStateFrame
 import io.github.rwpp.api.aoi.core.ProjectionFrame
 import io.github.rwpp.api.aoi.core.ReplicaUnit
@@ -52,7 +53,7 @@ class NativeProjection(private val engine: RWGameEngine, val hybrid: Boolean = f
     private var presentation: MotionPresentation? = null
     private val unitTypes by lazy { StockTypes.definitions() }
     private val simulation = if (hybrid) LocalGroupSimulation(engine, this) else null
-    private var admissionIds = emptyMap<Int, Long>()
+    private var admissions = emptyMap<Int, NativeObjectState>()
     private var authorityMembership: Map<Int, ReplicaUnit>? = null
     var tick: Long = -1
         private set
@@ -90,23 +91,28 @@ class NativeProjection(private val engine: RWGameEngine, val hybrid: Boolean = f
     fun commit(delivery: GroupDelivery): Boolean = simulation?.commit(delivery) ?: false
     fun drainResync(nowNanos: Long): List<GroupRef> = simulation?.drainResync(nowNanos).orEmpty()
     val hasPendingResync: Boolean get() = simulation?.hasPendingResync == true
-    fun authoritySnapshot(snapshot: ClientSnapshot, checkpoint: NativeStateFrame?) {
+    fun authoritySnapshot(
+        snapshot: ClientSnapshot,
+        checkpoint: NativeStateFrame?,
+        isCurrentBirth: (GameUnit) -> Boolean = { false },
+    ) {
         if (checkpoint == null && snapshot.entities === authorityMembership) {
             check(snapshot.tick >= tick)
             tick = snapshot.tick
             return
         }
-        admissionIds =
-            checkpoint?.objects?.filterNot { it.projectile }?.associate { it.handle to it.simulationId }.orEmpty()
+        admissions = checkpoint?.objects?.filterNot { it.projectile }?.associateBy { it.handle }.orEmpty()
         try {
-            apply(snapshot.entities, snapshot.tick)
+            apply(snapshot.entities, snapshot.tick, isCurrentBirth)
             authorityMembership = snapshot.entities
             checkpoint?.objects?.filterNot { it.projectile }?.forEach { state ->
                 units[state.handle]?.let { unit ->
                     require(StockTypes.wireName(unit.unitTypeInterface) == state.type)
                     val oldId = unit.id
-                    unit.id = state.simulationId
-                    if (hybrid) NativeObstacleCosts.rekey(engine, oldId, unit)
+                    if (oldId != state.simulationId) {
+                        unit.id = state.simulationId
+                        if (hybrid) NativeObstacleCosts.rekey(engine, oldId, unit)
+                    }
                 }
             }
             if (hybrid) {
@@ -115,7 +121,7 @@ class NativeProjection(private val engine: RWGameEngine, val hybrid: Boolean = f
                 NativeObstacleCosts.flush(engine)
             }
         } finally {
-            admissionIds = emptyMap()
+            admissions = emptyMap()
         }
     }
 
@@ -138,6 +144,11 @@ class NativeProjection(private val engine: RWGameEngine, val hybrid: Boolean = f
 
     fun registeredUnits(): List<GameUnit> = units.values.toList()
     fun localTick(): Long = simulation?.tick ?: -1
+    fun constructionProgress(unit: GameUnit): Float? = simulation?.constructionProgress(unit)
+    fun productionProgress(
+        factory: com.corrodinggames.rts.game.units.buildings.Factory,
+        item: com.corrodinggames.rts.game.units.buildings.BuildQueueItem,
+    ): Float? = simulation?.productionProgress(factory, item)
     fun present() {
         if (hybrid) return
         val positions = presentation?.advance(System.nanoTime()) { handle, fromX, fromY, toX, toY ->
@@ -182,7 +193,9 @@ class NativeProjection(private val engine: RWGameEngine, val hybrid: Boolean = f
     }
 
     /** Install the latest complete client snapshot; missed render frames cannot lose deltas. */
-    fun apply(snapshot: Map<Int, ReplicaUnit>, tick: Long) {
+    fun apply(snapshot: Map<Int, ReplicaUnit>, tick: Long) = apply(snapshot, tick) { false }
+
+    private fun apply(snapshot: Map<Int, ReplicaUnit>, tick: Long, isCurrentBirth: (GameUnit) -> Boolean) {
         require(tick >= 0 && tick >= this.tick) { AoiText.text("veil.nativeprojection.7c330a8c") }
         val types = snapshot.mapValues { (handle, replica) ->
             require(handle == replica.handle && handle > 0) { AoiText.text("veil.nativeprojection.2c45057f") }
@@ -205,11 +218,21 @@ class NativeProjection(private val engine: RWGameEngine, val hybrid: Boolean = f
         }
         (units.keys - snapshot.keys).forEach(::forget)
         combatContacts.retainAll(snapshot.keys)
+        val untrackedById by lazy(LazyThreadSafetyMode.NONE) {
+            GameUnit.unitList.asSequence().filterIsInstance<GameUnit>()
+                .filter { it !in handles && !it.dead && !it.removed && it.id > 0L }
+                .associateBy { it.id }
+        }
         snapshot.forEach { (handle, replica) ->
             var unit = units[handle]
+            val admission = admissions[handle]
+            val locallyLost = hybrid && unit != null && (unit.removed || unit.dead)
+            // A hybrid projection may only have the position from the original admission.
+            // Wait for the current native checkpoint before replacing a lost proxy.
+            if (SessionMode.nativeGuest && locallyLost && admission == null) return@forEach
             if (unit != null && (
                     StockTypes.wireName(unit.unitTypeInterface) != replica.type ||
-                        (hybrid && (unit.removed || unit.dead))
+                        locallyLost
                     )
             ) {
                 forget(handle)
@@ -218,19 +241,12 @@ class NativeProjection(private val engine: RWGameEngine, val hybrid: Boolean = f
             if (unit == null) {
                 // createUnit(false) registers Unit.unitList and GameObject.fastGameObjectList.
                 unit = if (hybrid) {
-                    val stable = admissionIds[handle]
-                    val born = if (stable ==
-                        null
-                    ) {
-                        null
-                    } else {
-                        GameUnit.unitList.filterIsInstance<GameUnit>().firstOrNull {
-                            it !in handles && !it.dead && !it.removed && it.id == stable &&
-                                StockTypes.wireName(it.unitTypeInterface) == replica.type
-                        }
+                    val born = admission?.let { untrackedById[it.simulationId] }?.takeIf {
+                        it !in handles && it.team?.teamId == replica.ownerTeam &&
+                            StockTypes.wireName(it.unitTypeInterface) == replica.type
                     }
                     val lead = ((simulation?.tick ?: tick) - tick).coerceIn(0, 120)
-                    born ?: GameUnit.unitList.filterIsInstance<GameUnit>().filter {
+                    born ?: if (SessionMode.nativeGuest) null else GameUnit.unitList.filterIsInstance<GameUnit>().filter {
                         it !in handles && !it.dead && !it.removed && it.id < -1 &&
                             it.team?.teamId == replica.ownerTeam &&
                             StockTypes.wireName(it.unitTypeInterface) == replica.type &&
@@ -246,7 +262,15 @@ class NativeProjection(private val engine: RWGameEngine, val hybrid: Boolean = f
                 if (unit == null) unit = types.getValue(handle).createUnit()
                 units[handle] = unit
                 handles[unit] = handle
-                update(unit, replica)
+                // The original factory already set position, exit/rally waypoints, velocity
+                // and collision state on this object. Admission only assigns its network handle.
+                if (SessionMode.nativeGuest && admission?.simulationId == unit.id && isCurrentBirth(unit)) {
+                    return@forEach
+                }
+                val spawn = if (admission == null) replica else {
+                    replica.copy(x = admission.x, y = admission.y, height = admission.height)
+                }
+                update(unit, spawn)
             } else if (!hybrid) {
                 update(unit, replica)
             }

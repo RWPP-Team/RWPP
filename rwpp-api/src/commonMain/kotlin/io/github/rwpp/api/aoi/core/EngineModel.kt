@@ -95,6 +95,12 @@ interface EngineAdapter : AutoCloseable {
     fun canApply(command: ValidatedCommand): Boolean =
         command.kind in setOf(CommandKind.MOVE, CommandKind.ATTACK, CommandKind.STOP)
     fun apply(command: ValidatedCommand)
+    /** Attempts to queue the order. A normal room-rule rejection must leave the tick running. */
+    fun tryApply(command: ValidatedCommand): Boolean {
+        if (!canApply(command)) return false
+        apply(command)
+        return true
+    }
     fun step()
     fun configureRoom(settings: io.github.rwpp.api.aoi.host.RoomSettings): Unit =
         throw UnsupportedOperationException(AoiText.text("veil.enginemodel.645e3a86"))

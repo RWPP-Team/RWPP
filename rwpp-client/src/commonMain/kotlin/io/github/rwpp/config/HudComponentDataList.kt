@@ -21,4 +21,5 @@ data class HudComponentDataList(
     var modeDefaultsInitialized: Boolean = false,
     var touchControlsInitialized: Boolean = false,
     var survivalHudInitialized: Boolean = false,
+    var replayControlsInitialized: Boolean = false,
 ) : Config

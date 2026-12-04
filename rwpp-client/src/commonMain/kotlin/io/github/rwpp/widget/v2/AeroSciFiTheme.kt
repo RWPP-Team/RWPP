@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -57,7 +58,8 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import io.github.rwpp.api.game.audio.GameSound
 import io.github.rwpp.sound.Sounds
-import io.github.rwpp.ui.scopedPanelAlpha
+import io.github.rwpp.ui.LocalPanelAlphaOverride
+import io.github.rwpp.ui.hudPanelAlpha
 import kotlin.random.Random
 
 object AeroSciFiTheme {
@@ -153,6 +155,8 @@ fun AeroPanel(
     content: @Composable BoxScope.() -> Unit
 ) {
     val shape = remember { AeroSciFiTheme.ChamferAeroShape(20f) }
+    // Read the local here so the scope-tree tracker cannot skip a value-returning child call.
+    val panelAlpha = LocalPanelAlphaOverride.current?.coerceIn(0.05f, 1f)
 
     Box(
         modifier = modifier
@@ -160,8 +164,8 @@ fun AeroPanel(
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = scopedPanelAlpha(0.85f)),
-                        MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = scopedPanelAlpha(0.95f))
+                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = panelAlpha ?: hudPanelAlpha(0.85f)),
+                        MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = panelAlpha ?: hudPanelAlpha(0.95f))
                     )
                 )
             )
@@ -766,10 +770,12 @@ fun AeroTextField(
             }
         }
 
-        Box(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(38.dp)
+                .height(38.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             BasicTextField(
                 value = value,
@@ -800,7 +806,8 @@ fun AeroTextField(
                     fontFamily = FontFamily.Monospace
                 ),
                 modifier = Modifier
-                    .fillMaxSize()
+                    .weight(1f)
+                    .fillMaxHeight()
                     .run {
                         if (focusRequester != null) this.focusRequester(focusRequester) else this
                     }
@@ -896,17 +903,21 @@ fun AeroDropdownMenu(
     selectedIndex: Int,
     onItemSelected: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    accentColor: Color = MaterialTheme.colorScheme.primary
+    accentColor: Color = MaterialTheme.colorScheme.primary,
+    enabled: Boolean = true,
+    isItemEnabled: (Int) -> Boolean = { true },
+    leadingButton: Boolean = false,
 ) {
     var expanded by remember { mutableStateOf(false) }
     var showPopup by remember { mutableStateOf(false) }
     val transitionState = remember { MutableTransitionState(false) }
 
-    LaunchedEffect(expanded) {
-        if (expanded) {
+    LaunchedEffect(expanded, enabled) {
+        if (expanded && enabled) {
             showPopup = true
             transitionState.targetState = true
         } else {
+            if (!enabled) expanded = false
             transitionState.targetState = false
         }
     }
@@ -918,13 +929,26 @@ fun AeroDropdownMenu(
     }
 
     Box(modifier = modifier) {
-        AeroButton(
-            text = "${if (label != null) "$label: " else ""}${items.getOrNull(selectedIndex) ?: ""}",
-            subText = if (expanded) "▲" else "▼",
-            accentColor = accentColor,
-            clickSound = Sounds.swipe,
-            onClick = { expanded = !expanded }
-        )
+        if (leadingButton) {
+            AeroIconButton(
+                painter = rememberVectorPainter(Icons.Default.ArrowDropDown),
+                contentDescription = label,
+                size = 28.dp,
+                accentColor = accentColor,
+                clickSound = Sounds.swipe,
+                forceHover = expanded,
+                onClick = { if (enabled) expanded = !expanded },
+            )
+        } else {
+            AeroButton(
+                text = "${if (label != null) "$label: " else ""}${items.getOrNull(selectedIndex) ?: ""}",
+                subText = if (expanded) "▲" else "▼",
+                accentColor = accentColor,
+                clickSound = Sounds.swipe,
+                enabled = enabled,
+                onClick = { expanded = !expanded }
+            )
+        }
 
         if (showPopup) {
             Popup(
@@ -954,6 +978,7 @@ fun AeroDropdownMenu(
                         items = items,
                         selectedIndex = selectedIndex,
                         accentColor = accentColor,
+                        isItemEnabled = { enabled && isItemEnabled(it) },
                         onItemSelected = { index ->
                             onItemSelected(index)
                             expanded = false
@@ -970,6 +995,7 @@ private fun AeroDropdownPanel(
     items: List<String>,
     selectedIndex: Int,
     accentColor: Color,
+    isItemEnabled: (Int) -> Boolean,
     onItemSelected: (Int) -> Unit
 ) {
     val shape = remember { AeroSciFiTheme.ChamferAeroShape(8f) }
@@ -986,13 +1012,14 @@ private fun AeroDropdownPanel(
         Column(
             modifier = Modifier
                 .padding(vertical = 4.dp)
+                .heightIn(max = 320.dp)
                 .verticalScroll(rememberScrollState())
         ) {
             items.forEachIndexed { index, item ->
                 AeroDropdownMenuItem(
                     text = item,
-                    index = index,
                     isSelected = index == selectedIndex,
+                    enabled = isItemEnabled(index),
                     accentColor = accentColor,
                     onClick = { onItemSelected(index) }
                 )
@@ -1004,8 +1031,8 @@ private fun AeroDropdownPanel(
 @Composable
 private fun AeroDropdownMenuItem(
     text: String,
-    index: Int,
     isSelected: Boolean,
+    enabled: Boolean,
     accentColor: Color,
     onClick: () -> Unit
 ) {
@@ -1014,7 +1041,7 @@ private fun AeroDropdownMenuItem(
     val isPressed by interactionSource.collectIsPressedAsState()
 
     LaunchedEffect(isHovered) {
-        if (isHovered) Sounds.playSound(Sounds.hover2)
+        if (enabled && isHovered) Sounds.playSound(Sounds.hover2)
     }
 
     val animBgColor by animateColorAsState(
@@ -1036,6 +1063,7 @@ private fun AeroDropdownMenuItem(
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
+                enabled = enabled,
                 onClick = {
                     Sounds.playSound(Sounds.select)
                     onClick()
@@ -1062,15 +1090,9 @@ private fun AeroDropdownMenuItem(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "[${index.toString().padStart(2, '0')}] ",
-                color = if (isSelected) accentColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace
-            )
-
-            Text(
                 text = text,
                 color = when {
+                    !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
                     isPressed || isSelected -> accentColor
                     isHovered -> MaterialTheme.colorScheme.onSurface
                     else -> MaterialTheme.colorScheme.onSurfaceVariant

@@ -16,6 +16,7 @@ import com.corrodinggames.rts.gameFramework.network.NetworkEngine
 import com.corrodinggames.rts.gameFramework.network.Packet
 import io.github.rwpp.api.aoi.accessor.CommandScopeAccess
 import io.github.rwpp.api.aoi.client.rwml.NativeTeamControl
+import io.github.rwpp.api.aoi.client.rwml.ProtectedNativeRuntime
 import io.github.rwpp.api.aoi.core.ClientCommand
 import io.github.rwpp.api.aoi.core.CommandKind
 import io.github.rwpp.api.aoi.rwml.NativeOrders
@@ -26,6 +27,7 @@ import io.github.rwpp.api.event.GlobalEventChannel
 import io.github.rwpp.api.event.events.DisconnectEvent
 import io.github.rwpp.api.event.events.RoomReturnedEvent
 import io.github.rwpp.api.game.Game
+import io.github.rwpp.api.net.Net
 import io.github.rwpp.api.net.impl.NativeCommandPayload
 import java.util.WeakHashMap
 import com.corrodinggames.rts.game.units.Unit as NativeUnit
@@ -51,7 +53,7 @@ internal object NativeRoomOperations {
     }
 
     private fun active(network: NetworkEngine): Boolean =
-        network.networked && network.gameStarted && !network.singlePlayerServer && !network.usingRelayServer &&
+        network.networked && network.gameStarted && !network.singlePlayerServer &&
             !SessionMode.nativeGuest && !SessionMode.nativeHost &&
             appKoin.get<Game>().gameRoom.rwppOptions.value.exclusive
 
@@ -76,7 +78,12 @@ internal object NativeRoomOperations {
         val operationPacket = RwppOperationPacket(operation.kind, orders, ids.keys.toList())
         if (!operationPacket.valid()) return false
         val payload = RwppOperationPacket.encode(operationPacket)
-        network.sendPacketToServer(NativeCommandPayload.pack(network, PACKET_TYPE, payload))
+        val packet = try {
+            NativeCommandPayload.pack(network, PACKET_TYPE, payload)
+        } catch (_: IllegalArgumentException) {
+            return false
+        }
+        network.sendPacketToServer(packet)
         sequences[peer] = start + orders.size
         for (command in commands) {
             command.applyQueuedActionBookkeeping()
@@ -130,8 +137,9 @@ internal object NativeRoomOperations {
         val peer = packet.connection ?: return
         val actor = peer.player ?: return
         if (!network.isServer || !active(network) || !peer.connected || actor.isSpectator ||
-            !network.connections.contains(peer) || !RwppRoomProtocol.isAdmitted(peer)
+            !network.connections.contains(peer) || !RwppRoomProtocol.eligiblePeer(network, peer)
         ) return
+        if (network.usingRelayServer && !appKoin.get<Net>().supportsPayload(peer, ProtectedNativeRuntime.serverPayloadKey)) return
         val bytes = packet.data ?: return
         val now = System.nanoTime()
         if (RwppOperationPacket.sequences(bytes).isEmpty() || !NativeRoomInputModeration.admit(network, peer, now)) return

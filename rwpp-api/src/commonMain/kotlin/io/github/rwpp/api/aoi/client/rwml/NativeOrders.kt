@@ -1,5 +1,7 @@
 package io.github.rwpp.api.aoi.client.rwml
 
+import io.github.rwpp.api.aoi.rwml.isDiveModeAction
+
 import android.graphics.PointF
 import com.corrodinggames.rts.game.units.AttackMode
 import com.corrodinggames.rts.game.units.OrderableUnit
@@ -57,7 +59,7 @@ object NativeOrders {
                             candidate.actionType == ActionType.placeBuilding &&
                                 candidate.guiBuildUnitType != null && candidate.techLevel in 1..3
 
-                        CommandKind.ACTION -> candidate.actionType in ACTION_TYPES
+                        CommandKind.ACTION -> candidate.actionType in ACTION_TYPES || (!cancel && isDiveModeAction(candidate))
 
                         CommandKind.ACTION_POINT -> candidate.actionType == ActionType.targetGround
 

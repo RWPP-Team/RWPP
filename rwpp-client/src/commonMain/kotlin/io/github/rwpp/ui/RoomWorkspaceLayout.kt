@@ -165,6 +165,7 @@ internal fun RoomMapPane(
     modifier: Modifier = Modifier,
     onInviteSteam: (() -> Unit)? = null,
     steamInviteLabel: String = "",
+    roomRules: @Composable () -> Unit = {},
 ) {
     if (compact) {
         AeroPanel(modifier.fillMaxWidth().wrapContentHeight()) {
@@ -191,6 +192,7 @@ internal fun RoomMapPane(
                     overflow = TextOverflow.Ellipsis,
                 )
                 RoomStatusText(details, compact = true)
+                roomRules()
                 if (isHost) {
                     RoomMapActionBar(
                         compact = true,
@@ -250,6 +252,7 @@ internal fun RoomMapPane(
                         }
                     }
                 }
+                roomRules()
                 if (isHost) {
                     RoomMapActionBar(
                         compact = false,

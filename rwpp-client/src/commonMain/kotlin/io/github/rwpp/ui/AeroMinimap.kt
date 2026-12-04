@@ -12,8 +12,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -66,11 +68,19 @@ internal data class MinimapProjection(
     }
 }
 
-internal fun flatMinimapHeight(width: Float, availableHeight: Float, terrain: Size): Float {
+internal fun flatMinimapSize(
+    width: Float,
+    consoleHeight: Float,
+    reservedControlsHeight: Float,
+    terrain: Size,
+    compactAndroid: Boolean = false,
+): Size {
     val ratio = if (terrain.width.isFinite() && terrain.height.isFinite() && terrain.width > 0f && terrain.height > 0f) {
         terrain.height / terrain.width
     } else 1f
-    return minOf(width * ratio, availableHeight).coerceAtLeast(0f)
+    val share = if (compactAndroid) 3f else 4f
+    val height = minOf(width * ratio, consoleHeight / share, consoleHeight - reservedControlsHeight).coerceAtLeast(0f)
+    return Size(minOf(width, height / ratio), height)
 }
 
 private data class MinimapFrame(
@@ -106,7 +116,7 @@ private class MinimapDotBatches {
 }
 
 @Composable
-internal fun GameScreen.AeroMinimap(reservedControlsHeight: Dp) {
+internal fun GameScreen.AeroMinimap(reservedControlsHeight: Dp, compactAndroid: Boolean) {
     val sampler = remember { NativeMinimapSampler() }
     val dotBatches = remember { MinimapDotBatches() }
     val settings = koinInject<Settings>()
@@ -152,10 +162,10 @@ internal fun GameScreen.AeroMinimap(reservedControlsHeight: Dp) {
     }
     val accent = MaterialTheme.colorScheme.primary
     val terrain = frame?.let { Size(it.worldWidth, it.worldHeight) } ?: Size(1f, 1f)
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val height = flatMinimapHeight(maxWidth.value, (maxHeight - reservedControlsHeight).value, terrain)
+    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopEnd) {
+        val bounds = flatMinimapSize(maxWidth.value, maxHeight.value, reservedControlsHeight.value, terrain, compactAndroid)
         Canvas(
-            Modifier.fillMaxWidth().height(height.dp).testTag("rwpp.console.minimap").background(Color.Black)
+            Modifier.width(bounds.width.dp).height(bounds.height.dp).testTag("rwpp.console.minimap").background(Color.Black)
                 .pointerInput(isEditMode) {
                     if (!isEditMode) {
                         val touchSlop = viewConfiguration.touchSlop

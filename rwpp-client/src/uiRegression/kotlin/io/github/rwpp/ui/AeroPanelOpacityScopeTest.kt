@@ -93,18 +93,22 @@ class AeroPanelOpacityScopeTest : DesktopComposeGraphicsTest() {
             density = Density(1f),
         )
         val surface = SkiaSurface.makeRasterN32Premul(size, size)
+        val padding = androidx.compose.runtime.mutableIntStateOf(20)
         try {
             scene.setContent {
                 MaterialTheme {
-                    Box(Modifier.fillMaxSize().background(backdrop)) {
-                        CompositionLocalProvider(LocalPanelAlphaOverride provides override) {
-                            AeroPanel(Modifier.fillMaxSize().padding(20.dp)) {}
+                    RwppScopeTrees.Content {
+                        Box(Modifier.fillMaxSize().background(backdrop)) {
+                            CompositionLocalProvider(LocalPanelAlphaOverride provides override) {
+                                AeroPanel(Modifier.fillMaxSize().padding(padding.intValue.dp)) {}
+                            }
                         }
                     }
                 }
             }
             var frameTime = 0L
             repeat(5) {
+                padding.intValue = 20 + it
                 dispatcher.drain()
                 frameTime += 16_666_667L
                 recomposer.performFrame(frameTime)

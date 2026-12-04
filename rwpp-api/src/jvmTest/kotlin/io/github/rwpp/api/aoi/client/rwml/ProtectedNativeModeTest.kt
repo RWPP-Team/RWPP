@@ -54,13 +54,13 @@ class ProtectedNativeModeTest {
     }
 
     @Test
-    fun `global hybrid still blocks native game commands while accepting the native roster`() {
-        SessionMode.activateNativeHost(visibilityRestricted = false)
-        assertTrue(ProtectedNativeRuntime.allowsProtectedHostEgress(115))
-        assertFalse(ProtectedNativeRuntime.allowsProtectedHostEgress(10))
-        assertFalse(ProtectedNativeRuntime.allowsProtectedHostEgress(35))
+    fun `hybrid without visibility filtering keeps the native guest simulation active`() {
+        SessionMode.activateNativeGuest()
         SessionMode.activateNativeGuest(visibilityRestricted = false)
-        assertTrue(SessionMode.cancelNativeSimulation())
+
+        assertFalse(SessionMode.nativeGuest)
+        assertFalse(SessionMode.aoi)
+        assertFalse(SessionMode.cancelNativeSimulation())
         assertFalse(SessionMode.visibilityRestricted)
     }
 

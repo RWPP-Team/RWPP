@@ -47,6 +47,7 @@ val generateExtensionPackManifest = tasks.register("generateExtensionPackManifes
         }
     }
 }
+
 listOf("jvm", "android").forEach { platform ->
     val suffix = platform.replaceFirstChar(Char::uppercaseChar)
     tasks.register<Zip>("rwpp${suffix}ExtensionPack") {
@@ -74,7 +75,7 @@ listOf("jvm", "android").forEach { platform ->
 
 tasks.register("extensionPack") {
     group = "distribution"
-    description = "Build the JVM pack by default; select Android with -PextensionPlatform=android."
+    description = "Build the JVM pack by default; select Android with  ."
     dependsOn(provider {
         val platform = extensionPlatform.get()
         require(platform in listOf("jvm", "android")) { "extensionPlatform must be jvm or android" }
@@ -120,11 +121,11 @@ listOf("jvm", "android").forEach { platform ->
     }
 }
 
-val releaseComposeVersion = extensions.getByType<org.gradle.api.artifacts.VersionCatalogsExtension>()
+val releaseComposeVersion = extensions.getByType<VersionCatalogsExtension>()
     .named("libs").findVersion("compose").get().requiredVersion
 val releaseSkikoVersion = providers.provider {
     project(":rwpp-client").configurations.getByName("jvmRuntimeClasspath")
-        .incoming.resolutionResult.allComponents.mapNotNull { it.moduleVersion }
+        .incoming.resolutionResult.allComponents.asSequence().mapNotNull { it.moduleVersion }
         .filter { it.group == "org.jetbrains.skiko" }.map { it.version }.distinct().single()
 }
 val releasePackages = tasks.register<Exec>("releasePackages") {
@@ -196,11 +197,12 @@ val previewVersion = providers.gradleProperty("rwppPreviewVersion").orNull?.also
         "rwppPreviewVersion must be a pre-release version such as 2.0.3-beta.1."
     }
 }
+
 allprojects {
     group = "io.github.rwpp"
-    version = previewVersion ?: "2.0.2"
+    version = previewVersion ?: "2.1.0"
     if (previewVersion != null) {
-        tasks.withType<org.gradle.api.publish.maven.tasks.PublishToMavenRepository>().configureEach {
+        tasks.withType<PublishToMavenRepository>().configureEach {
             doFirst { error("RWPP preview versions are distributed through Cloudflare only.") }
         }
     }

@@ -41,11 +41,8 @@ import io.github.rwpp.api.game.mode.RoomFeatureSession
 import io.github.rwpp.api.game.mode.GameModes
 import io.github.rwpp.api.game.mode.GameSpeedMode
 import io.github.rwpp.api.game.mode.MapTransformMode
-import io.github.rwpp.api.game.mode.BanUnitsMode
-import io.github.rwpp.api.game.mode.DisableHoldFireMode
-import io.github.rwpp.api.game.mode.DisableSurrenderMode
 import io.github.rwpp.api.game.mode.GameMode
-import io.github.rwpp.api.game.mode.RecyclingRulesMode
+import io.github.rwpp.api.game.mode.combinedRoomRules
 import io.github.rwpp.api.game.mode.supportsVisibilityFiltering
 import io.github.rwpp.api.game.team.TeamMode
 import io.github.rwpp.api.map.XMLMap
@@ -58,7 +55,6 @@ import kotlinx.coroutines.launch
 import org.koin.core.annotation.Single
 import java.io.File
 import io.github.rwpp.api.game.RwppRoomOptions
-import io.github.rwpp.api.game.RwppRoomRules
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -189,20 +185,11 @@ class GameRoomImpl : GameRoom {
 
     internal fun updateSpecialRoomRules(active: List<GameMode>) {
         val options = roomOptions.value
-        if (!options.exclusive || !network.isServer) return
-        val recycling = active.filterIsInstance<RecyclingRulesMode>().firstOrNull { it.id == RecyclingRulesMode.ID }
-        val banned = active.filterIsInstance<BanUnitsMode>().firstOrNull { it.id == BanUnitsMode.ID }
-        val speed = active.filterIsInstance<GameSpeedMode>().firstOrNull { it.id == GameSpeedMode.ID }
-        val rules = RwppRoomRules(
-            gameSpeed = speed?.multiplier ?: 1f,
-            recyclingDisabled = recycling?.disableAllRecycling == true,
-            holdFireDisabled = DisableHoldFireMode in active,
-            bannedUnits = banned?.units.orEmpty(),
-            recyclingDisabledUnits = recycling?.disabledUnitNames.orEmpty(),
-            surrenderDisabled = DisableSurrenderMode in active,
-        )
-        if (options.rules == rules) return
-        setSessionRwppOptions(options.copy(rules = rules))
+        if (!network.isServer) return
+        if (options.exclusive) {
+            val rules = combinedRoomRules(active)
+            if (options.rules != rules) setSessionRwppOptions(options.copy(rules = rules))
+        }
         RwppRoomProtocol.broadcastOptions(network)
     }
 
@@ -211,12 +198,10 @@ class GameRoomImpl : GameRoom {
         check(isHost && options.exclusive && !options.aoiEnabled && !network.gameStarted)
         check(edges != MapEdges.Closed && options.mapEdges == MapEdges.Closed)
         setSessionRwppOptions(options.copy(mapEdges = edges))
-        RwppRoomProtocol.broadcastOptions(network)
         return AutoCloseable {
             val current = roomOptions.value
             if (current.mapEdges == edges) {
                 setSessionRwppOptions(current.copy(mapEdges = MapEdges.Closed))
-                if (isHost) RwppRoomProtocol.broadcastOptions(network)
             }
         }
     }
@@ -519,14 +504,18 @@ class GameRoomImpl : GameRoom {
         var selectedPath = source.enginePath
         var generatedFile: File? = null
         try {
-            if (gameModes.hasMapTransformers) {
+            val transformsMap = gameModes.hasMapTransformers
+            if (transformsMap) {
                 require(source.mapType != GameSetupMapType.savedGame) { "GameMode map transforms require a TMX map, not a saved game." }
-                val map = XMLMap(source.openInputStream())
-                gameModes.transform(map)
+            }
+            val modeMap = if (gameModes.needsMapInspection && source.mapType != GameSetupMapType.savedGame) {
+                source.openInputStream().use(::XMLMap).also(gameModes::transform)
+            } else null
+            if (transformsMap && modeMap != null) {
                 val path =
                     "${GamePlatform.generatedMapDirectory}/generated_${generatedMapIndex++}_${System.nanoTime()}.tmx"
                 generatedFile = File(path)
-                val file = map.saveToFile(path)
+                val file = modeMap.saveToFile(path)
                 generatedMaps.add(file)
                 generatedSelection = GeneratedMapSelection(
                     setup.mapType, setup.mapName,

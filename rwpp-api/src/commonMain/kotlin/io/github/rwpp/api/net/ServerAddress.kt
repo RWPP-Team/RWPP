@@ -9,10 +9,11 @@ import java.net.InetAddress
 import java.net.NetworkInterface
 internal const val DEFAULT_SERVER_PORT = 5123
 
-private val rcnRoomQuery = Regex("R(?:(?:new|mod)(?:upp|p))?[0-9]+", RegexOption.IGNORE_CASE)
-private val rcnRoomBanner = Regex("(?m)^\\{\\{RELAY-CN\\}\\} Room ID[ \\t]*:[ \\t]*(R[0-9]{1,10})[ \\t]*$")
+private val rcnRoomQuery = Regex("(?:[RS]|R(?:new|mod)(?:upp|p))[0-9]+", RegexOption.IGNORE_CASE)
+private val rcnRoomBanner = Regex("(?m)^\\{\\{RELAY-CN\\}\\} Room ID[ \\t]*:[ \\t]*([RS][0-9]{1,10})[ \\t]*$")
 
-fun isRcnRoomCode(code: String): Boolean = code.length in 2..11 && code[0] == 'R' && code.drop(1).all { it in '0'..'9' }
+fun isRcnRoomCode(code: String): Boolean =
+    code.length in 2..11 && (code[0] == 'R' || code[0] == 'S') && code.drop(1).all { it in '0'..'9' }
 
 internal fun rcnRoomCode(address: String?): String? = address?.let {
     it.takeIf(::isRcnRoomCode) ?: rcnRoomBanner.find(it)?.groupValues?.get(1)
@@ -59,6 +60,10 @@ internal fun nativeServerAddress(address: String): String {
     if (text.startsWith("get|")) return text
     val prefix = if (text.startsWith("[TCP]")) "[TCP]" else ""
     val rest = text.removePrefix(prefix)
+    // Native shorthand expansion only applies to inputs longer than four characters.
+    if (rest.length <= 4 && isRcnRoomCode(rest)) {
+        return "${prefix}${rest.first().lowercaseChar()}.relay.corrodinggames.com/$rest"
+    }
     val suffixStart = rest.indexOfFirst { it == '/' || it == '\\' }.let { if (it < 0) rest.length else it }
     val hostAndPort = rest.substring(0, suffixStart)
     if (!hostAndPort.startsWith('[') && hostAndPort.indexOf(':') == hostAndPort.lastIndexOf(':')) return text

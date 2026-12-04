@@ -213,6 +213,7 @@ private fun hudComponentDisplayName(id: String, fallback: String): String = when
     "events" -> readI18n("rwpp.hud.component.events")
     "touch_selection_controls" -> readI18n("rwpp.hud.component.touchControls")
     "hud_console_vertical" -> readI18n("rwpp.hud.component.commandConsole")
+    "replay_controls" -> readI18n("rwpp.replay.controls")
     else -> fallback
 }
 

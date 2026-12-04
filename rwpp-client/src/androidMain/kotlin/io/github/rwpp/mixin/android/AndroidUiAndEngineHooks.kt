@@ -7,6 +7,7 @@
 
 package io.github.rwpp.mixin.android
 
+import android.graphics.Canvas
 import android.util.Log
 import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.logic.hud.NativeHudVisibility
@@ -19,6 +20,30 @@ import kim.der.relaycn.asm.api.annotation.At
 import kim.der.relaycn.asm.api.annotation.CallbackInfo
 import kim.der.relaycn.asm.api.annotation.InjectionPoint
 import kim.der.relaycn.asm.api.annotation.ModifyExpressionValue
+import kim.der.relaycn.asm.api.annotation.Redirect
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Keep the native drawing pass alive if an unmatched restore reaches the base Canvas state. */
+@AsmMixin("com/corrodinggames/rts/gameFramework/render/CanvasDirect")
+object AndroidNativeCanvasRestoreMixin {
+    private val warned = AtomicBoolean()
+
+    @JvmStatic
+    @Redirect(
+        method = "restore()V",
+        at = At(InjectionPoint.INVOKE, target = "android/graphics/Canvas.restore()V"),
+        require = 1,
+        allow = 1,
+    )
+    fun restoreCanvas(canvas: Canvas) {
+        // Android reserves save count 1 for the initial state.
+        if (canvas.saveCount > 1) {
+            canvas.restore()
+        } else if (warned.compareAndSet(false, true)) {
+            Log.w("RustedWarfare", "Skipped a native Canvas restore at its initial state", Throwable())
+        }
+    }
+}
 
 /** Both the native HUD menu and the Android menu dispatch through this game entry point. */
 @AsmMixin("com/corrodinggames/rts/appFramework/GameActivity")

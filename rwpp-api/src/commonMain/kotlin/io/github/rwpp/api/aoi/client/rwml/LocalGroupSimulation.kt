@@ -30,6 +30,11 @@ import com.corrodinggames.rts.game.units.Unit as GameUnit
 /** A native tactical world, without remote AI, global fog discovery or mission simulation. */
 class LocalGroupSimulation(private val engine: RWGameEngine, private val projection: NativeProjection) {
     private val workFeedback = NativeRoomFeedback.Guest()
+
+    fun productionProgress(factory: Factory, item: com.corrodinggames.rts.game.units.buildings.BuildQueueItem): Float? =
+        projection.handle(factory)?.let { workFeedback.productionProgress(it, factory, item) }
+
+    fun constructionProgress(unit: GameUnit): Float? = projection.handle(unit)?.let(workFeedback::constructionProgress)
     private data class Pending(
         val intent: CommandIntent,
         val submission: CommandSubmission,
@@ -62,7 +67,8 @@ class LocalGroupSimulation(private val engine: RWGameEngine, private val project
         globalIntervalNanos = NativeRoomGroupStream.RECOVERY_BATCH_INTERVAL_NANOS,
         maxBatch = WireCodec.MAX_GROUP_RESYNC,
     )
-    val hasPendingResync: Boolean get() = awaitingResyncRefs.isNotEmpty() || resync.isNotEmpty()
+    val hasPendingResync: Boolean
+        get() = awaitingResyncRefs.isNotEmpty() || resync.isNotEmpty() || locallyLostGroups.isNotEmpty()
     private val authorityTeams = LinkedHashMap<Int, GroupTeamState>()
     private val deferredRollbackDisable = LinkedHashSet<GroupRef>()
     private val birthOrigins = java.util.IdentityHashMap<GameObject, BirthOrigin>()
@@ -345,7 +351,12 @@ class LocalGroupSimulation(private val engine: RWGameEngine, private val project
 
         // The complete projection arrives only after the previous component set has consumed
         // its last tick. New epochs are then adopted and restored as whole components.
-        projection.authoritySnapshot(delivery.snapshot, delivery.checkpoint)
+        val currentBirths = if (SessionMode.nativeGuest) frame.births.associateBy { it.simulationId } else emptyMap()
+        projection.authoritySnapshot(delivery.snapshot, delivery.checkpoint) { unit ->
+            val birth = currentBirths[unit.id]
+            val origin = birthOrigins[unit]
+            birth != null && origin?.tick == frame.tick && origin.parentId == birth.parentId
+        }
         lastCheckpoint = delivery.checkpoint ?: lastCheckpoint
         journal.addLast(delivery)
         trimJournal()
@@ -353,7 +364,25 @@ class LocalGroupSimulation(private val engine: RWGameEngine, private val project
         val restoredRefs = LinkedHashSet<GroupRef>()
         var restoredCheckpoint = false
         val reissueAfterCorrection = LinkedHashSet<Long>()
-        val coveredActive = checkpointRefs.filter { it in nextGroups.keys }
+        val continuedBirthGroups = if (currentBirths.isNotEmpty()) {
+            val live = projection.registeredUnits().filterNot { it.dead || it.removed }.associateBy { it.id }
+            changedGroups.filterTo(HashSet()) { ref ->
+                val members = nextGroups.getValue(ref).members
+                members.any { it in currentBirths && groupByUnit[it] == null } && members.all { id ->
+                    val unit = live[id] ?: return@all false
+                    val previous = groupByUnit[id]
+                    if (previous == null) {
+                        val origin = birthOrigins[unit]
+                        origin?.tick == frame.tick && currentBirths[id]?.parentId == origin.parentId
+                    } else {
+                        id in allCommittedIds && previous !in disabledGroups && previous !in awaitingResyncRefs &&
+                            previous !in resync && id !in commandReplayIds
+                    }
+                }
+            }
+        } else emptySet()
+        retainedCheckpoints += checkpointRefs.count { it in continuedBirthGroups }
+        val coveredActive = checkpointRefs.filter { it in nextGroups.keys && it !in continuedBirthGroups }
         val restoresExistingTopology = coveredActive.any { it !in changedGroups }
         if (coveredActive.isNotEmpty()) {
             val coveredMembers = coveredActive.flatMapTo(HashSet()) { nextGroups.getValue(it).members }
@@ -384,7 +413,8 @@ class LocalGroupSimulation(private val engine: RWGameEngine, private val project
         val locallyReusable = if (changedGroups.isEmpty()) emptySet() else {
             val unsafePreviousRefs = LinkedHashSet<GroupRef>().apply {
                 addAll(disabledGroups)
-                addAll(resync)
+                // A checksum discrepancy alone can keep simulating through a split or merge.
+                if (!SessionMode.nativeGuest) addAll(resync)
                 addAll(awaitingResyncRefs)
                 addAll(deferredRollbackDisable)
                 anchors.forEach { (sequence, anchor) ->
@@ -403,11 +433,11 @@ class LocalGroupSimulation(private val engine: RWGameEngine, private val project
             GroupTopologyContinuity.reusableGroups(
                 changedGroups.map(nextGroups::getValue),
                 priorGroups.values,
-                projection.registeredUnits().mapTo(HashSet()) { it.id },
+                projection.registeredUnits().filterNot { it.dead || it.removed }.mapTo(HashSet()) { it.id },
                 unsafePreviousRefs,
             ) - checkpointRefs
         }
-        changedGroups.filterNot { it in restoredRefs || it in locallyReusable }.forEach { ref ->
+        changedGroups.filterNot { it in restoredRefs || it in locallyReusable || it in continuedBirthGroups }.forEach { ref ->
             disabledGroups.add(ref)
             resync.add(ref)
             awaitingResyncRefs.add(ref)
@@ -535,9 +565,11 @@ class LocalGroupSimulation(private val engine: RWGameEngine, private val project
         applyServerTeams(delivery)
         if (rollbackWork.isNotEmpty()) authorityTeams.values.forEach(::applyTeamState)
         if (reissueAfterCorrection.isNotEmpty()) reissuePending(reissueAfterCorrection)
+        if (SessionMode.nativeGuest) discardUnadmittedBirths()
         pruneBirthLineage()
         NativeObstacleCosts.flush(engine)
         if (SessionMode.nativeGuest) workFeedback.commit(frame, projection, delivery.reset)
+        if (SessionMode.nativeGuest) refreshLostGroups()
         compareDigests(frame)
         NativeUnitAccounting.reconcile(engine)
         committedFrames++
@@ -552,20 +584,32 @@ class LocalGroupSimulation(private val engine: RWGameEngine, private val project
     private data class RollbackPlan(val work: List<RollbackWork>, val deferDisable: Set<GroupRef>)
 
     private val disabledGroups = LinkedHashSet<GroupRef>()
+    private val suspectDigests = HashSet<GroupRef>()
+    private val locallyLostGroups = LinkedHashSet<GroupRef>()
+
+    private fun refreshLostGroups() {
+        locallyLostGroups.clear()
+        for (unit in projection.registeredUnits()) {
+            if (unit.dead || unit.removed) groupByUnit[unit.id]?.let(locallyLostGroups::add)
+        }
+    }
 
     fun drainResync(nowNanos: Long): List<GroupRef> {
         if (!SessionMode.nativeGuest) return resyncBudget.reserve(awaitingResyncRefs + resync, nowNanos)
-        return nativeResyncBudget.reserve(disabledGroups, nowNanos).ifEmpty {
-            resyncBudget.reserve(awaitingResyncRefs + resync - disabledGroups, nowNanos)
+        val urgent = disabledGroups + locallyLostGroups
+        return nativeResyncBudget.reserve(urgent, nowNanos).ifEmpty {
+            resyncBudget.reserve(awaitingResyncRefs + resync - urgent, nowNanos)
         }
     }
 
     private fun clearRecoveryBudget(ref: GroupRef) {
+        suspectDigests.remove(ref)
         resyncBudget.clear(ref)
         nativeResyncBudget.clear(ref)
     }
 
     private fun resetCommittedTimeline() {
+        if (SessionMode.nativeGuest) discardUnadmittedBirths()
         pending.clear()
         lastCheckpoint = null
         finishedShells.clear()
@@ -583,6 +627,8 @@ class LocalGroupSimulation(private val engine: RWGameEngine, private val project
         authorityTeams.clear()
         deferredRollbackDisable.clear()
         disabledGroups.clear()
+        suspectDigests.clear()
+        locallyLostGroups.clear()
         birthOrigins.clear()
         localEmitters.toList().forEach { it.destroy() }
         localEmitters.clear()
@@ -866,7 +912,7 @@ class LocalGroupSimulation(private val engine: RWGameEngine, private val project
     private fun capturePredictionAnchor(intent: CommandIntent): PredictionAnchor? {
         val selectedUnits = intent.unitHandles.mapNotNull(projection::unit)
         if (selectedUnits.size != intent.unitHandles.size || selectedUnits.isEmpty()) return null
-        val registeredById = projection.registeredUnits().associateBy { it.id }
+        val registeredById = projection.registeredUnits().filterNot { it.dead || it.removed }.associateBy { it.id }
         val ids = selectedUnits.map { it.id }
         if (ids.any { it !in registeredById }) return null
         val refs = ids.mapNotNullTo(LinkedHashSet(), groupByUnit::get)
@@ -1280,6 +1326,17 @@ class LocalGroupSimulation(private val engine: RWGameEngine, private val project
         }
     }
 
+    private fun discardUnadmittedBirths() {
+        // Admission and component replay have completed. Units missing from the projection
+        // have no command handle, even when native simulation gave them a provisional ID.
+        val discarded = birthOrigins.keys.filterIsInstance<GameUnit>().filter { projection.handle(it) == null }
+        if (discarded.isEmpty()) return
+        discarded.forEach(::removeNativeObject)
+        suppressedBirths += discarded.size
+        GameObject.processNewObjects()
+        engine.unitGeoIndex.updateStaleUnitBuckets()
+    }
+
     private fun removeBornAfter(anchor: GroupAnchor) {
         val memberIds = anchor.members
         val anchorTick = anchor.state.tick
@@ -1547,7 +1604,7 @@ class LocalGroupSimulation(private val engine: RWGameEngine, private val project
                 if (updateShadow) authorityTeams[state.team] = state
                 applyTeamState(state)
             }
-        } else {
+        } else if (!SessionMode.nativeGuest || replaceShadow) {
             delivery.snapshot.player?.let { player ->
                 if (updateShadow) {
                     val previous = authorityTeams[player.team]
@@ -1639,7 +1696,9 @@ class LocalGroupSimulation(private val engine: RWGameEngine, private val project
             }
             if (sampled.size != group.members.size || localHash != digest.hash) {
                 mismatchedDigests++
-                if (group.ref !in awaitingResyncRefs) resync.add(group.ref)
+                if (group.ref !in awaitingResyncRefs && group.ref !in locallyLostGroups &&
+                    (!SessionMode.nativeGuest || sampled.size != group.members.size || !suspectDigests.add(group.ref))
+                ) resync.add(group.ref)
             } else {
                 matchedDigests++
                 resync.remove(group.ref)

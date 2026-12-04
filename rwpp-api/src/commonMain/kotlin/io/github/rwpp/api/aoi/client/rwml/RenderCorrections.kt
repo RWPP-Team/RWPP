@@ -3,12 +3,15 @@ package io.github.rwpp.api.aoi.client.rwml
 import com.corrodinggames.rts.game.RWGameEngine
 import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.render.CanvasLike
-import java.util.Collections
+import io.github.rwpp.api.game.map.NativeMapEdges
 import java.util.IdentityHashMap
+import kotlin.math.abs
+import kotlin.math.hypot
 import com.corrodinggames.rts.game.units.Unit as GameUnit
 
-private const val CORRECTION_DURATION_NANOS = 200_000_000L
-private const val MAX_CORRECTION_DISTANCE = 128.0
+private const val CORRECTION_DURATION_NANOS = 240_000_000L
+private const val MAX_CORRECTION_DISTANCE = 192.0
+private const val MAX_RENDER_OFFSET = 256.0
 
 /** Value type and decay helper are kept independent from engine time for deterministic checks. */
 internal data class RenderOffset(val x: Float, val y: Float)
@@ -17,6 +20,18 @@ internal fun decayRenderOffset(offset: RenderOffset, elapsedNanos: Long): Render
     val remainingNanos = elapsedNanos.coerceIn(0L, CORRECTION_DURATION_NANOS)
     val scale = (1.0 - remainingNanos.toDouble() / CORRECTION_DURATION_NANOS).toFloat()
     return RenderOffset(offset.x * scale, offset.y * scale)
+}
+
+internal fun combineRenderCorrection(correction: RenderOffset, remaining: RenderOffset): RenderOffset? {
+    val distance = hypot(correction.x.toDouble(), correction.y.toDouble())
+    if (!distance.isFinite() || distance > MAX_CORRECTION_DISTANCE) return null
+
+    val x = remaining.x + correction.x
+    val y = remaining.y + correction.y
+    val total = hypot(x.toDouble(), y.toDouble())
+    if (!total.isFinite() || total == 0.0) return null
+    val scale = minOf(1.0, MAX_RENDER_OFFSET / total).toFloat()
+    return RenderOffset(x * scale, y * scale)
 }
 
 /** Applies presentation-only position corrections while the engine's render lock is held. */
@@ -34,7 +49,8 @@ object RenderCorrections {
     @JvmStatic
     fun correct(unit: GameUnit, oldX: Float, oldY: Float) {
         if (oldX == unit.x && oldY == unit.y) return
-        val renderLock = GameEngine.getInstance().renderLock
+        val engine = GameEngine.getInstance()
+        val renderLock = engine.renderLock
         synchronized(renderLock) {
             val newX = unit.x
             val newY = unit.y
@@ -42,23 +58,16 @@ object RenderCorrections {
             val correctionY = oldY - newY
             val now = System.nanoTime()
             synchronized(lock) {
-                if (!oldX.isFinite() || !oldY.isFinite() || !newX.isFinite() || !newY.isFinite() ||
-                    !correctionX.isFinite() || !correctionY.isFinite() || exceedsLimit(correctionX, correctionY)
-                ) {
-                    offsets.remove(unit)
-                    return
+                val map = engine.map
+                val edges = NativeMapEdges.edges
+                val crossesMapEdge = map != null &&
+                    ((edges.horizontal && abs(correctionX) > map.pixelWidth / 2f) ||
+                        (edges.vertical && abs(correctionY) > map.pixelHeight / 2f))
+                val next = if (crossesMapEdge) null else {
+                    val remaining = offsets[unit]?.at(now) ?: RenderOffset(0f, 0f)
+                    combineRenderCorrection(RenderOffset(correctionX, correctionY), remaining)
                 }
-
-                val remaining = offsets[unit]?.at(now) ?: RenderOffset(0f, 0f)
-                val combinedX = remaining.x + correctionX
-                val combinedY = remaining.y + correctionY
-                if (!combinedX.isFinite() || !combinedY.isFinite() || exceedsLimit(combinedX, combinedY) ||
-                    (combinedX == 0f && combinedY == 0f)
-                ) {
-                    offsets.remove(unit)
-                } else {
-                    offsets[unit] = TimedOffset(RenderOffset(combinedX, combinedY), now)
-                }
+                if (next == null) offsets.remove(unit) else offsets[unit] = TimedOffset(next, now)
             }
         }
     }
@@ -79,25 +88,20 @@ object RenderCorrections {
                 return
             }
             val now = System.nanoTime()
-            val live = Collections.newSetFromMap(IdentityHashMap<GameUnit, Boolean>())
             val shifted = ArrayList<Pair<GameUnit, RenderOffset>>()
             synchronized(lock) {
-                for (unit in GameUnit.unitList.filterIsInstance<GameUnit>()) {
-                    if (unit.removed) continue
-                    live.add(unit)
-                    val timed = offsets[unit] ?: continue
+                val iterator = offsets.entries.iterator()
+                while (iterator.hasNext()) {
+                    val (unit, timed) = iterator.next()
                     val remaining = timed.at(now)
-                    if (remaining.x == 0f && remaining.y == 0f) {
-                        offsets.remove(unit)
-                        continue
+                    if (unit.removed || unit.dead || (remaining.x == 0f && remaining.y == 0f) ||
+                        !(unit.x + remaining.x).isFinite() || !(unit.y + remaining.y).isFinite()
+                    ) {
+                        iterator.remove()
+                    } else {
+                        shifted += unit to remaining
                     }
-                    if (!(unit.x + remaining.x).isFinite() || !(unit.y + remaining.y).isFinite()) {
-                        offsets.remove(unit)
-                        continue
-                    }
-                    shifted += unit to remaining
                 }
-                offsets.keys.removeIf { it !in live }
             }
 
             withTemporaryRenderOffsets(shifted) {
@@ -105,9 +109,6 @@ object RenderCorrections {
             }
         }
     }
-
-    private fun exceedsLimit(x: Float, y: Float): Boolean = x.toDouble() * x.toDouble() + y.toDouble() * y.toDouble() >
-        MAX_CORRECTION_DISTANCE * MAX_CORRECTION_DISTANCE
 
     private inline fun withTemporaryRenderOffsets(shifted: List<Pair<GameUnit, RenderOffset>>, draw: () -> Unit) {
         val originals = ArrayList<OriginalPosition>(shifted.size)

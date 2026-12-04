@@ -168,10 +168,7 @@ internal object RefreshUiEventCallbacks {
 
 /** Publishes the API lifecycle after the native engine has completed its initialization. */
 internal object EngineLoadedCallbacks {
-    fun publishGameLoaded(
-        @Suppress("UNUSED_PARAMETER") target: Any,
-        @Suppress("UNUSED_PARAMETER") context: Any,
-    ) {
+    fun publishGameLoaded() {
         ApiRuntime.onGameLoaded()
     }
 }

@@ -16,7 +16,8 @@ import io.github.rwpp.api.event.events.DisconnectEvent
 import io.github.rwpp.api.game.GameRoom
 import io.github.rwpp.api.game.impl.GameRoomImpl
 import io.github.rwpp.api.map.XMLMap
-import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /** One room's active modes and owned runtime resources. Keep this instance for one room session. */
 class GameModeSession(
@@ -30,11 +31,17 @@ class GameModeSession(
         val automatic: Boolean,
     )
 
-    private data class RestoreResult(val states: List<ActiveMode>, val failure: Throwable?)
-
     private val lock = Any()
     private val lifecycleOwner = EventOwner()
-    private val activationCounter = AtomicLong()
+    private var activationCounter = 0L
+    private val roomModes = MutableStateFlow(emptyList<RoomGameMode>())
+
+    /** Host selection, or the last selection advertised by the current room host. */
+    val advertisedModes = roomModes.asStateFlow()
+
+    internal fun receiveAdvertisedModes(modes: List<RoomGameMode>) {
+        if (!gameRoom.isHost) roomModes.value = modes
+    }
     private val active = LinkedHashMap<String, ActiveMode>()
     private var closed = false
     private var changing = false
@@ -82,9 +89,23 @@ class GameModeSession(
     val activeModes: List<GameMode>
         get() = synchronized(lock) { orderedActive().map(ActiveMode::mode) }
 
+    /** Explicit choices, excluding modes that only serve as requirements. */
+    val selectedModes: List<GameMode>
+        get() = synchronized(lock) { selectedModesLocked() }
+
     /** True if an explicit active mode will modify the map before host start. */
     val hasMapTransformers: Boolean
         get() = synchronized(lock) { active.values.any { it.mode.transformsMap } }
+
+    internal val needsMapInspection: Boolean
+        get() = synchronized(lock) {
+            val modes = active.values.map(ActiveMode::mode)
+            modes.any(GameMode::transformsMap) ||
+                modes.isNotEmpty() && modes.none { it.kind == GameModeKind.BASE } &&
+                registry.all().any { native ->
+                    native.nativeMapInfoType != null && modes.any { it.conflictsWithMode(native) }
+                }
+        }
 
     /** The built-in room speed multiplier, or 1 when that mode is not active. */
     val gameSpeed: Float
@@ -93,78 +114,52 @@ class GameModeSession(
                 .fold(1f) { speed, state -> speed * (state.mode as GameSpeedMode).multiplier }
         }
 
-    /** Activate a parameterized mode instance and all registered requirements as one transaction. */
+    /** Resolve a proposed selection without enabling modes or changing the room. */
+    fun previewSelection(modes: Collection<GameMode>): GameModeSelection = synchronized(lock) {
+        planSelection(modes)
+    }
+
+    /** Commit the whole selection. Requirements are enabled first and unused automatic modes are released. */
+    fun applySelection(modes: Collection<GameMode>): GameModeSelection = synchronized(lock) {
+        checkMutable()
+        applySelectionLocked(planSelection(modes))
+    }
+
+    /** Activate a parameterized instance together with its registered requirements. */
     fun activate(mode: GameMode, owner: EventOwner? = null): GameMode = synchronized(lock) {
         checkMutable()
-        registry.validateMode(mode)
-        check(mode.id !in active) { "Game mode '${mode.id}' is already active; use replace() to update it." }
-        changing = true
-        try {
-            activateTransaction(mode, replacing = emptySet())
-        } finally {
-            changing = false
-        }
+        if (mode.id in active) throw DuplicateGameModeException(mode.id)
+        applySelectionLocked(planSelection(selectedModesLocked() + mode))
         ownActivation(mode, owner)
-        publishRoomRules()
         mode
     }
 
-    /** Activate a registered mode and its dependencies. */
     fun activate(modeId: String, owner: EventOwner? = null): GameMode = activate(requireRegistered(modeId), owner)
 
-    /**
-     * Atomically replace the active mode with the same ID. A base mode also replaces the active
-     * base mode. Validation happens before teardown; if enabling fails, prior modes are restored.
-     */
+    /** Replace the same ID, or the current explicit choice in the same exclusive slot. */
     fun replace(mode: GameMode, owner: EventOwner? = null): GameMode = synchronized(lock) {
         checkMutable()
-        registry.validateMode(mode)
-        val replacedIds = replacementIds(mode)
-        changing = true
-        try {
-            activateTransaction(mode, replacedIds)
-        } finally {
-            changing = false
-        }
+        val retained = selectedModesLocked().filterNot { it.id == mode.id || it.sharesExclusiveSlot(mode) }
+        applySelectionLocked(planSelection(retained + mode), forceReplace = mode.id)
         ownActivation(mode, owner)
-        publishRoomRules()
         mode
     }
 
-    /** Replace using the registered definition. */
     fun replace(modeId: String, owner: EventOwner? = null): GameMode = replace(requireRegistered(modeId), owner)
 
-    /** Deactivate a mode and prune automatically activated requirements that become unused. */
+    /** Remove a choice, unless another selected mode still needs it. */
     fun deactivate(modeId: String): Boolean = synchronized(lock) {
         checkMutable()
         if (modeId !in active) return@synchronized false
-        val dependents = dependentClosure(modeId)
-        if (dependents.any { id -> active[id]?.automatic != true }) {
+        val selection = planSelection(selectedModesLocked().filterNot { it.id == modeId })
+        if (selection.effective.any { it.id == modeId }) {
             throw GameModeDependencyException(
-                "Cannot deactivate '$modeId'; active modes depend on it: ${dependents.joinToString()}.",
+                "Cannot deactivate '$modeId'; required by " +
+                    selection.requiredBy(modeId).joinToString { it.id } + ".",
             )
         }
-        changing = true
-        try {
-            val removeIds = linkedSetOf(modeId).apply { addAll(dependents) }
-            addOrphanedAutomaticDependencies(removeIds)
-            val closeOrder = orderedActive().filter { it.mode.id in removeIds }.asReversed()
-            var failure: Throwable? = null
-            closeOrder.forEach { state ->
-                active.remove(state.mode.id)
-                failure = failure.append(closeState(state))
-            }
-            try {
-                applyGameSpeed()
-            } catch (speedFailure: Throwable) {
-                failure = failure.append(speedFailure)
-            }
-            publishRoomRules()
-            failure?.let { throw GameModeException("Could not fully deactivate '$modeId'.", it) }
-            true
-        } finally {
-            changing = false
-        }
+        applySelectionLocked(selection)
+        true
     }
 
     /** Deactivate every active mode in reverse dependency/order sequence. */
@@ -180,6 +175,7 @@ class GameModeSession(
                     failure = failure.append(closeState(state))
                 }
                 nativeBaseMode = null
+                roomModes.value = emptyList()
                 try {
                     applyGameSpeed()
                 } catch (speedFailure: Throwable) {
@@ -214,7 +210,7 @@ class GameModeSession(
             )
         }
         ordered.forEach { it.mode.transformMap(map, it.context) }
-        ordered.forEach { it.mode.validateMap(map, it.context) }
+        activeModes.forEach { it.mode.validateMap(map, it.context) }
         if (explicitBase == null) {
             validateObservedBaseConflicts(
                 activeModes.map { it.mode },
@@ -254,229 +250,98 @@ class GameModeSession(
         }
     }
 
-    private fun activateTransaction(mode: GameMode, replacing: Set<String>) {
-        val affected = active.values.filter { it.mode.id in replacing }
-        val unaffected = active.values.filterNot { it.mode.id in replacing }
-        val plan = resolvePlan(mode, unaffected.map { it.mode.id }.toSet(), replacing)
-        val combined = unaffected.map { it.mode } + plan
-        if (gameRoom.rwppOptions.value.aoiEnabled && combined.any { !it.supportsVisibilityFiltering() }) {
+    private fun selectedModesLocked(): List<GameMode> = active.values.filterNot(ActiveMode::automatic).map(ActiveMode::mode)
+
+    private fun planSelection(modes: Collection<GameMode>): GameModeSelection {
+        val selection = resolveGameModeSelection(modes, registry, active.mapValues { it.value.mode }, nativeBaseMode)
+        val combined = selection.effective
+        val unsupported = combined.filterNot { it.supportsVisibilityFiltering() }
+        if (gameRoom.rwppOptions.value.aoiEnabled && unsupported.isNotEmpty()) {
             throw GameModeConflictException(AoiText.text("veil.nativeRoom.visibilitySkirmishOnly"))
         }
-        validateCombined(combined)
-        validateObservedBaseConflicts(combined, nativeBaseMode)
-        val removedDependents = affected.flatMap { old ->
-            active.values.filter { state ->
-                state.mode.id !in replacing &&
-                        plan.none { it.id == old.mode.id } && old.mode.id in state.mode.requires
-            }.map { it.mode.id }
-        }.distinct()
-        if (removedDependents.isNotEmpty()) {
-            throw GameModeDependencyException(
-                "Cannot replace ${replacing.joinToString()}; active modes depend on it: ${removedDependents.joinToString()}.",
-            )
-        }
-        requireAuthority(active.values.map { it.mode } + plan)
+        requireAuthority(combined + active.values.filter { state -> combined.none { it === state.mode } }.map(ActiveMode::mode))
+        combinedRoomRules(combined)
+        return selection
+    }
 
-        if (affected.isEmpty()) {
-            val created = enablePlan(plan, unaffected, mode.id)
-            created.forEach { active[it.mode.id] = it }
-            try {
-                applyGameSpeed()
-            } catch (failure: Throwable) {
-                created.asReversed().forEach { state ->
-                    active.remove(state.mode.id)
-                    failure.addSuppressedSafely(closeState(state))
-                }
-                try {
-                    applyGameSpeed()
-                } catch (restoreFailure: Throwable) {
-                    failure.addSuppressedSafely(restoreFailure)
-                }
-                throw GameModeException("Could not apply game mode '${mode.id}'.", failure)
-            }
-            return
+    private fun applySelectionLocked(selection: GameModeSelection, forceReplace: String? = null): GameModeSelection {
+        val before = orderedActive()
+        val target = selection.effective.associateBy(GameMode::id)
+        val explicit = selection.selected.mapTo(HashSet(), GameMode::id)
+        val replaced = HashSet<String>()
+        // Dependent resources may hold references to a required mode's previous activation.
+        val closing = before.filter { state ->
+            val mode = state.mode
+            val needsRestart = target[mode.id] !== mode || mode.id == forceReplace || mode.requires.any(replaced::contains)
+            if (needsRestart) replaced.add(mode.id)
+            needsRestart
         }
-
-        val oldInCloseOrder = orderedActive().filter { it.mode.id in replacing }.asReversed()
-        var closeFailure: Throwable? = null
-        oldInCloseOrder.forEach { state ->
-            active.remove(state.mode.id)
-            closeFailure = closeFailure.append(closeState(state))
-        }
+        val created = ArrayList<ActiveMode>()
+        changing = true
         try {
-            applyGameSpeed()
-        } catch (failure: Throwable) {
-            closeFailure = closeFailure.append(failure)
-        }
-        if (closeFailure != null) {
-            val restored = restoreStates(oldInCloseOrder.asReversed())
-            restored.states.forEach { active[it.mode.id] = it }
-            closeFailure?.addSuppressedSafely(restored.failure)
-            try {
-                applyGameSpeed()
-            } catch (restoreSpeedFailure: Throwable) {
-                closeFailure = closeFailure.append(restoreSpeedFailure)
+            var closeFailure: Throwable? = null
+            for (state in closing.asReversed()) {
+                active.remove(state.mode.id)
+                closeFailure = closeFailure.append(closeState(state))
             }
-            closeFailure?.let { throw GameModeException("Could not replace the active game mode.", it) }
-        }
-
-        var created = emptyList<ActiveMode>()
-        try {
-            created = enablePlan(plan, active.values.toList(), mode.id)
-            created.forEach { active[it.mode.id] = it }
-            applyGameSpeed()
+            closeFailure?.let { throw it }
+            for (mode in selection.effective) {
+                if (mode.id in active) continue
+                val state = openState(mode, ++activationCounter, automatic = mode.id !in explicit)
+                active[mode.id] = state
+                created += state
+            }
+            if (created.isNotEmpty() || closing.isNotEmpty()) applyGameSpeed()
+            val ordered = selection.effective.map { active.getValue(it.id).copy(automatic = it.id !in explicit) }
+            active.clear()
+            for (state in ordered) active[state.mode.id] = state
         } catch (failure: Throwable) {
-            created.asReversed().forEach { state ->
+            for (state in created.asReversed()) {
                 active.remove(state.mode.id)
                 failure.addSuppressedSafely(closeState(state))
             }
-            val restored = restoreStates(oldInCloseOrder.asReversed())
-            restored.states.forEach { active[it.mode.id] = it }
-            failure.addSuppressedSafely(restored.failure)
-            try {
-                applyGameSpeed()
-            } catch (restoreFailure: Throwable) {
-                failure.addSuppressedSafely(restoreFailure)
-            }
-            throw GameModeException(
-                "Could not activate replacement mode '${mode.id}'; prior modes were restored when possible.",
-                failure
-            )
-        }
-    }
-
-    private fun replacementIds(mode: GameMode): Set<String> = buildSet {
-        if (mode.id in active) add(mode.id)
-        if (mode.kind == GameModeKind.BASE) {
-            active.values.filter { it.mode.kind == GameModeKind.BASE }.forEach { add(it.mode.id) }
-        }
-        // Drop automatic requirements that will have no remaining dependent after the old
-        // mode is removed. resolvePlan() can add them back if the replacement still requires
-        // them; modes required by any retained active mode stay in place.
-        addOrphanedAutomaticDependencies(this)
-    }
-
-    private fun resolvePlan(root: GameMode, alreadyActive: Set<String>): List<GameMode> =
-        resolvePlan(root, alreadyActive, emptySet())
-
-    private fun resolvePlan(root: GameMode, alreadyActive: Set<String>, replacing: Set<String>): List<GameMode> {
-        val result = LinkedHashMap<String, GameMode>()
-        val visiting = LinkedHashSet<String>()
-        val replacedModes = active.values.filter { it.mode.id in replacing }.associate { it.mode.id to it.mode }
-
-        fun visit(mode: GameMode) {
-            if (mode.id in alreadyActive || mode.id in result) return
-            if (!visiting.add(mode.id)) {
-                throw GameModeDependencyException("Game mode dependency cycle: ${(visiting + mode.id).joinToString(" -> ")}.")
-            }
-            mode.requires.sorted().forEach { requiredId ->
-                if (requiredId in alreadyActive) return@forEach
-                val required =
-                    if (requiredId == root.id) root else registry.get(requiredId) ?: replacedModes[requiredId]
-                    ?: throw MissingGameModeException(requiredId)
-                visit(required)
-            }
-            visiting.remove(mode.id)
-            result[mode.id] = mode
-        }
-
-        visit(root)
-        return result.values.toList()
-    }
-
-    private fun validateCombined(modes: List<GameMode>) {
-        val byId = LinkedHashMap<String, GameMode>()
-        modes.forEach { mode ->
-            check(
-                byId.put(
-                    mode.id,
-                    mode
-                ) == null
-            ) { "Game mode '${mode.id}' appears more than once in an activation transaction." }
-        }
-        val bases = modes.filter { it.kind == GameModeKind.BASE }
-        if (bases.size > 1) {
-            throw GameModeConflictException("Base modes are mutually exclusive: ${bases.joinToString { it.id }}.")
-        }
-        modes.forEach { mode ->
-            mode.requires.forEach { required ->
-                if (required !in byId) {
-                    throw GameModeDependencyException("Game mode '${mode.id}' requires inactive mode '$required'.")
+            for (old in closing) {
+                try {
+                    check(old.mode.requires.all(active::containsKey)) {
+                        "Could not restore '${old.mode.id}' because an earlier dependency failed to restore."
+                    }
+                    active[old.mode.id] = openState(old.mode, old.activationOrder, old.automatic)
+                } catch (restoreFailure: Throwable) {
+                    failure.addSuppressedSafely(restoreFailure)
                 }
             }
-            mode.conflictsWith.forEach { conflict ->
-                if (conflict in byId && conflict != mode.id) {
-                    throw GameModeConflictException("Game mode '${mode.id}' conflicts with '$conflict'.")
-                }
-            }
+            val restored = before.mapNotNull { active[it.mode.id] }
+            active.clear()
+            for (state in restored) active[state.mode.id] = state
+            failure.addSuppressedSafely(runCatching { applyGameSpeed() }.exceptionOrNull())
+            publishRoomRules()
+            throw GameModeException("Could not apply the game mode selection.", failure)
+        } finally {
+            changing = false
         }
-        modes.indices.forEach { firstIndex ->
-            for (secondIndex in firstIndex + 1 until modes.size) {
-                val first = modes[firstIndex]
-                val second = modes[secondIndex]
-                if (first.id in second.conflictsWith || second.id in first.conflictsWith) {
-                    throw GameModeConflictException("Game modes '${first.id}' and '${second.id}' conflict.")
-                }
-            }
-        }
+        publishRoomRules()
+        return selection
     }
 
     private fun validateObservedBaseConflicts(modes: List<GameMode>, observedBase: GameMode?) {
         if (observedBase == null || modes.any { it.kind == GameModeKind.BASE }) return
-        modes.forEach { mode ->
-            if (observedBase.id in mode.conflictsWith || mode.id in observedBase.conflictsWith) {
-                throw GameModeConflictException(
-                    "Game mode '${mode.id}' conflicts with the observed native base '${observedBase.id}'.",
-                )
-            }
+        modes.firstOrNull { it.conflictsWithMode(observedBase) }?.let { mode ->
+            throw GameModeConflictException(
+                "Game mode '${mode.id}' conflicts with the native map mode '${observedBase.id}'.",
+                listOf(mode.id, observedBase.id),
+            )
         }
     }
 
-    private fun enablePlan(plan: List<GameMode>, existing: List<ActiveMode>, rootId: String): List<ActiveMode> {
-        val created = mutableListOf<ActiveMode>()
+    private fun openState(mode: GameMode, activationOrder: Long, automatic: Boolean): ActiveMode {
+        val state = ActiveMode(mode, GameModeContext(gameRoom, this, EventOwner()), activationOrder, automatic)
         try {
-            plan.forEach { mode ->
-                if (mode.id in active || existing.any { it.mode.id == mode.id } || created.any { it.mode.id == mode.id }) return@forEach
-                val owner = EventOwner()
-                val context = GameModeContext(gameRoom, this, owner)
-                val state =
-                    ActiveMode(mode, context, activationCounter.incrementAndGet(), automatic = mode.id != rootId)
-                try {
-                    mode.onEnable(context)
-                } catch (failure: Throwable) {
-                    failure.addSuppressedSafely(closeState(state))
-                    throw failure
-                }
-                created += state
-            }
+            mode.onEnable(state.context)
         } catch (failure: Throwable) {
-            created.asReversed().forEach { failure.addSuppressedSafely(closeState(it)) }
+            failure.addSuppressedSafely(closeState(state))
             throw failure
         }
-        return created
-    }
-
-    private fun restoreStates(states: List<ActiveMode>): RestoreResult {
-        val restored = mutableListOf<ActiveMode>()
-        var failure: Throwable? = null
-        states.forEach { old ->
-            val owner = EventOwner()
-            val context = GameModeContext(gameRoom, this, owner)
-            val renewed = ActiveMode(old.mode, context, old.activationOrder, old.automatic)
-            try {
-                old.mode.onEnable(context)
-                restored += renewed
-            } catch (restoreFailure: Throwable) {
-                restoreFailure.addSuppressedSafely(closeState(renewed))
-                failure = failure.append(
-                    GameModeException(
-                        "Failed to restore game mode '${old.mode.id}' after a transaction rollback.",
-                        restoreFailure
-                    ),
-                )
-            }
-        }
-        return RestoreResult(restored, failure)
+        return state
     }
 
     private fun closeState(state: ActiveMode): Throwable? {
@@ -494,73 +359,8 @@ class GameModeSession(
         return failure
     }
 
-    private fun orderedActive(): List<ActiveMode> {
-        val states = active.values.toList()
-        if (states.size < 2) return states
-        val byId = states.associateBy { it.mode.id }
-        val incoming = states.associate { it.mode.id to 0 }.toMutableMap()
-        val outgoing = states.associate { it.mode.id to mutableListOf<String>() }
-        states.forEach { state ->
-            state.mode.requires.filter { it in byId }.forEach { required ->
-                outgoing.getValue(required) += state.mode.id
-                incoming[state.mode.id] = incoming.getValue(state.mode.id) + 1
-            }
-        }
-        val compare = compareBy<ActiveMode>(
-            { if (it.mode.kind == GameModeKind.BASE) 0 else 1 },
-            { it.mode.order },
-            { it.activationOrder },
-            { it.mode.id },
-        )
-        val ready = states.filter { incoming.getValue(it.mode.id) == 0 }.toMutableList()
-        val result = mutableListOf<ActiveMode>()
-        while (ready.isNotEmpty()) {
-            val next = ready.minWithOrNull(compare)!!
-            ready.remove(next)
-            result += next
-            outgoing.getValue(next.mode.id).forEach { dependent ->
-                val remaining = incoming.getValue(dependent) - 1
-                incoming[dependent] = remaining
-                if (remaining == 0) ready += byId.getValue(dependent)
-            }
-        }
-        if (result.size != states.size) {
-            throw GameModeDependencyException("Active game modes contain a dependency cycle.")
-        }
-        return result
-    }
-
-    private fun dependentClosure(modeId: String): Set<String> {
-        val result = LinkedHashSet<String>()
-        var changed = true
-        while (changed) {
-            changed = false
-            active.values.forEach { state ->
-                if (state.mode.id !in result &&
-                    (modeId in state.mode.requires || state.mode.requires.any { it in result })
-                ) {
-                    if (result.add(state.mode.id)) changed = true
-                }
-            }
-        }
-        return result
-    }
-
-    private fun addOrphanedAutomaticDependencies(removeIds: MutableSet<String>) {
-        var changed: Boolean
-        do {
-            changed = false
-            active.values.forEach { candidate ->
-                if (candidate.automatic && candidate.mode.id !in removeIds &&
-                    active.values.none { dependent ->
-                        dependent.mode.id !in removeIds && candidate.mode.id in dependent.mode.requires
-                    }
-                ) {
-                    if (removeIds.add(candidate.mode.id)) changed = true
-                }
-            }
-        } while (changed)
-    }
+    private fun orderedActive(): List<ActiveMode> =
+        orderGameModes(active.values.map(ActiveMode::mode)).map { active.getValue(it.id) }
 
     private fun findBaseForNativeType(type: String?): GameMode? {
         if (type.isNullOrBlank()) return null
@@ -643,11 +443,20 @@ class GameModeSession(
     }
 
     internal fun releaseMatchResources() {
-        val contexts = synchronized(lock) { active.values.map { it.context } }
+        val contexts = synchronized(lock) {
+            nativeBaseMode = null
+            active.values.map { it.context }
+        }
         contexts.forEach(GameModeContext::releaseMatchResources)
     }
 
     private fun publishRoomRules() {
+        if (!gameRoom.isHost) return
+        roomModes.value = orderedActive().map { state ->
+            val mode = state.mode
+            val name = mode.displayName.filterNot(Char::isISOControl).trim().take(GAME_MODE_NAME_LIMIT)
+            RoomGameMode(mode.id, name.ifEmpty { mode.id }, state.automatic)
+        }
         (gameRoom as? GameRoomImpl)?.updateSpecialRoomRules(active.values.map(ActiveMode::mode))
     }
 

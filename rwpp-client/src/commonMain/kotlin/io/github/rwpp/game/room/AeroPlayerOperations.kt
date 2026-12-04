@@ -12,9 +12,10 @@ import com.corrodinggames.rts.game.ai.AI
 import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.api.game.Game
 import io.github.rwpp.appKoin
+import io.github.rwpp.game.configuredPlayerNameColor
 
 internal data class AeroPlayerRow(
-    val player: Team, val slot: Int, val ally: Int, val name: String, val color: Int,
+    val player: Team, val slot: Int, val ally: Int, val name: String, val color: Int, val nameColor: Int?,
     val ping: String, val pingMs: Int, val ai: Boolean, val defeated: Boolean, val local: Boolean, val shared: Boolean,
 )
 
@@ -27,7 +28,7 @@ internal fun snapshotAeroPlayers(engine: GameEngine): AeroPlayerRoster {
     val network = engine.networkEngine
     val rows = (0 until Team.totalTeamSlots).mapNotNull { Team.getTeam(it) }.map {
         AeroPlayerRow(
-            it, it.teamId, it.allyTeam, it.name.orEmpty(), it.color, it.pingStatusText, it.ping,
+            it, it.teamId, it.allyTeam, it.name.orEmpty(), it.getColor(), it.configuredPlayerNameColor, it.pingStatusText, it.ping,
             it.isAI, it.defeated, it === network.localTeam, it.sharedControlEnabled,
         )
     }

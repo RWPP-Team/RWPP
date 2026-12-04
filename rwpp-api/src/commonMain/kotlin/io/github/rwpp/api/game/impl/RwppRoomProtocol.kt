@@ -12,6 +12,10 @@ import io.github.rwpp.api.game.Game
 import io.github.rwpp.api.game.RwppRoomOptions
 import io.github.rwpp.api.game.RwppRoomRules
 import io.github.rwpp.api.game.map.MapEdges
+import io.github.rwpp.api.game.mode.GAME_MODE_NAME_LIMIT
+import io.github.rwpp.api.game.mode.GAME_MODE_SELECTION_LIMIT
+import io.github.rwpp.api.game.mode.RoomGameMode
+import io.github.rwpp.api.game.mode.validGameModeId
 import io.github.rwpp.api.net.*
 import java.util.WeakHashMap
 import java.io.ByteArrayInputStream
@@ -22,9 +26,12 @@ import java.io.DataOutputStream
 internal object RwppRoomProtocol {
     private val admissionVersions = WeakHashMap<Connection, Int>()
     private val sentOptions = WeakHashMap<Connection, RwppRoomOptions>()
+    private val sentModes = WeakHashMap<Connection, List<RoomGameMode>>()
 
     private val optionsKey = PayloadKey("rwpp:room-options", 4, PacketDirection.SERVER_TO_CLIENT,
         RwppRoomOptionsCodec, maxPayloadBytes = RwppRoomOptionsCodec.MAX_BYTES)
+    private val modesKey = PayloadKey("rwpp:room-game-modes", 1, PacketDirection.SERVER_TO_CLIENT,
+        RoomGameModesCodec, maxPayloadBytes = RoomGameModesCodec.MAX_BYTES)
 
     fun install(owner: EventOwner) {
         NativeRoomOperations.install(owner)
@@ -34,10 +41,16 @@ internal object RwppRoomProtocol {
             val network = GameEngine.getInstance()?.networkEngine ?: return@register
             if (!network.isServer && connection === network.clientConnection) room()?.setSessionRwppOptions(options)
         }
+        net.payloadRegistry.register(owner, modesKey) { connection, modes ->
+            val network = GameEngine.getInstance()?.networkEngine ?: return@register
+            if (!network.isServer && connection === network.clientConnection) {
+                room()?.gameModes?.receiveAdvertisedModes(modes)
+            }
+        }
     }
 
     fun afterNativeRegistration(network: NetworkEngine, packet: Packet) {
-        if (!network.isServer || packet.type != 110 || room()?.rwppOptions?.value?.exclusive != true) return
+        if (!network.isServer || packet.type != 110) return
         val connection = packet.connection ?: return
         if (connection.connected && connection.player != null && eligiblePeer(network, connection)) {
             runCatching { appKoin.get<Net>().negotiatePayloadsToClient(connection) }
@@ -87,21 +100,28 @@ internal object RwppRoomProtocol {
         }
     }
 
-    private fun eligiblePeer(network: NetworkEngine, peer: Connection): Boolean =
+    internal fun eligiblePeer(network: NetworkEngine, peer: Connection): Boolean =
         if (network.usingRelayServer) peer.parent != null else isAdmitted(peer)
 
     fun onPeerPayload(connection: Connection) {
-        val options = room()?.rwppOptions?.value ?: return
+        val currentRoom = room() ?: return
+        val options = currentRoom.rwppOptions.value
         val network = GameEngine.getInstance()?.networkEngine ?: return
-        if (!options.hybridSync || !eligiblePeer(network, connection)) return
+        if (!network.isServer || !eligiblePeer(network, connection)) return
         val net = appKoin.get<Net>()
         synchronized(sentOptions) {
-            if (sentOptions[connection] == options || !net.supportsPayload(connection, optionsKey)) return
-            runCatching { net.sendPayloadToClient(connection, optionsKey, options) }
-                .onSuccess {
-                    val first = sentOptions.put(connection, options) == null
-                    if (first) io.github.rwpp.api.game.mode.RoomFeatureProtocol.sendSnapshot(connection)
-                }
+            if (options.hybridSync && sentOptions[connection] != options && net.supportsPayload(connection, optionsKey)) {
+                runCatching { net.sendPayloadToClient(connection, optionsKey, options) }
+                    .onSuccess {
+                        val first = sentOptions.put(connection, options) == null
+                        if (first) io.github.rwpp.api.game.mode.RoomFeatureProtocol.sendSnapshot(connection)
+                    }
+            }
+            val modes = currentRoom.gameModes.advertisedModes.value
+            if (sentModes[connection] != modes && net.supportsPayload(connection, modesKey)) {
+                runCatching { net.sendPayloadToClient(connection, modesKey, modes) }
+                    .onSuccess { sentModes[connection] = modes }
+            }
         }
     }
 
@@ -110,6 +130,47 @@ internal object RwppRoomProtocol {
     private fun hasRwppClient() = runCatching {
         Rwml.get()?.manager()?.handles().orEmpty().any { it.isEnabled && it.descriptor().id() == "io.github.rwpp" }
     }.getOrDefault(false)
+}
+
+internal object RoomGameModesCodec : PayloadCodec<List<RoomGameMode>> {
+    const val MAX_BYTES = 100_000
+
+    override fun encode(value: List<RoomGameMode>): ByteArray {
+        require(value.size <= GAME_MODE_SELECTION_LIMIT && value.distinctBy { it.id }.size == value.size)
+        val buffer = ByteArrayOutputStream()
+        DataOutputStream(buffer).use { out ->
+            out.writeShort(value.size)
+            for (mode in value) {
+                validate(mode)
+                out.writeUTF(mode.id)
+                out.writeUTF(mode.displayName)
+                out.writeBoolean(mode.automatic)
+            }
+        }
+        return buffer.toByteArray()
+    }
+
+    override fun decode(payload: ByteArray): List<RoomGameMode> {
+        require(payload.size in 2..MAX_BYTES)
+        return DataInputStream(ByteArrayInputStream(payload)).use { input ->
+            val count = input.readUnsignedShort()
+            require(count <= GAME_MODE_SELECTION_LIMIT)
+            val ids = HashSet<String>()
+            val modes = List(count) {
+                RoomGameMode(input.readUTF(), input.readUTF(), input.readBoolean()).also {
+                    validate(it)
+                    require(ids.add(it.id))
+                }
+            }
+            require(input.available() == 0)
+            modes
+        }
+    }
+
+    private fun validate(mode: RoomGameMode) {
+        require(validGameModeId(mode.id) && mode.displayName.length in 1..GAME_MODE_NAME_LIMIT &&
+            mode.displayName.none(Char::isISOControl))
+    }
 }
 
 internal object RwppRoomOptionsCodec : PayloadCodec<RwppRoomOptions> {

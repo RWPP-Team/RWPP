@@ -2,6 +2,8 @@
 [CmdletBinding()]
 param(
     [string]$GameRoot = 'D:\steam\steamapps\common\Rusted Warfare',
+    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._+-]*$')]
+    [string]$Version,
     [switch]$EnableClient
 )
 
@@ -153,8 +155,9 @@ Assert-ContainedPath $clientBuildDirectory $projectRoot 'Client build directory'
 Assert-NotReparsePoint $apiBuildDirectory 'API build directory'
 Assert-NotReparsePoint $clientBuildDirectory 'Client build directory'
 
-$apiSourcePath = Get-NewestBuiltArchive $apiBuildDirectory 'rwpp-api-*-jvm.jar' 'RWPP API'
-$clientSourcePath = Get-NewestBuiltArchive $clientBuildDirectory 'rwpp-client-*-jvm.jar' 'RWPP client'
+$versionPattern = if ($Version) { $Version } else { '*' }
+$apiSourcePath = Get-NewestBuiltArchive $apiBuildDirectory "rwpp-api-$versionPattern-jvm.jar" 'RWPP API'
+$clientSourcePath = Get-NewestBuiltArchive $clientBuildDirectory "rwpp-client-$versionPattern-jvm.jar" 'RWPP client'
 Assert-ContainedPath $apiSourcePath $apiBuildDirectory 'API archive'
 Assert-ContainedPath $clientSourcePath $clientBuildDirectory 'Client archive'
 Assert-NotReparsePoint $apiSourcePath 'API archive'
@@ -168,6 +171,9 @@ if ($null -eq $apiMetadata) { throw "API archive is missing META-INF/extension.p
 if ($null -eq $clientMetadata) { throw "Client archive is missing META-INF/extension.properties: $clientSourcePath" }
 if ($apiMetadata.Id -cne 'io.github.rwpp.api') { throw "API artifact has unexpected extension id '$($apiMetadata.Id)'" }
 if ($clientMetadata.Id -cne 'io.github.rwpp') { throw "Client artifact has unexpected extension id '$($clientMetadata.Id)'" }
+if ($apiMetadata.Version -cne $clientMetadata.Version -or ($Version -and $apiMetadata.Version -cne $Version)) {
+    throw "API and client archives must have the same requested version. Found API $($apiMetadata.Version) and client $($clientMetadata.Version)."
+}
 if ($apiMetadata.Version -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]*$' -or $clientMetadata.Version -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]*$') {
     throw 'An extension version contains characters unsafe for a canonical archive filename.'
 }

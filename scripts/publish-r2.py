@@ -49,6 +49,9 @@ MANAGED_NAME = re.compile(r"rwpp-(?:(?:api|client)-[0-9A-Za-z.+-]+-(?:jvm|androi
                           r"(?:compose|skia|skiko)-[0-9A-Za-z.+-]+-[0-9a-f]{16}\.jar)")
 FRAGMENT_NAME = re.compile(r"rwpp-(?:compose|skia|skiko)-[0-9A-Za-z.+-]+-[0-9a-f]{16}\.jar")
 RUNTIME_TAG = "rwpp-runtimes"
+# RWML 1.0.5 can browse preview-only entries. Keep 2.0.2 and its parts
+# downloadable from existing archive links, but stop offering it as stable.
+RETIRED_STABLE_BY_PREVIEW = {"2.1.0-rc02": "2.0.2"}
 
 
 def required(name: str) -> str:
@@ -227,18 +230,33 @@ def main() -> int:
     if not isinstance(entries, list):
         raise SystemExit("registry has no extensions array")
     stable_entry = next((item for item in entries if item.get("id") == ENTRY_ID), None)
-    if stable_entry is None:
-        raise SystemExit(f"registry has no entry for {ENTRY_ID}")
     previews = registry.get("previews", [])
     if not isinstance(previews, list):
         raise SystemExit("registry previews must be an array")
-    entry = stable_entry
+    archived = registry.get("archivedExtensions", [])
+    if not isinstance(archived, list):
+        raise SystemExit("registry archivedExtensions must be an array")
+    preview_entry = next((item for item in previews if item.get("id") == ENTRY_ID), None)
+    template = stable_entry or preview_entry
+    if template is None:
+        raise SystemExit(f"registry has no entry for {ENTRY_ID}")
     if channel == "preview":
-        entry = next((item for item in previews if item.get("id") == ENTRY_ID), None)
+        entry = preview_entry
         if entry is None:
-            entry = {key: value for key, value in stable_entry.items() if key != "artifacts"}
+            entry = {key: value for key, value in template.items() if key != "artifacts"}
             previews.append(entry)
         registry["previews"] = previews
+        retired_version = RETIRED_STABLE_BY_PREVIEW.get(version)
+        if retired_version is not None and stable_entry is not None and stable_entry.get("version") == retired_version:
+            entries.remove(stable_entry)
+            archived.append(stable_entry)
+            registry["archivedExtensions"] = archived
+            print(f"Archived stable RWPP {stable_entry['version']} outside the install catalog")
+    else:
+        entry = stable_entry
+        if entry is None:
+            entry = {key: value for key, value in template.items() if key != "artifacts"}
+            entries.append(entry)
 
     artifacts = []
     sources = {}
@@ -284,9 +302,9 @@ def main() -> int:
     entry["artifacts"] = artifacts
     entry["composeVersion"] = split["compose"]
     entry["skikoVersion"] = split["skiko"]
-    obsolete = old_files - set().union(*(managed_names(item) for item in (*entries, *previews)))
+    obsolete = old_files - set().union(*(managed_names(item) for item in (*entries, *previews, *archived)))
     old_sources = registry.get("sources", {})
-    stable_files = set().union(*(managed_names(item) for item in entries))
+    stable_files = set().union(*(managed_names(item) for item in (*entries, *archived)))
     for name in sources.keys() & stable_files:
         previous = old_sources.get(name, {})
         if previous.get("sha256") == sources[name]["sha256"] and previous.get("github"):

@@ -20,11 +20,16 @@ class NativeRoomGroupStream(private val engine: EngineAdapter, private val tickH
         }
 
         fun recoverAll() { fullRecovery = true }
+
+        fun restart() {
+            requested.clear()
+            reset = true
+        }
     }
 
     private var indexedTick = -1L
     private var indexedGroups = emptyMap<Long, SimulationGroup>()
-    private var digests = emptyList<GroupDigest>()
+    private val digests = HashMap<GroupRef, GroupDigest>()
 
     fun send(
         room: HybridRoom,
@@ -45,9 +50,9 @@ class NativeRoomGroupStream(private val engine: EngineAdapter, private val tickH
         val input = engine.groupFrame()
         check(input.tick == room.tick)
         if (input.tick != indexedTick) {
-            indexedTick = input.tick
             indexedGroups = input.groups.flatMap { group -> group.members.map { it to group } }.toMap()
-            digests = if (input.tick % maxOf(1, tickHz / 4) == 0L) engine.groupDigests(input.groups) else emptyList()
+            digests.clear()
+            indexedTick = input.tick
         }
         val current = admitted.asSequence().mapNotNull(indexedGroups::get).distinctBy { it.ref.id }
             .filter { it.members.all(admitted::contains) }.associateBy { it.ref.id }
@@ -59,7 +64,10 @@ class NativeRoomGroupStream(private val engine: EngineAdapter, private val tickH
         val currentRefs = current.values.mapTo(HashSet()) { it.ref }
         peer.budget.retain(currentRefs)
         peer.requested.retainAll(currentRefs)
-        val newGroups = changed.filter { it.members.any { id -> id !in previousMembers } }.mapTo(HashSet()) { it.ref }
+        val enteredHandles = projection.upserts.mapTo(HashSet()) { it.handle }
+        val newGroups = current.values.filter { group ->
+            group.members.any { id -> id !in previousMembers || identities[id] in enteredHandles }
+        }.mapTo(HashSet()) { it.ref }
         val boundaryGroups = if (reset) emptySet() else predictionBoundaries(
             peer, input.tick, frame.playerId, previous, current, changed, commands,
         )
@@ -80,13 +88,23 @@ class NativeRoomGroupStream(private val engine: EngineAdapter, private val tickH
         }
         val teams = room.teamsFor(admitted)
         val teamStates = if (fullWorld) input.teams else input.teams.filter { it.team in teams }
+        val dueDigests = current.values.filter { group ->
+            if (fullWorld) {
+                input.tick % maxOf(1, tickHz / 4) == 0L
+            } else {
+                group.ref !in checkpointRefs && input.tick % tickHz == group.ref.id % tickHz
+            }
+        }
+        val unchecked = dueDigests.filter { it.ref !in digests }
+        if (unchecked.isNotEmpty()) engine.groupDigests(unchecked).associateByTo(digests) { it.ref }
+        val currentDigests = dueDigests.mapNotNull { digests[it.ref] }
         val delivery = input.copy(
             groups = changed,
             retired = retired,
             commands = commands,
             paths = if (reset) emptyList() else input.paths.filter { it.unitId in admitted },
             births = if (reset) emptyList() else engine.projectGroupBirths(input.births, admitted + previousMembers),
-            digests = digests.filter { current[it.ref.id]?.ref == it.ref },
+            digests = currentDigests,
             teams = teamStates.filter { reset || checkpointRefs.isNotEmpty() || peer.teams[it.team] != it },
             feedback = feedback(identities, input.stepDelta, reset),
         )

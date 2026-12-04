@@ -6,7 +6,6 @@ import com.corrodinggames.rts.game.units.OrderableUnit
 import com.corrodinggames.rts.game.units.PassiveTargetCallback
 import com.corrodinggames.rts.game.units.TurretPassiveTargetCallback
 import com.corrodinggames.rts.game.units.search.UnitGeoIndex
-import com.corrodinggames.rts.game.units.search.UnitSearchRequest
 import com.corrodinggames.rts.gameFramework.utility.UnitList
 import io.github.rwpp.api.game.map.ConnectedMapSpatial
 import io.github.rwpp.api.game.map.ConnectedMapProjectileView
@@ -105,9 +104,10 @@ object ConnectedMapTurretTargetMixin {
 @AsmMixin("com/corrodinggames/rts/game/units/search/UnitGeoIndex")
 object ConnectedMapSearchMixin {
     @AsmInject(method = "searchUnitsInRadius$GEO_SEARCH", target = InjectionPoint.HEAD, cancellable = true, require = 1)
-    fun search(callback: CallbackInfo, receiver: Any, x: Float, y: Float, radius: Float, unit: Any, delta: Float, request: Any) {
-        if ((request is PassiveTargetCallback || request is TurretPassiveTargetCallback) &&
-            ConnectedMapSpatial.search(receiver as UnitGeoIndex, x, y, radius, unit as OrderableUnit, delta, request as UnitSearchRequest)
+    fun search(callback: CallbackInfo, receiver: Any, x: Float, y: Float, radius: Float, unit: Any?, delta: Float, request: Any?) {
+        // Native point queries can have no source unit. Only unit-driven targeting wraps.
+        if (unit is OrderableUnit && (request is PassiveTargetCallback || request is TurretPassiveTargetCallback) &&
+            ConnectedMapSpatial.search(receiver as UnitGeoIndex, x, y, radius, unit, delta, request)
         ) callback.cancel()
     }
 }
@@ -155,7 +155,8 @@ object ConnectedMapFogMixin {
         target = "com.corrodinggames.rts.game.map.Map.revealFogForTeam(FFILcom/corrodinggames/rts/game/Team;Z)V",
         require = 2,
     )
-    fun reveal(map: Any, x: Float, y: Float, radius: Int, team: Any, soft: Boolean) =
-        ConnectedMapSpatial.revealFog(map as NativeMap, x, y, radius, team as Team, soft)
+    fun reveal(map: Any, x: Float, y: Float, radius: Int, team: Any?, soft: Boolean) {
+        if (team is Team) ConnectedMapSpatial.revealFog(map as NativeMap, x, y, radius, team, soft)
+    }
 }
 

@@ -10,13 +10,14 @@ import kotlin.test.*
 class AeroMinimapIndicatorsTest {
     @Test
     fun flatMapUsesConsoleWidthAndScalesHeightWithinTheRemainingSpace() {
-        val height = flatMinimapHeight(228f, 500f, Size(4000f, 2000f))
-        assertEquals(114f, height)
-        assertEquals(456f, flatMinimapHeight(228f, 500f, Size(1000f, 2000f)))
-        assertEquals(160f, flatMinimapHeight(228f, 160f, Size(1000f, 2000f)))
-        assertEquals(228f, flatMinimapHeight(228f, 500f, Size(4000f, 4000f)))
+        val wide = flatMinimapSize(228f, 500f, 74f, Size(4000f, 2000f))
+        assertEquals(Size(228f, 114f), wide)
+        assertEquals(Size(62.5f, 125f), flatMinimapSize(228f, 500f, 74f, Size(1000f, 2000f)))
+        assertEquals(Size(125f, 125f), flatMinimapSize(228f, 500f, 74f, Size(4000f, 4000f)))
+        assertEquals(Size(8f, 16f), flatMinimapSize(228f, 90f, 74f, Size(1000f, 2000f)))
+        assertEquals(Size(75f, 150f), flatMinimapSize(228f, 450f, 74f, Size(1000f, 2000f), compactAndroid = true))
 
-        val projection = MinimapProjection(4000f, 2000f, 228f, height)
+        val projection = MinimapProjection(4000f, 2000f, wide.width, wide.height)
         assertEquals(Offset.Zero, projection.worldToMap(0f, 0f))
         val world = assertNotNull(projection.mapToWorld(Offset(171f, 85.5f)))
         assertEquals(3000f, world.x, 0.001f)

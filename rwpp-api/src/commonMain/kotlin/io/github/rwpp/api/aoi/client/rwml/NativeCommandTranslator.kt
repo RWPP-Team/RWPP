@@ -1,6 +1,7 @@
 package io.github.rwpp.api.aoi.client.rwml
 
 import io.github.rwpp.api.aoi.rwml.StockTypes
+import io.github.rwpp.api.aoi.rwml.isDiveModeAction
 
 import com.corrodinggames.rts.game.RWGameEngine
 import com.corrodinggames.rts.game.units.OrderableUnit
@@ -340,9 +341,10 @@ class NativeCommandTranslator(private val maxCommandsPerFrame: Int = 128) {
                 nativeActions(selected[index]).any { action ->
                     if (action.actionIdString != id) return@any false
 
-                    val queueAction = action.actionType == ActionType.popupQueue || action is QueueUnitAction ||
-                        action.actionType == ActionType.directToAction
-                    queueAction && (action.unitType == null || StockTypes.supported(action.unitType))
+                    val immediateAction = action.actionType == ActionType.popupQueue || action is QueueUnitAction ||
+                        action.actionType == ActionType.directToAction ||
+                        (!command.removeFromQueue && isDiveModeAction(action))
+                    immediateAction && (action.unitType == null || StockTypes.supported(action.unitType))
                 }
             }
             if (eligible.isEmpty()) {

@@ -9,6 +9,7 @@ package io.github.rwpp.game.hud
 
 import com.corrodinggames.rts.game.Team
 import com.corrodinggames.rts.gameFramework.GameEngine
+import io.github.rwpp.game.configuredPlayerNameColor
 import io.github.rwpp.game.nativeaccess.NativeMessageAccess
 import io.github.rwpp.game.nativeaccess.NativeMessageListAccess
 import io.github.rwpp.game.nativeaccess.NativeWarLogAccess
@@ -113,7 +114,7 @@ internal class NativeHudMessageSampler {
                     }
                 }
                 val text = item.rwppMessage().orEmpty()
-                val senderColor = player?.color ?: native.color
+                val senderColor = player?.configuredPlayerNameColor ?: android.graphics.Color.WHITE
                 val teamLetter = player?.allyTeam?.let { Team.getLetterForTeamId(it) }
                 val timestamp = item.rwppTimeText().orEmpty()
                 val ageMillis = now - item.rwppMessageTime()
@@ -181,7 +182,7 @@ internal class NativeHudMessageSampler {
                         text = item.rwppMessage().orEmpty(),
                         isChatMessage = true,
                         sender = name,
-                        senderColor = player?.color ?: native.color,
+                        senderColor = player?.configuredPlayerNameColor ?: android.graphics.Color.WHITE,
                         teamLetter = player?.allyTeam?.let { Team.getLetterForTeamId(it) },
                         timestamp = item.rwppTimeText().orEmpty(),
                         messageColor = native.color,

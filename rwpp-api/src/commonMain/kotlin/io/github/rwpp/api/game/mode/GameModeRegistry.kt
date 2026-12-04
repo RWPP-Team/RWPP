@@ -36,13 +36,14 @@ class GameModeRegistry {
     fun all(): List<GameMode> = modes.values.sortedWith(compareBy<GameMode>({ it.order }, { it.id }))
 
     internal fun validateMode(mode: GameMode) {
-        require(mode.id.isNotBlank() && mode.id.none { it.isWhitespace() }) {
-            "Game mode IDs must be non-empty and contain no whitespace."
+        require(validGameModeId(mode.id)) {
+            "Game mode IDs must contain 1 to $GAME_MODE_ID_LIMIT characters without whitespace or control characters."
         }
         require(mode.id !in mode.requires) { "Game mode '${mode.id}' cannot require itself." }
         require(mode.id !in mode.conflictsWith) { "Game mode '${mode.id}' cannot conflict with itself." }
         require(mode.requires.none(String::isBlank)) { "Game mode '${mode.id}' has a blank dependency ID." }
         require(mode.conflictsWith.none(String::isBlank)) { "Game mode '${mode.id}' has a blank conflict ID." }
+        require(mode.exclusiveGroup?.let(::validGameModeId) != false) { "Game mode '${mode.id}' has an invalid exclusive group." }
     }
 }
 
@@ -51,6 +52,8 @@ object GameModes {
     val registry: GameModeRegistry = GameModeRegistry().apply {
         register(SkirmishGameMode())
         register(SurvivalGameMode())
+        register(DisableHoldFireMode)
+        register(DisableSurrenderMode)
         register(ConnectedMapMode(MapEdges.Horizontal, "horizontal", "Connected Map (Left/Right)"))
         register(ConnectedMapMode(MapEdges.Vertical, "vertical", "Connected Map (Top/Bottom)"))
         register(ConnectedMapMode(MapEdges.Both, "both", "Connected Map (Both Axes)"))

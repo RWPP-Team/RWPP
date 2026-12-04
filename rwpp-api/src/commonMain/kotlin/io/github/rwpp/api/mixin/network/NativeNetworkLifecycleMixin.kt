@@ -44,8 +44,9 @@ object NativeNetworkLifecycleMixin {
         target = InjectionPoint.HEAD,
         require = 1,
     )
-    fun publishJoinAttempt(target: Any, address: String, forceTcp: Boolean, callback: Runnable) =
-        NativeNetworkLifecycleCallbacks.publishJoinAttempt(address)
+    fun publishJoinAttempt(target: Any, address: String?) {
+        if (address != null) NativeNetworkLifecycleCallbacks.publishJoinAttempt(address)
+    }
 
     @AsmInject(method = "startClientConnection(Ljava/net/Socket;)Z", target = InjectionPoint.TAIL, require = 1)
     fun syncClientConnected(callback: CallbackInfo, target: Any, socket: java.net.Socket) =
@@ -56,8 +57,8 @@ object NativeNetworkLifecycleMixin {
         )
 
     @AsmInject(method = "disconnect(Ljava/lang/String;)V", target = InjectionPoint.TAIL, require = 1)
-    fun syncNetworkDisconnected(target: Any, reason: String) =
-        NativeNetworkLifecycleCallbacks.syncNetworkDisconnected(target, reason)
+    fun syncNetworkDisconnected(target: Any, reason: String?) =
+        NativeNetworkLifecycleCallbacks.syncNetworkDisconnected(target, reason.orEmpty())
 
     @AsmInject(method = "resetNetworkState(Z)V", target = InjectionPoint.TAIL, require = 1)
     fun resetRoomMap(target: Any, keepTeams: Boolean) =
@@ -90,8 +91,9 @@ object NativeNetworkLifecycleMixin {
         target = InjectionPoint.HEAD,
         require = 1,
     )
-    fun appendRoomExtensionAdvertisement(target: Any, connection: Any, packet: Packet) =
-        NativeNetworkLifecycleCallbacks.onNativePacketSending(target, connection, packet)
+    fun appendRoomExtensionAdvertisement(target: Any, connection: Any?, packet: Packet?) {
+        if (connection != null && packet != null) NativeNetworkLifecycleCallbacks.onNativePacketSending(target, connection, packet)
+    }
 
     @AsmInject(
         method = "processSystemPacket(Lcom/corrodinggames/rts/gameFramework/network/Packet;)V",

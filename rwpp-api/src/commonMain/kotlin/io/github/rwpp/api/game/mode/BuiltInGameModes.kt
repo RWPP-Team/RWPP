@@ -21,6 +21,18 @@ internal fun GameMode.supportsVisibilityFiltering(): Boolean =
     this is SkirmishGameMode || this is BanUnitsMode || this is RecyclingRulesMode ||
         this is GameSpeedMode || this === DisableHoldFireMode || this === DisableSurrenderMode
 
+internal fun combinedRoomRules(modes: Collection<GameMode>): RwppRoomRules {
+    val recycling = modes.filterIsInstance<RecyclingRulesMode>()
+    return RwppRoomRules(
+        gameSpeed = modes.filterIsInstance<GameSpeedMode>().fold(1f) { speed, mode -> speed * mode.multiplier },
+        recyclingDisabled = recycling.any { it.disableAllRecycling },
+        holdFireDisabled = DisableHoldFireMode in modes,
+        bannedUnits = modes.filterIsInstance<BanUnitsMode>().flatMapTo(linkedSetOf()) { it.units },
+        recyclingDisabledUnits = recycling.flatMapTo(linkedSetOf()) { it.disabledUnitNames },
+        surrenderDisabled = DisableSurrenderMode in modes,
+    )
+}
+
 object DisableSurrenderMode : GameMode {
     const val ID = "rwpp:disable-surrender"
     override val id: String = ID
@@ -35,7 +47,7 @@ internal class ConnectedMapMode(
     override val displayName: String,
 ) : GameMode {
     override val id = "rwpp:connected-map-$axis"
-    override val kind = GameModeKind.BASE
+    override val exclusiveGroup = "rwpp:map-edges"
     override val requiresHostAuthority = true
     override val requiresRwppRoom = true
 

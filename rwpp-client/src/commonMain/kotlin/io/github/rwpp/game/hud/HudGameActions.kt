@@ -19,11 +19,45 @@ import com.corrodinggames.rts.gameFramework.gui.BattleInterface
 import com.corrodinggames.rts.gameFramework.gui.InterfaceEngine
 import com.corrodinggames.rts.gameFramework.sound.SoundEngine
 import io.github.rwpp.api.coroutines.GameScope
+import io.github.rwpp.api.game.Game
+import io.github.rwpp.api.game.RwppRoomRules
 import io.github.rwpp.api.game.impl.RwppCommandOperation
+import io.github.rwpp.api.game.mode.RecyclingRulesMode
+import io.github.rwpp.appKoin
 import io.github.rwpp.game.nativeaccess.NativeCommandsAccess
 import io.github.rwpp.game.sandbox.sandboxNativeEditorActionsAllowed
 import io.github.rwpp.ui.CommandHover
 import kotlinx.coroutines.launch
+
+internal fun hudRoomRules(): RwppRoomRules = appKoin.get<Game>().gameRoom.rwppOptions.value.rules
+
+internal fun isHudActionRestricted(action: SpecialAction, rules: RwppRoomRules, holdFire: HoldFireState?): Boolean {
+    val nativeAction = (action as? IndirectedAction)?.wrappedAction ?: action
+    val actionId = action.storedActionId?.getId() ?: nativeAction.storedActionId?.getId()
+    val unitName = nativeAction.unitType?.internalName
+    return isHudActionRestricted(
+        rules, actionId, unitName,
+        producesUnit = nativeAction is QueueUnitAction || action.actionType == ActionType.placeBuilding,
+        reclaims = action.actionType == ActionType.reclaimTarget,
+        setsHoldFire = nativeAction === HoldFireAction && holdFire != HoldFireState.ON,
+    )
+}
+
+internal fun isHudActionRestricted(
+    rules: RwppRoomRules,
+    actionId: String?,
+    unitName: String?,
+    producesUnit: Boolean,
+    reclaims: Boolean,
+    setsHoldFire: Boolean,
+): Boolean =
+    rules.holdFireDisabled && setsHoldFire ||
+        rules.recyclingDisabled && (reclaims || actionId == RecyclingRulesMode.RECLAIM_TARGET_ACTION_ID) ||
+        producesUnit && (unitName?.trim()?.removePrefix("u_") in rules.bannedUnits ||
+            actionId?.trim()?.removePrefix("u_") in rules.bannedUnits)
+
+internal fun isHudReclaimTargetRestricted(rules: RwppRoomRules, unitName: String?): Boolean =
+    rules.recyclingDisabled || unitName?.trim()?.removePrefix("u_")?.lowercase() in rules.recyclingDisabledUnits
 
 /** Use the native command queue so HUD actions retain multiplayer ordering and permission checks. */
 internal fun executeHudAction(action: SpecialAction, units: List<Unit>) = executeHudAction(action, units, false)
@@ -45,6 +79,10 @@ internal fun executeHudAction(action: SpecialAction, units: List<Unit>, remove: 
             return@launch
         }
         if (engine.replayEngine.isPlayingReplay || isAeroLiveObserver(engine)) return@launch
+        if (!remove && isHudActionRestricted(
+                action, hudRoomRules(), if (action === HoldFireAction) HoldFireAction.state(engine, units) else null,
+            )
+        ) return@launch
         if (salvo && !TargetedSalvo.supports(ui, action, units)) return@launch
 
         val targets = units.filterIsInstance<OrderableUnit>().filter {

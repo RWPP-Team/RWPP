@@ -8,6 +8,8 @@
 package io.github.rwpp.ui.color
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 
 private val _teamColors = listOf(
     Color.Green,
@@ -27,3 +29,14 @@ val teamColors
     get() = _teamColors
 
 fun getTeamColor(team: Int): Color = teamColors.getOrNull(team) ?: Color.Gray
+
+internal fun playerNameColor(configuredArgb: Int?, surface: Color, foreground: Color): Color {
+    val native = configuredArgb?.let { Color(it) } ?: return Color.White
+    val background = surface.luminance() + 0.05f
+    for (step in 0..5) {
+        val candidate = lerp(native, foreground, step * 0.2f)
+        val luminance = candidate.luminance() + 0.05f
+        if (maxOf(luminance, background) >= 4.5f * minOf(luminance, background)) return candidate
+    }
+    return foreground
+}

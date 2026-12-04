@@ -9,6 +9,7 @@ package io.github.rwpp.api.game.impl
 
 import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.network.NetworkEngine
+import io.github.rwpp.api.aoi.client.rwml.SessionMode
 import io.github.rwpp.api.event.events.GameRecoveryEvent
 import io.github.rwpp.api.event.events.GameRecoveryStage
 import io.github.rwpp.api.event.hooks.broadcastNativeEvent
@@ -18,7 +19,7 @@ import io.github.rwpp.api.logging.logger
 internal object ClientTimelineGuard {
     private data class Waiting(
         val engine: GameEngine, val network: NetworkEngine, val generation: Long,
-        val resyncCount: Int, val since: Long, val id: Long
+        val resyncCount: Int, val id: Long
     )
 
     @Volatile
@@ -34,12 +35,12 @@ internal object ClientTimelineGuard {
         if (NativeGameFaults.isPending(engine)) {
             network.waitingForServerStep = true; return true
         }
-        if (!network.networked || network.isServer) return false
+        if (!network.networked || !network.gameStarted || network.isServer || SessionMode.nativeGuest) return false
         if (waiting == null && engine.simulationTick > network.nextBlockingFrame) {
             val detail = "game frame:${engine.simulationTick} is greater then nest step:${network.nextBlockingFrame}"
             waiting = Waiting(
                 engine, network, ClientPacketSessionGuard.generation(network), network.resyncCount,
-                System.nanoTime(), NativeGameFaults.nextId()
+                NativeGameFaults.nextId()
             )
             logger().warn("$detail; paused awaiting the server's authoritative resync save")
             broadcastNativeEvent(GameRecoveryEvent(waiting!!.id, GameRecoveryStage.WAITING_FOR_SERVER, detail))
@@ -59,7 +60,7 @@ internal object ClientTimelineGuard {
             return
         }
         if (state.network !== network) return
-        if (!network.networked ||
+        if (!network.networked || !network.gameStarted || SessionMode.nativeGuest ||
             network.isServer || ClientPacketSessionGuard.generation(network) != state.generation
         ) {
             waiting = null
@@ -68,12 +69,6 @@ internal object ClientTimelineGuard {
             waiting = null
             network.waitingForServerStep = engine.simulationTick >= network.nextBlockingFrame
             broadcastNativeEvent(GameRecoveryEvent(state.id, GameRecoveryStage.RESUMED, "Server resync applied"))
-        } else if (System.nanoTime() - state.since >= 15_000_000_000L) {
-            NativeGameFaults.report(
-                engine, IllegalStateException(
-                    "Timed out waiting for server resync: frame=${engine.simulationTick}, next=${network.nextBlockingFrame}"
-                ), "network synchronization"
-            )
         }
     }
 }

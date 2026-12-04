@@ -28,6 +28,7 @@ import io.github.rwpp.api.coroutines.GameScope
 import io.github.rwpp.api.i18n.readI18n
 import io.github.rwpp.game.room.*
 import io.github.rwpp.game.room.AeroPlayerAction.*
+import io.github.rwpp.ui.color.playerNameColor
 import io.github.rwpp.widget.v2.AeroButton
 import io.github.rwpp.widget.v2.AeroHeaderWithCloseButton
 import io.github.rwpp.widget.v2.AeroPanel
@@ -84,7 +85,9 @@ internal fun AeroPlayerList(onDismiss: () -> Unit) {
                                 Text(
                                     row.name,
                                     Modifier.weight(1f),
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    color = playerNameColor(
+                                        row.nameColor, MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.onSurface,
+                                    ),
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(row.ping, color = pingColor(row.pingMs), fontSize = 12.sp)

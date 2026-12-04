@@ -6,6 +6,8 @@ import com.corrodinggames.rts.game.units.OrderableUnit
 import com.corrodinggames.rts.game.units.Unit
 import com.corrodinggames.rts.game.units.actions.ActionType
 import com.corrodinggames.rts.game.units.actions.SpecialAction
+import com.corrodinggames.rts.game.units.air.AmphibiousJet
+import com.corrodinggames.rts.game.units.water.SubmarineUnit
 import com.corrodinggames.rts.gameFramework.CommandControllerCommand
 import io.github.rwpp.api.aoi.core.CommandKind
 
@@ -64,7 +66,7 @@ object NativeOrders {
                                 CommandKind.ACTION ->
                                     it.actionType == ActionType.popupQueue ||
                                         it is com.corrodinggames.rts.game.units.actions.QueueUnitAction ||
-                                        it.actionType == ActionType.directToAction
+                                        it.actionType == ActionType.directToAction || isDiveModeAction(it)
 
                                 CommandKind.ACTION_POINT -> it.actionType == ActionType.targetGround
 
@@ -82,3 +84,8 @@ object NativeOrders {
         }
     }
 }
+
+/** These stock buttons use ActionType.none but execute as native unit commands. */
+internal fun isDiveModeAction(action: SpecialAction): Boolean =
+    action === AmphibiousJet.diveAction || action === AmphibiousJet.surfaceAction ||
+        action === SubmarineUnit.diveAction || action === SubmarineUnit.surfaceAction

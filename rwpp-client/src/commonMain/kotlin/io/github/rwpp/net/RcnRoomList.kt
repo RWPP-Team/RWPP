@@ -11,6 +11,7 @@ import com.eclipsesource.json.Json
 import io.github.rwpp.api.config.ServerConfig
 import io.github.rwpp.api.config.ServerType
 import io.github.rwpp.api.net.RoomDescription
+import io.github.rwpp.api.net.isRcnRoomCode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -21,7 +22,6 @@ import java.util.concurrent.TimeUnit
 internal object RcnRoomList {
     const val PROVIDER = "rcnRoomListProvider"
     private const val URL = "https://rwpp-team.top/api/v1/rcn/rooms"
-    private val roomCode = Regex("[RS][0-9]+")
 
     fun config() = ServerConfig(
         ip = URL,
@@ -55,7 +55,7 @@ internal object RcnRoomList {
             if (!entry.isObject) return@mapNotNull null
             val room = entry.asObject()
             val id = room.get("id")?.takeIf { it.isString }?.asString() ?: return@mapNotNull null
-            if (!roomCode.matches(id)) return@mapNotNull null
+            if (!isRcnRoomCode(id)) return@mapNotNull null
             val map = room.get("mapText")?.takeIf { it.isString }?.asString().orEmpty()
             RoomDescription(
                 uuid = id,

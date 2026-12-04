@@ -11,10 +11,13 @@ import com.corrodinggames.rts.game.Team
 import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.network.Connection
 import io.github.rwpp.api.appKoin
+import io.github.rwpp.api.coroutines.GameScope
 import io.github.rwpp.api.game.Game
 import io.github.rwpp.api.game.GameRoom
 import io.github.rwpp.api.game.PlayerIds
-import io.github.rwpp.api.logging.logger
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 本地队伍尚未分配时使用的占位队伍。
@@ -117,6 +120,9 @@ var Team.color: Int
 /** The player-config dropdown stores a numeric override, not Team.getColor()'s resolved ARGB. */
 internal fun playerColorOverrideSelection(colorOverride: Int?): Int = colorOverride ?: -1
 
+internal val Team.configuredPlayerNameColor: Int?
+    get() = colorOverride?.takeIf { it in 0..9 }?.let(Team::lookupTeamColor)
+
 var Team.difficulty: Int?
     get() = if (isAI) aiDifficultyOverride else null
     set(value) {
@@ -181,60 +187,49 @@ fun Team.applyConfigChange(
 ) {
     val engine = GameEngine.getInstance()
     val network = engine.networkEngine
-    var slot = spawnPoint
-    var teamChanged = false
-    var teamId: Int
-    var autoAssigned = false
-    var spectator = false
-
-    if (slot == -3) {
-        spectator = true
-    } else {
-        if (slot < 0) slot = 1
-        if (slot > Team.maxTeamId - 1) slot = Team.maxTeamId - 1
+    val spectator = spawnPoint == SPECTATOR_SPAWN_POINT
+    val slot = if (spectator) SPECTATOR_SPAWN_POINT else spawnPoint.coerceIn(0, Team.maxTeamId - 1)
+    val autoAssigned = spectator || autoTeamMode
+    val side = when {
+        spectator -> SPECTATOR_SPAWN_POINT
+        autoTeamMode -> Team.getTeam(slot)?.allyTeam?.takeIf { it >= 0 }
+            ?: room.teamMode?.autoTeamAssign(room, slot, this)?.takeIf { it >= 0 }
+            ?: slot % 2
+        else -> (team - 1).coerceAtLeast(0)
     }
-
-    if (spectator) {
-        teamId = -3
-        autoAssigned = true
-    } else if (autoTeamMode) {
-        teamId = slot % 2
-        val currentTeam = Team.getTeam(spawnPoint)
-        if (currentTeam != null) {
-            teamId = currentTeam.allyTeam
-        } else if (room.teamMode != null) {
-            teamId = room.teamMode!!.autoTeamAssign(room, spawnPoint, this)
+    val moveRequired = if (spectator) !isSpectator else this.teamId != slot
+    if (room.isHost) {
+        if (moveRequired) network.moveTeamToSlot(this, slot)
+        if (!spectator || isSpectator) {
+            allyTeam = side
+            explicitAllyTeam = !autoAssigned
         }
-
-        explicitAllyTeam = false
-        autoAssigned = true
-    } else {
-        teamId = team - 1
-        explicitAllyTeam = true
-    }
-
-    if (allyTeam != teamId) {
-        if (room.isHost) {
-            teamChanged = true
-        } else if (network.proxyController || network.localTeam === this) {
-            teamChanged = true
-        }
-    }
-
-    try {
-        if (this.teamId != slot) {
-            if (room.isHost) {
-                teamChanged = false
-                network.moveTeamToSlot(this, slot)
-                allyTeam = teamId
-            } else if (network.proxyController || network.localTeam === this) {
-                teamChanged = false
-                val requestedTeam = if (autoAssigned) -1 else teamId
+    } else if (network.proxyController || network.localTeam === this) {
+        if (!spectator) explicitAllyTeam = !autoAssigned
+        if (moveRequired) {
+            val requestedTeam = if (autoAssigned) -1 else side
+            if (!network.proxyController && requestedTeam == 0) {
+                // Native self_move rejects zero. Wait for the roster to confirm the move before sending self_team.
+                val connection = network.clientConnection
+                network.sendMoveTeamCommand(this, slot, -1)
+                if (slot % 2 != 0 && connection != null) GameScope.launch {
+                    withTimeoutOrNull(5_000L) {
+                        while (network.clientConnection === connection && !network.gameStarted) {
+                            val local = network.localTeam
+                            if (local != null && local.teamId == slot && !local.isSpectator) {
+                                network.sendSetTeamCommand(local, 0)
+                                break
+                            }
+                            delay(100L)
+                        }
+                    }
+                }
+            } else {
                 network.sendMoveTeamCommand(this, slot, requestedTeam)
             }
+        } else if (!spectator && (allyTeam != side || isSpectator)) {
+            network.sendSetTeamCommand(this, if (autoAssigned) -1 else side)
         }
-    } catch (failure: NumberFormatException) {
-        logger().error(failure.stackTraceToString())
     }
 
     if (isAI) {
@@ -257,16 +252,6 @@ fun Team.applyConfigChange(
     if (room.isHost) {
         val override = color?.takeUnless { it == -99 || it == -1 }
         if (colorOverride != override) colorOverride = override
-    }
-
-    if (teamChanged) {
-        if (room.isHost) {
-            allyTeam = teamId
-        } else if (autoAssigned) {
-            network.sendSetTeamCommand(this, -1)
-        } else {
-            network.sendSetTeamCommand(this, teamId)
-        }
     }
 
     network.updateAIDifficulty()

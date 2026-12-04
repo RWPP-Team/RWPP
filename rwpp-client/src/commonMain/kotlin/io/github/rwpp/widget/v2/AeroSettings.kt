@@ -163,46 +163,49 @@ fun AeroSettingRow(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val colors = MaterialTheme.colorScheme
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 40.dp)
-            .hoverable(interaction)
-            .background(if (hovered) colors.surfaceContainerHighest else Color.Transparent)
-            .padding(horizontal = 8.dp, vertical = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 12.dp),
-            verticalArrangement = Arrangement.Center
+    BoxWithConstraints {
+        val controlWidth = minOf(220.dp, (maxWidth - 16.dp).coerceAtLeast(0.dp) * 0.62f)
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .heightIn(min = 40.dp)
+                .hoverable(interaction)
+                .background(if (hovered) colors.surfaceContainerHighest else Color.Transparent)
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = label,
-                fontSize = 12.sp,
-                fontWeight = if (hovered) FontWeight.Bold else FontWeight.SemiBold,
-                color = if (hovered) colors.primary else colors.onSurface,
-                fontFamily = FontFamily.Monospace,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (subLabel != null) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 12.dp),
+                verticalArrangement = Arrangement.Center
+            ) {
                 Text(
-                    text = subLabel,
-                    fontSize = 10.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                    fontFamily = FontFamily.Monospace
+                    text = label,
+                    fontSize = 12.sp,
+                    fontWeight = if (hovered) FontWeight.Bold else FontWeight.SemiBold,
+                    color = if (hovered) colors.primary else colors.onSurface,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
+                if (subLabel != null) {
+                    Text(
+                        text = subLabel,
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
             }
-        }
 
-        Box(
-            modifier = Modifier.width(220.dp),
-            contentAlignment = Alignment.CenterEnd
-        ) {
-            control()
+            Box(
+                modifier = Modifier.width(controlWidth),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                control()
+            }
         }
     }
 }
@@ -293,7 +296,9 @@ fun AeroSettingDropDown(
     items: List<String>,
     selectedIndex: Int,
     onItemSelected: (Int, String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    isItemEnabled: (Int) -> Boolean = { true },
 ) {
     AeroSettingRow(
         label = label,
@@ -304,7 +309,9 @@ fun AeroSettingDropDown(
             items = items,
             selectedIndex = selectedIndex,
             onItemSelected = { idx -> onItemSelected(idx, items[idx]) },
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth(),
+            enabled = enabled,
+            isItemEnabled = isItemEnabled,
         )
     }
 }

@@ -36,8 +36,12 @@ object ClientSessionSafetyMixin {
     @WrapMethod(method = "processGamePacket(Lcom/corrodinggames/rts/gameFramework/network/Packet;)V", require = 1)
     fun gamePacket(packet: Packet, original: Operation<Unit>) {
         val engine = GameEngine.getInstance()
-        if (ClientPacketSessionGuard.isStale(engine.networkEngine, packet)) return
+        val network = engine.networkEngine
+        if (ClientPacketSessionGuard.isStale(network, packet)) return
+        val priorResync = if (!network.isServer && packet.type == 35) network.resyncCount else null
         NativeGameFaults.runPacket(engine, "game packet ${packet.type}") { original.call(packet) }
+        // A loaded server snapshot already fulfilled the queued quick-resync command.
+        if (priorResync != null && network.resyncCount != priorResync) network.quickResyncPending = false
     }
 
     @WrapMethod(method = "processSystemPacket(Lcom/corrodinggames/rts/gameFramework/network/Packet;)V", require = 1)

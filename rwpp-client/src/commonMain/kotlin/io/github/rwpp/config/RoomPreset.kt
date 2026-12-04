@@ -34,6 +34,8 @@ data class RoomPreset(
     val holdFireDisabled: Boolean = false,
     val surrenderDisabled: Boolean = false,
     val limitScriptedInput: Boolean = false,
+    val modeIds: List<String>? = null,
+    val bannedUnits: List<String>? = null,
 )
 
 @Serializable

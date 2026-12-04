@@ -10,18 +10,18 @@ package io.github.rwpp.ui
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.runtime.snapshots.SnapshotStateList
-import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -31,199 +31,156 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.corrodinggames.rts.game.units.MovementType
 import com.corrodinggames.rts.game.units.UnitTypeInterface
+import io.github.rwpp.api.coroutines.GameMainDispatcher
 import io.github.rwpp.api.game.Game
 import io.github.rwpp.api.i18n.readI18n
+import io.github.rwpp.api.logging.logger
 import io.github.rwpp.sound.Sounds
 import io.github.rwpp.widget.v2.*
 import io.github.rwpp.widget.v2.scrollbar.LazyColumnScrollbar
-import org.koin.compose.koinInject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
+
+internal data class RoomUnitProfile(val id: String, val name: String, val movement: MovementType)
+
+internal fun snapshotRoomUnitProfiles(types: Iterable<UnitTypeInterface?>): List<RoomUnitProfile> {
+    val profiles = LinkedHashMap<String, RoomUnitProfile>()
+    for (type in types) {
+        if (type == null) continue
+        val id = runCatching { type.internalName }.getOrNull()?.trim()?.removePrefix("u_").orEmpty()
+        if (id.isBlank()) continue
+        // Stock movement types are obtained from shared unit templates; a template may be unavailable.
+        val movement = runCatching { type.movementType }.getOrNull() ?: MovementType.NONE
+        val previous = profiles[id]
+        if (previous != null && (previous.movement != MovementType.NONE || movement == MovementType.NONE)) continue
+        val name = runCatching { type.displayName }.getOrNull()?.takeIf(String::isNotBlank) ?: id
+        profiles[id] = RoomUnitProfile(id, name, movement)
+    }
+    return profiles.values.toList()
+}
 
 @Composable
-fun BanUnitViewDialog(
-    visible: Boolean,
-    onDismissRequest: () -> Unit,
-    lastSelectedUnits: List<UnitTypeInterface>,
-    onSelectedUnits: (List<UnitTypeInterface>) -> Unit,
-    title: String = "TACTICAL UNIT RESTRICTIONS",
-    tagPrefix: String = "BANNED",
-) {
-    if (!visible) return
-
-    val game = koinInject<Game>()
-    val selectedUnits = remember(lastSelectedUnits) {
-        SnapshotStateList<UnitTypeInterface>().apply { addAll(lastSelectedUnits) }
+internal fun rememberRoomUnitProfiles(game: Game, retry: Int = 0): State<Result<List<RoomUnitProfile>>?> =
+    produceState<Result<List<RoomUnitProfile>>?>(null, game, retry) {
+        value = null
+        value = try {
+            Result.success(withContext(GameMainDispatcher) { snapshotRoomUnitProfiles(game.getAllUnitTypes().toList()) })
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            logger().warn("Could not read room unit profiles", failure)
+            Result.failure(failure)
+        }
     }
 
-    AnimatedAlertDialog(
-        visible = visible,
-        onDismissRequest = onDismissRequest
-    ) { dismiss ->
-        AeroPanel(
-            modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .fillMaxHeight(0.9f)
-                .padding(8.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(12.dp)
-            ) {
-                // 顶部控制与报头
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    AeroHeader(
-                        title = title,
-                        tag = "$tagPrefix: ${selectedUnits.size}",
-                        color = MaterialTheme.colorScheme.error
-                    )
-                    AeroIconButton(
-                        painter = rememberVectorPainter(Icons.Default.Close),
-                        size = 32.dp,
-                        iconSize = 16.dp,
-                        isDanger = true,
-                        clickSound = Sounds.closePopup,
-                        onClick = dismiss
-                    )
-                }
+@Composable
+internal fun RoomUnitRestrictionPicker(
+    game: Game,
+    recycling: Boolean,
+    selectedIds: Set<String>,
+    onBack: () -> Unit,
+    onApply: (Set<String>) -> Unit,
+) {
+    var selected by remember(selectedIds) { mutableStateOf(selectedIds) }
+    var filter by remember { mutableStateOf("") }
+    var expanded by remember { mutableStateOf(emptySet<MovementType>()) }
+    var retry by remember { mutableIntStateOf(0) }
+    val catalog by rememberRoomUnitProfiles(game, retry)
+    val groups = remember(catalog, filter, recycling) {
+        val profiles = catalog?.getOrNull().orEmpty()
+        val choices = if (recycling) {
+            profiles.map { it.copy(id = it.id.lowercase()) }.distinctBy(RoomUnitProfile::id)
+        } else profiles
+        choices.filter { it.name.contains(filter, ignoreCase = true) || it.id.contains(filter, ignoreCase = true) }
+            .groupBy(RoomUnitProfile::movement)
+    }
+    val listState = rememberLazyListState()
 
-                Spacer(modifier = Modifier.height(8.dp))
-
-                var filter by remember { mutableStateOf("") }
-                val allUnits = remember(filter) {
-                    game.getAllUnitTypes().filter {
-                        filter.isBlank() ||
-                                it.displayName.contains(filter, ignoreCase = true) ||
-                                it.internalName.contains(filter, ignoreCase = true)
-                    }
-                }
-
-                AeroTextField(
-                    value = filter,
-                    onValueChange = { filter = it },
-                    placeholder = readI18n("rwpp.units.filter"),
-                    modifier = Modifier.fillMaxWidth(),
-                    leadingIcon = {
-                        Icon(
-                            Icons.Default.Search,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+    Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                AeroHeader(
+                    title = if (recycling) "RECYCLING UNIT RESTRICTIONS" else "TACTICAL UNIT RESTRICTIONS",
+                    tag = "${if (recycling) "DISABLED" else "BANNED"}: ${selected.size}",
+                    color = MaterialTheme.colorScheme.error,
                 )
-
-                AeroDivider(modifier = Modifier.padding(vertical = 8.dp))
-
-                val movementTypeToUnits = remember(allUnits) {
-                    buildMap<MovementType, MutableList<UnitTypeInterface>> {
-                        allUnits.forEach { u ->
-                            getOrPut(u.movementType) { mutableListOf() }.add(u)
-                        }
-                    }
-                }
-
-                val expandedMap = remember {
-                    SnapshotStateMap<MovementType, Boolean>().apply {
-                        MovementType.entries.forEach { put(it, false) }
-                    }
-                }
-
-                val listState = rememberLazyListState()
-
-                LazyColumnScrollbar(
+            }
+            AeroIconButton(
+                painter = rememberVectorPainter(Icons.Default.Close),
+                size = 32.dp,
+                iconSize = 16.dp,
+                isDanger = true,
+                clickSound = Sounds.closePopup,
+                onClick = onBack,
+            )
+        }
+        AeroTextField(
+            value = filter,
+            onValueChange = { filter = it },
+            placeholder = readI18n("rwpp.units.filter"),
+            modifier = Modifier.fillMaxWidth(),
+            leadingIcon = {
+                Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp))
+            },
+        )
+        AeroDivider()
+        when {
+            catalog == null -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            catalog?.isFailure == true -> Column(
+                Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+            ) {
+                Text(readI18n("rwpp.units.catalogUnavailable"))
+                AeroButton(readI18n("rwpp.units.retryCatalog"), onClick = { retry++ })
+            }
+            else -> LazyColumnScrollbar(state = listState, modifier = Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
                     state = listState,
-                    modifier = Modifier.weight(1f).fillMaxWidth()
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        movementTypeToUnits.forEach { (type, units) ->
-                            item(key = "header_${type.name}") {
-                                val isAllChecked = remember(units, selectedUnits.size) {
-                                    selectedUnits.containsAll(units) && units.isNotEmpty()
-                                }
-                                val isExpanded = expandedMap[type] ?: false
-
-                                AeroBanUnitHeader(
-                                    title = readI18n("rwpp.units.movementType.${type.name.lowercase()}"),
-                                    countText = readI18n("rwpp.units.count", units.size),
-                                    isExpanded = isExpanded,
-                                    isChecked = isAllChecked,
-                                    onToggleAll = {
-                                        if (isAllChecked) {
-                                            selectedUnits.removeAll(units.toSet())
-                                        } else {
-                                            units.forEach { u ->
-                                                if (!selectedUnits.contains(u)) selectedUnits.add(u)
-                                            }
-                                        }
-                                    },
-                                    onHeaderClick = {
-                                        expandedMap[type] = !isExpanded
-                                    }
-                                )
-                            }
-
-                            if (expandedMap[type] == true) {
-                                items(
-                                    count = units.size,
-                                    key = { "unit_${units[it].internalName}" }
-                                ) { index ->
-                                    val unit = units[index]
-                                    val isChecked = selectedUnits.contains(unit)
-
-                                    AeroBanUnitCard(
-                                        unit = unit,
-                                        isChecked = isChecked,
-                                        onCheckedChange = { checked ->
-                                            if (checked) {
-                                                selectedUnits.add(unit)
-                                            } else {
-                                                selectedUnits.remove(unit)
-                                            }
-                                        }
-                                    )
-                                }
+                    for ((type, units) in groups) {
+                        item(key = "header_${type.name}") {
+                            val checked = units.all { it.id in selected }
+                            AeroBanUnitHeader(
+                                title = readI18n("rwpp.units.movementType.${type.name.lowercase()}"),
+                                countText = readI18n("rwpp.units.count", units.size),
+                                isExpanded = type in expanded,
+                                isChecked = checked,
+                                onToggleAll = {
+                                    val ids = units.map(RoomUnitProfile::id)
+                                    selected = if (checked) selected - ids.toSet() else selected + ids
+                                },
+                                onHeaderClick = { expanded = if (type in expanded) expanded - type else expanded + type },
+                            )
+                        }
+                        if (type in expanded) {
+                            items(units, key = { "unit_${it.id}" }) { unit ->
+                                AeroBanUnitCard(unit, unit.id in selected, onCheckedChange = { checked ->
+                                    selected = if (checked) selected + unit.id else selected - unit.id
+                                })
                             }
                         }
                     }
-                }
-
-                AeroDivider(modifier = Modifier.padding(vertical = 8.dp))
-
-                // 底部动作控制栏
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    AeroButton(
-                        text = readI18n("rwpp.common.resetAll"),
-                        isDanger = true,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            selectedUnits.clear()
-                            onSelectedUnits(emptyList())
-                            dismiss()
-                        }
-                    )
-
-                    AeroButton(
-                        text = readI18n("rwpp.units.applyRestrictions"),
-                        accentColor = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            onSelectedUnits(selectedUnits.toList())
-                            dismiss()
-                        }
-                    )
                 }
             }
+        }
+        AeroDivider()
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AeroButton(
+                text = readI18n("rwpp.common.resetAll"),
+                isDanger = true,
+                modifier = Modifier.weight(1f),
+                onClick = { onApply(emptySet()) },
+            )
+            AeroButton(
+                text = readI18n("rwpp.units.applyRestrictions"),
+                modifier = Modifier.weight(1f),
+                onClick = { onApply(selected) },
+            )
         }
     }
 }
@@ -285,7 +242,7 @@ private fun AeroBanUnitHeader(
 
 @Composable
 private fun AeroBanUnitCard(
-    unit: UnitTypeInterface,
+    unit: RoomUnitProfile,
     isChecked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
@@ -309,14 +266,14 @@ private fun AeroBanUnitCard(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = unit.displayName,
+                    text = unit.name,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (isChecked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                     fontFamily = FontFamily.Monospace
                 )
                 Text(
-                    text = "ID: ${unit.internalName}",
+                    text = "ID: ${unit.id}",
                     fontSize = 10.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontFamily = FontFamily.Monospace

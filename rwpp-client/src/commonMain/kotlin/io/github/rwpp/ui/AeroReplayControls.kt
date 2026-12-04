@@ -29,16 +29,19 @@ import io.github.rwpp.widget.v2.AeroButton
 import io.github.rwpp.widget.v2.AeroDropdownMenu
 import kotlinx.coroutines.launch
 
-/** Compact replay HUD; the caller can hide the controls while another HUD surface is open. */
+internal class ReplayControlsPresentation {
+    var observing by mutableStateOf(false)
+    var playback by mutableStateOf(false)
+    var expanded by mutableStateOf(true)
+    var teamOptions by mutableStateOf(emptyList<AeroReplayPerspectiveOption>())
+    var selectedTeamId by mutableIntStateOf(Int.MIN_VALUE)
+    var paused by mutableStateOf(false)
+    var playbackSpeed by mutableFloatStateOf(1f)
+}
+
+/** The replay and observer session remains active when the HUD editor hides or removes its controls. */
 @Composable
-internal fun GameScreen.AeroReplayControls(visible: Boolean = true) {
-    var replaying by remember { mutableStateOf(false) }
-    var playbackControls by remember { mutableStateOf(false) }
-    var expanded by remember { mutableStateOf(true) }
-    var teamOptions by remember { mutableStateOf(emptyList<AeroReplayPerspectiveOption>()) }
-    var selectedTeamId by remember { mutableIntStateOf(Team.grayTeam.teamId) }
-    var paused by remember { mutableStateOf(false) }
-    var playbackSpeed by remember { mutableStateOf(1f) }
+internal fun GameScreen.AeroReplayControlRuntime(presentation: ReplayControlsPresentation) {
     var hasTeamOptionsRefresh by remember { mutableStateOf(false) }
     var lastTeamOptionsRefreshNanos by remember { mutableLongStateOf(0L) }
     val session = remember { AeroReplayPerspectiveSession() }
@@ -50,6 +53,8 @@ internal fun GameScreen.AeroReplayControls(visible: Boolean = true) {
         if (canObserve && (!session.active || !session.matches(engine))) {
             session.finish(engine)
             session.begin(engine)
+            presentation.expanded = true
+            hasTeamOptionsRefresh = false
             AeroReplayControlsState.showAllUnitOrders = false
         } else if (!canObserve && session.active) {
             val restore = session.finish(engine)
@@ -60,28 +65,26 @@ internal fun GameScreen.AeroReplayControls(visible: Boolean = true) {
                 }
             }
             AeroReplayControlsState.showAllUnitOrders = false
-            expanded = false
         }
-        replaying = canObserve
-        playbackControls = isReplay
-        paused = engine.gameSpeed == 0f
-        playbackSpeed = engine.gameSpeed
+        presentation.observing = canObserve
+        presentation.playback = isReplay
+        presentation.paused = engine.gameSpeed == 0f
+        presentation.playbackSpeed = engine.gameSpeed
         if (canObserve) {
             val now = System.nanoTime()
             if (!hasTeamOptionsRefresh || now - lastTeamOptionsRefreshNanos >= TEAM_OPTIONS_REFRESH_NANOS) {
                 hasTeamOptionsRefresh = true
                 lastTeamOptionsRefreshNanos = now
-                val refreshed = aeroReplayPerspectiveOptions()
-                if (refreshed != teamOptions) teamOptions = refreshed
+                presentation.teamOptions = aeroReplayPerspectiveOptions()
             }
             val currentTeamId = aeroPresentationTeam(engine)?.teamId ?: Team.grayTeam.teamId
-            if (selectedTeamId != currentTeamId) selectedTeamId = currentTeamId
+            presentation.selectedTeamId = currentTeamId
         } else {
             hasTeamOptionsRefresh = false
         }
     }
 
-    if (playbackControls) AeroReplaySeekRuntime()
+    if (presentation.playback) AeroReplaySeekRuntime()
 
     DisposableEffect(session) {
         onDispose {
@@ -95,8 +98,16 @@ internal fun GameScreen.AeroReplayControls(visible: Boolean = true) {
             AeroReplayControlsState.showAllUnitOrders = false
         }
     }
+}
 
-    if (!visible || !replaying) return
+@Composable
+internal fun GameScreen.AeroReplayControls(presentation: ReplayControlsPresentation, visible: Boolean) {
+    if (!visible || !presentation.observing) return
+    val playbackControls = presentation.playback
+    val expanded = presentation.expanded
+    val teamOptions = presentation.teamOptions
+    val paused = presentation.paused
+    val playbackSpeed = presentation.playbackSpeed
     val accent = MaterialTheme.colorScheme.primary
     val shape = remember { RoundedCornerShape(10.dp) }
     Column(
@@ -112,11 +123,11 @@ internal fun GameScreen.AeroReplayControls(visible: Boolean = true) {
             accentColor = accent,
             clickSound = if (expanded) Sounds.closePopup else Sounds.openPopup,
             enabled = !AeroReplaySeekState.seeking,
-            onClick = { expanded = !expanded }
+            onClick = { presentation.expanded = !expanded }
         )
         AnimatedVisibility(expanded) {
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                val selectedIndex = teamOptions.indexOfFirst { it.teamId == selectedTeamId }.coerceAtLeast(0)
+                val selectedIndex = teamOptions.indexOfFirst { it.teamId == presentation.selectedTeamId }.coerceAtLeast(0)
                 AeroDropdownMenu(
                     label = readI18n("rwpp.replay.view"),
                     items = teamOptions.map { it.label },

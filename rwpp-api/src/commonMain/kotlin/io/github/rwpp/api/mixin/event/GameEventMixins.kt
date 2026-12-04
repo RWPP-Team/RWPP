@@ -90,5 +90,5 @@ object RefreshUiEventMixin {
 @AsmMixin("com/corrodinggames/rts/game/RWGameEngine")
 object EngineLoadedMixin {
     @AsmInject(method = "init(Landroid/content/Context;)V", target = InjectionPoint.TAIL, require = 1)
-    fun publishGameLoaded(target: Any, context: Any) = EngineLoadedCallbacks.publishGameLoaded(target, context)
+    fun publishGameLoaded(target: Any) = EngineLoadedCallbacks.publishGameLoaded()
 }

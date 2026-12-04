@@ -1,10 +1,12 @@
 package io.github.rwpp.ui
 
+import androidx.compose.ui.graphics.Color
 import io.github.rwpp.game.playerColorOverrideSelection
 import io.github.rwpp.game.room.formatRoomMaxPlayerCount
 import io.github.rwpp.game.room.normalizeRoomMaxPlayerCount
 import io.github.rwpp.game.room.joinServerAddressInput
 import io.github.rwpp.game.room.roomNetworkAddresses
+import io.github.rwpp.ui.color.playerNameColor
 import java.net.InetAddress
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -46,6 +48,14 @@ class RoomJoinConfigurationRegressionTest {
     fun playerColorDropdownUsesTheNativeOverrideIndex() {
         assertEquals(-1, playerColorOverrideSelection(null))
         assertEquals(4, playerColorOverrideSelection(4))
+    }
+
+    @Test
+    fun playerNameIsWhiteUntilAColorIsExplicitlySet() {
+        assertEquals(Color.White, playerNameColor(null, Color.Black, Color.White))
+        assertEquals(Color.White, playerNameColor(null, Color.White, Color.Black))
+        val red = 0xffed3e3e.toInt()
+        assertEquals(Color(red), playerNameColor(red, Color.Black, Color.White))
     }
 
     @Test

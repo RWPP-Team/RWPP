@@ -17,14 +17,16 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
+import com.corrodinggames.rts.game.Team
 import io.github.rwpp.api.Initialization
 import io.github.rwpp.api.config.ConfigIO
 import io.github.rwpp.api.game.map.GameMap
 import io.github.rwpp.appKoin
 import io.github.rwpp.config.Settings
 import io.github.rwpp.game.chat.ChatTranscriptGeneration
+import io.github.rwpp.game.configuredPlayerNameColor
 import io.github.rwpp.screen.ScreenNavigator
-import io.github.rwpp.ui.color.getTeamColor
+import io.github.rwpp.ui.color.playerNameColor
 
 object UI : Initialization, IUserInterface {
     /** Live HUD panel opacity; the settings slider writes here so panels restyle immediately. */
@@ -149,9 +151,11 @@ object UI : Initialization, IUserInterface {
                     }
 
                     if (sender.isNotBlank()) {
+                        val player = if (color in 0 until Team.totalTeamSlots) Team.getTeam(color) else null
+                        val nameColor = playerNameColor(player?.configuredPlayerNameColor, Color.Black, Color.White)
                         withStyle(
                             style = SpanStyle(
-                                color = getTeamColor(color),
+                                color = nameColor,
                                 fontWeight = FontWeight.Bold
                             )
                         ) {

@@ -11,6 +11,11 @@ import com.corrodinggames.rts.gameFramework.network.Connection
 import io.github.rwpp.api.appKoin
 import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.api.net.impl.NativeCommandPayload
+import com.corrodinggames.rts.gameFramework.network.Packet as NativePacket
+
+/** Identifies a RWPP extension payload multiplexed through the native lockstep command packet. */
+fun NativePacket.isRwppCommandCarrier(fromServer: Boolean): Boolean =
+    NativeCommandPayload.isCarrier(this, fromServer)
 
 /**
  * 向这一条连接单独发包。

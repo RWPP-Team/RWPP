@@ -44,8 +44,9 @@ object NativeDecisionMixin {
         method = "handleChatCommand(Lcom/corrodinggames/rts/gameFramework/network/Connection;Lcom/corrodinggames/rts/game/Team;Ljava/lang/String;Ljava/lang/String;)Z",
         target = InjectionPoint.HEAD, cancellable = true, require = 1,
     )
-    fun beforeChatCommand(callback: CallbackInfo, target: Any, connection: Any?, team: Any?, sender: String?, message: String) {
-        if (NativeDecisionCallbacks.beforeChatCommand(target, connection, message)) callback.setReturnValue(true)
+    fun beforeChatCommand(callback: CallbackInfo, target: Any, connection: Any?, team: Any?, sender: String?, message: String?) {
+        if (message == null) callback.setReturnValue(false)
+        else if (NativeDecisionCallbacks.beforeChatCommand(target, connection, message)) callback.setReturnValue(true)
     }
     @AsmInject(
         method = "queueCommand(Lcom/corrodinggames/rts/gameFramework/CommandControllerCommand;)V",
@@ -63,8 +64,8 @@ object NativeDecisionMixin {
         cancellable = true,
         require = 1
     )
-    fun beforeLocalChat(callback: CallbackInfo, target: Any, message: String) {
-        if (NativeDecisionCallbacks.beforeLocalChat(target, message)) callback.cancel()
+    fun beforeLocalChat(callback: CallbackInfo, target: Any, message: String?) {
+        if (message == null || NativeDecisionCallbacks.beforeLocalChat(target, message)) callback.cancel()
     }
 
     @AsmInject(

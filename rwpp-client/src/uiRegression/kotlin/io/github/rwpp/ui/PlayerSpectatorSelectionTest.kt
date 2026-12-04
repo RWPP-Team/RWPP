@@ -54,4 +54,17 @@ class PlayerSpectatorSelectionTest {
             ),
         )
     }
+
+    @Test
+    fun spectatorCannotTakeAnOccupiedPlayerSlot() {
+        assertNull(
+            resolveSpectatorSpawnPointSelection(
+                spectator = false,
+                preferredSpawnPoint = 0,
+                currentSpawnPoint = 3,
+                maxPlayerCount = 3,
+                occupiedSpawnPoints = setOf(0, 1, 2),
+            ),
+        )
+    }
 }

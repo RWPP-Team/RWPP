@@ -31,6 +31,21 @@ class HybridRoomSecurityTest {
     }
 
     @Test
+    fun `a room rule rejecting one order does not discard the next order or reset the native tick`() {
+        val engine = TestEngine().also { it.rejectedSequence = 0 }
+        val room = HybridRoom(engine, RoomLimits(inputDelayTicks = 1))
+        val handle = room.join(1, 1).upserts.single { it.ownerTeam == 1 }.handle
+        assertTrue(room.submitOnArrival(1, move(0, handle)))
+        assertTrue(room.submitOnArrival(1, move(1, handle)))
+        room.prepareExternalTick()
+        engine.step()
+        val frame = room.captureExternalTick { _, failure -> throw failure }
+        assertFalse(frame.reset)
+        assertEquals(listOf(CommandReceipt(0, false), CommandReceipt(1, true)), frame.players.single().receipts)
+        assertEquals(listOf(1L), engine.commands.map { it.sequence })
+    }
+
+    @Test
     fun `jitter-delayed orders are retimed and still validated while stale input stays rejected`() {
         val engine = TestEngine()
         val room = HybridRoom(engine)
@@ -151,6 +166,100 @@ class HybridRoomSecurityTest {
         assertFailsWith<IllegalStateException> { room.advance() }
     }
 
+    @Test
+    fun `native room resumes from the current world after a failed frame during surrender`() {
+        val engine = TestEngine().also { it.enemyVisible = false }
+        val room = HybridRoom(engine, RoomLimits(inputDelayTicks = 1))
+        val handle = room.join(1, 1).upserts.single().handle
+        assertTrue(room.submitOnArrival(1, move(0, handle)))
+        assertTrue(room.submit(1, move(1, handle)))
+        room.prepareExternalTick()
+        engine.step()
+        engine.entities.removeAt(1)
+        engine.entities.add(EntityState(30, 3, "hidden", 20f, 20f, 100f, 0f))
+        engine.failSnapshot = true
+        assertFailsWith<IllegalStateException> { room.captureExternalTick { _, failure -> throw failure } }
+        assertEquals(0L, room.tick)
+
+        engine.step()
+        engine.failSnapshot = false
+        val recovered = room.captureExternalTick { _, failure -> throw failure }
+        assertTrue(recovered.reset)
+        assertEquals(2L, room.tick)
+        assertEquals(listOf(CommandReceipt(0, true), CommandReceipt(1, false)), recovered.players.single().receipts)
+        assertEquals(listOf(0L), engine.commands.map { it.sequence })
+        assertFalse(room.submitOnArrival(1, move(1, handle)))
+
+        val wire = mutableListOf<ServerMessage>()
+        val stream = NativeRoomGroupStream(engine, 60)
+        val peer = NativeRoomGroupStream.Peer()
+        stream.send(room, recovered.players.single(), peer, { _, _, _ -> null }) { wire.add(WireCodec.decodeServer(it)) }
+        assertIs<ServerMessage.GroupReset>(wire.first())
+        val full = wire.filterIsInstance<ServerMessage.Projection>().single().part
+        assertTrue(full.full)
+        assertEquals(listOf(1), full.upserts.map { it.ownerTeam })
+
+        assertTrue(room.submitOnArrival(1, move(2, handle)))
+        room.prepareExternalTick()
+        engine.step()
+        assertFalse(room.captureExternalTick { _, failure -> throw failure }.reset)
+        assertEquals(listOf(0L, 2L), engine.commands.map { it.sequence })
+    }
+
+    @Test
+    fun `a native projection failure leaves other players on the same tick`() {
+        val engine = TestEngine().also { it.enemyVisible = false }
+        val room = HybridRoom(engine)
+        room.join(1, 1)
+        room.join(2, 2)
+        engine.failingViewer = 1
+        room.prepareExternalTick()
+        engine.step()
+        val failures = mutableListOf<Int>()
+        val captured = room.captureExternalTick { team, _ -> failures.add(team) }
+        assertFalse(captured.reset)
+        assertEquals(listOf(1), failures)
+        assertEquals(listOf(2), captured.players.map { it.playerId })
+
+        engine.failingViewer = null
+        room.prepareExternalTick()
+        engine.step()
+        assertEquals(listOf(1, 2), room.captureExternalTick { _, failure -> throw failure }.players.map { it.playerId })
+        assertEquals(listOf(1), room.resync(1).upserts.map { it.ownerTeam })
+    }
+
+    @Test
+    fun `protected room staggers combat digests and sends replacements immediately`() {
+        val engine = TestEngine()
+        val groups = listOf(SimulationGroup(GroupRef(10, 1), listOf(10), true),
+            SimulationGroup(GroupRef(20, 1), listOf(20), true))
+        engine.nativeGroups = groups
+        val room = HybridRoom(engine)
+        room.join(1, 1)
+        val stream = NativeRoomGroupStream(engine, 60)
+        val peer = NativeRoomGroupStream.Peer()
+        val assembler = GroupTickAssembler()
+        val digestTicks = mutableListOf<Pair<Long, Long>>()
+        val nativeTicks = mutableListOf<Long>()
+        repeat(120) { index ->
+            if (index == 29) engine.entities[0] = engine.entities[0].copy(type = "replacement")
+            room.prepareExternalTick()
+            engine.step()
+            val frame = room.captureExternalTick { _, failure -> throw failure }.players.single()
+            stream.send(room, frame, peer, { _, _, _ -> null }) { bytes ->
+                when (val message = WireCodec.decodeServer(bytes)) {
+                    is ServerMessage.Native -> nativeTicks.add(engine.tick)
+                    is ServerMessage.Group -> assembler.accept(message.part)?.let { tick ->
+                        digestTicks.addAll(tick.digests.map { tick.tick to it.ref.id })
+                    }
+                    else -> Unit
+                }
+            }
+        }
+        assertEquals(listOf(10L to 10L, 20L to 20L, 70L to 10L, 80L to 20L), digestTicks)
+        assertEquals(listOf(1L, 30L), nativeTicks)
+    }
+
     private fun move(sequence: Long, handle: Int) =
         ClientCommand(sequence, 2, CommandKind.MOVE, listOf(handle), 10f, 10f)
 
@@ -161,17 +270,34 @@ class HybridRoomSecurityTest {
             EntityState(20, 2, "enemy", 20f, 20f, 100f, 0f),
         )
         var enemyVisible = true
+        var failSnapshot = false
+        var failingViewer: Int? = null
+        var rejectedSequence: Long? = null
+        var nativeGroups = emptyList<SimulationGroup>()
         var onStep: (TestEngine) -> Unit = {}
         val commands = ArrayList<ValidatedCommand>()
 
         override fun snapshot(): WorldSnapshot {
+            check(!failSnapshot)
             val visible = enemyVisible
-            return WorldSnapshot(tick, entities.toList(), VisibilityOracle { _, _ -> visible })
+            val failed = failingViewer
+            return WorldSnapshot(tick, entities.toList(), VisibilityOracle { team, _ ->
+                check(team != failed)
+                visible
+            })
         }
 
         override fun apply(command: ValidatedCommand) {
             commands.add(command)
         }
+
+        override fun tryApply(command: ValidatedCommand): Boolean =
+            command.sequence != rejectedSequence && super.tryApply(command)
+
+        override fun groupFrame(): GroupTick = super.groupFrame().copy(groups = nativeGroups)
+
+        override fun groupDigests(groups: List<SimulationGroup>): List<GroupDigest> =
+            groups.map { GroupDigest(it.ref, it.ref.id) }
 
         override fun step() {
             tick++

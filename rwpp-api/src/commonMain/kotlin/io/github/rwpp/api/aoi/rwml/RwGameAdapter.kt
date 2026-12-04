@@ -41,6 +41,7 @@ class RwGameAdapter(
     private var nextProjectile = -1
     private val combatGroups = CombatGroups()
     private val combatActivity = CombatActivityTracker()
+    private val combatCollisionLinks = CombatCollisionLinks()
     private var groups = emptyList<SimulationGroup>()
     private var inputs = GroupTick(0, 0, 0)
     private var discontinuities = emptySet<Long>()
@@ -346,15 +347,26 @@ class RwGameAdapter(
         }
         val edges = io.github.rwpp.api.game.map.NativeMapEdges.edges
         val map = engine.map
-        links.addAll(CombatCollisionInterest.resolve(collisionBodies,
-            if (edges.horizontal) map.pixelWidth else 0f, if (edges.vertical) map.pixelHeight else 0f))
-        groups = combatGroups.update(valid, links, combatIds).map {
-            SimulationGroup(GroupRef(it.id, it.epoch), it.members, it.engaged)
-        }
+        val collisions = CombatCollisionInterest.resolve(collisionBodies,
+            if (edges.horizontal) map.pixelWidth else 0f, if (edges.vertical) map.pixelHeight else 0f)
+        links.addAll(collisions)
         val frozen = visibleByTeam.mapValues { (_, ids) ->
             // Previous visibility never grants access to current state. Tactical peers remain
             // admitted only while a current target/projectile relation connects them to a seed.
-            if (localSimulation) CombatInterest.expand(ids, links, valid) else ids.toSet()
+            CombatInterest.expand(ids, links, valid)
+        }
+        if (allowNativeHostConnections && !fullWorld) {
+            val stableCollisions = combatCollisionLinks.update(tick, collisions, valid) { left, right ->
+                val leftOwner = unitById.getValue(left).team.teamId
+                val rightOwner = unitById.getValue(right).team.teamId
+                frozen.all { (team, visible) ->
+                    (team == leftOwner || left in visible) == (team == rightOwner || right in visible)
+                }
+            }
+            for (link in stableCollisions) if (link !in collisions) links.add(link)
+        }
+        groups = combatGroups.update(valid, links, combatIds).map {
+            SimulationGroup(GroupRef(it.id, it.epoch), it.members, it.engaged)
         }
         interested = frozen
         return WorldSnapshot(
@@ -709,7 +721,7 @@ class RwGameAdapter(
         ActionType.popupQueue, ActionType.directToAction, ActionType.targetGround ->
             if (action.unitType == null || StockTypes.supported(action.unitType)) ActionKind.ACTION else null
 
-        ActionType.none -> if (action is com.corrodinggames.rts.game.units.actions.QueueUnitAction &&
+        ActionType.none -> if ((action is com.corrodinggames.rts.game.units.actions.QueueUnitAction || isDiveModeAction(action)) &&
             (action.unitType == null || StockTypes.supported(action.unitType))
         ) ActionKind.ACTION else null
 
@@ -829,7 +841,8 @@ class RwGameAdapter(
 
                         CommandKind.ACTION ->
                             action.actionType == ActionType.popupQueue || action is com.corrodinggames.rts.game.units.actions.QueueUnitAction ||
-                                action.actionType == ActionType.directToAction
+                                action.actionType == ActionType.directToAction ||
+                                (!command.cancel && isDiveModeAction(action))
 
                         CommandKind.ACTION_POINT -> action.actionType == ActionType.targetGround
 
@@ -850,8 +863,12 @@ class RwGameAdapter(
     }
 
     override fun apply(command: ValidatedCommand) {
+        check(tryApply(command)) { AoiText.text("veil.rwgameadapter.427f7498") }
+    }
+
+    override fun tryApply(command: ValidatedCommand): Boolean {
         checkThread()
-        check(canApply(command)) { AoiText.text("veil.rwgameadapter.427f7498") }
+        if (!canApply(command)) return false
         val team = requireNotNull(Team.getTeam(command.team)) { AoiText.text("veil.rwgameadapter.12c31f7b") }
         require(!team.isSpectator)
         val units = command.entityIds.map { id ->
@@ -890,13 +907,13 @@ class RwGameAdapter(
             command.actionId, units, command.queued, command.cancel, command.attackMode,
             command.finishNonBuild, command.cancelDuplicate,
         )
-        check(!io.github.rwpp.api.event.hooks.NativeDecisionCallbacks.beforeQueue(engine.networkEngine, original)) {
-            io.github.rwpp.api.command.CommandText.text("rwpp.room.rules.commandRejected")
-        }
-        check(original.rebuildAllowedTeamMask()) { AoiText.text("veil.rwgameadapter.ee6c04bb") }
+        if (io.github.rwpp.api.event.hooks.NativeDecisionCallbacks.beforeQueue(engine.networkEngine, original) ||
+            !original.rebuildAllowedTeamMask()
+        ) return false
         @Suppress("UNCHECKED_CAST")
         NativeCommandJournal.tag(original, command)
         (engine.commandController.localPendingCommands as MutableList<Any>).add(original)
+        return true
     }
 
     override fun configureRoom(settings: RoomSettings) {
@@ -970,6 +987,7 @@ class RwGameAdapter(
             birthParticipants.clear()
             combatGroups.clear()
             combatActivity.clear()
+            combatCollisionLinks.clear()
             inputs = GroupTick(tick, engine.gameTimeMillis, engine.randomSeed)
             NativeCommandJournal.clear()
             AuthoritativePaths.clear()
@@ -982,6 +1000,7 @@ class RwGameAdapter(
         closed = true
         birthParticipants.clear()
         combatActivity.clear()
+        combatCollisionLinks.clear()
         NativeCommandJournal.clear()
         AuthoritativePaths.clear()
         ServerBirthOrder.clear()

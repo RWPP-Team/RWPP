@@ -11,6 +11,8 @@ import io.github.rwpp.config.HudComponentData
 import io.github.rwpp.config.HudComponentDataList
 import kotlin.math.abs
 
+internal const val REPLAY_CONTROLS_HUD_ID = "replay_controls"
+
 internal fun defaultHudComponents(): List<HudComponentData> = listOf(
     HudComponentData("hud_console_vertical", 0f, 0f, relativeX = 1f, relativeY = 0f),
     HudComponentData("telemetry", 0f, 0f, relativeX = 1f, relativeY = 0f, dockToConsole = true),
@@ -34,7 +36,7 @@ private val previousDefaultAnchors = mapOf(
     "observer_statistics" to (0.70f to 0.16f),
 )
 
-private val separatelySeededHudIds = setOf("sandbox_editor", "survival_wave", "touch_selection_controls")
+private val separatelySeededHudIds = setOf("sandbox_editor", "survival_wave", "touch_selection_controls", REPLAY_CONTROLS_HUD_ID)
 private val consoleAndStatusAnchors = mapOf("hud_console_vertical" to (1f to 0f), "telemetry" to (1f to 0f))
 private val messageHudAnchors = consoleAndStatusAnchors + previousDefaultAnchors.filterKeys { it == "chat" || it == "events" }
 
@@ -79,7 +81,11 @@ internal fun initializeDefaultHud(layout: HudComponentDataList) {
     if (!layout.modeDefaultsInitialized && layout.defaultsInitialized && !oldDefault && !restoreObserver) {
         layout.touchControlsInitialized = true
     }
+    if (!layout.replayControlsInitialized && components.none { it.id == REPLAY_CONTROLS_HUD_ID }) {
+        components.add(HudComponentData(REPLAY_CONTROLS_HUD_ID, 8f, 52f))
+    }
     layout.defaultsInitialized = true
     layout.messageDefaultsInitialized = true
     layout.modeDefaultsInitialized = true
+    layout.replayControlsInitialized = true
 }

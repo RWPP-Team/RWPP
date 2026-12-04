@@ -12,6 +12,10 @@ import kotlin.math.abs
 
 internal const val WORK_PROGRESS_TOLERANCE = 1f / 32_768f
 
+/** Host-anchored progress for HUDs that display an AOI guest's factory queue. */
+fun projectedProductionProgress(factory: Factory, item: BuildQueueItem): Float? =
+    ProtectedNativeRuntime.productionProgress(factory, item)
+
 /** An authority anchor followed by committed native steps of a constant work rate. */
 internal class NativeWorkRate(initial: Float) {
     var progress = initial
@@ -171,37 +175,21 @@ internal object NativeRoomFeedback {
                     if (!update.finished) {
                         val state = NativeWorkRate(update.progress).apply { anchor(update.progress, update.rate) }
                         entries[update.handle] = Work(update.handle, update.orderKey, state)
-                    } else if (update.orderKey == null && update.progress == 1f) {
-                        projection.unit(update.handle)?.let { if (it.buildProgress != 1f) it.setBuildProgress(1f) }
                     }
                 }
             }
 
-            construction.values.removeIf { work ->
-                val unit = projection.unit(work.handle) ?: return@removeIf true
-                val progress = work.state.progress.coerceAtMost(Math.nextDown(1f))
-                if (abs(unit.buildProgress - progress) > WORK_PROGRESS_TOLERANCE) unit.setBuildProgress(progress)
-                false
-            }
-            production.values.removeIf { work ->
-                val unit = projection.unit(work.handle) ?: return@removeIf true
-                val factory = unit as? Factory ?: return@removeIf true
-                val item = factory.queuedItems.firstOrNull() as? BuildQueueItem ?: return@removeIf false
-                if (orderKey(factory, item) != work.order) return@removeIf false
-                val progress = work.state.progress.coerceAtMost(Math.nextDown(1f))
-                if (factory.currentQueuedItem === item) {
-                    (factory as? FactoryAccess)?.veilBuildQueue()?.let { queue ->
-                        if (abs(queue.buildProgress - progress) > WORK_PROGRESS_TOLERANCE) {
-                            queue.buildProgress = progress
-                            item.progress = progress
-                        }
-                    }
-                } else if (item.progress >= 0f && abs(item.progress - progress) > WORK_PROGRESS_TOLERANCE) {
-                    item.progress = progress
-                }
-                false
-            }
+            construction.keys.removeIf { projection.unit(it) == null }
+            production.keys.removeIf { projection.unit(it) == null }
         }
+
+        fun constructionProgress(handle: Int): Float? =
+            construction[handle]?.state?.progress?.coerceAtMost(Math.nextDown(1f))
+
+        // Cosmetic extrapolation must never advance the native queue or its resource payments.
+        fun productionProgress(handle: Int, factory: Factory, item: BuildQueueItem): Float? =
+            production[handle]?.takeIf { it.order == orderKey(factory, item) }
+                ?.state?.progress?.coerceAtMost(Math.nextDown(1f))
     }
 
     private fun orderKey(factory: Factory, item: BuildQueueItem): Int =

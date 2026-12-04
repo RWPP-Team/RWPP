@@ -66,6 +66,7 @@ import io.github.rwpp.logic.hud.GameUiPauseState
 import io.github.rwpp.logic.GameVisualSettings
 import io.github.rwpp.logic.hud.NativeHudVisibility
 import io.github.rwpp.logic.hud.defaultHudComponents
+import io.github.rwpp.logic.hud.REPLAY_CONTROLS_HUD_ID
 import io.github.rwpp.screen.LocalScreenNavigator
 import io.github.rwpp.screen.Screen
 import io.github.rwpp.sound.Sounds
@@ -106,6 +107,7 @@ class GameScreen : Screen {
     private var survivalWave by mutableStateOf<SurvivalWaveHud?>(null)
     private var saveDialog by mutableStateOf<Boolean?>(null)
     private var hudSettingsRevision by mutableIntStateOf(0)
+    private val replayControls = ReplayControlsPresentation()
     private val hideOriginalHud: Boolean
         get() {
             hudSettingsRevision
@@ -123,6 +125,10 @@ class GameScreen : Screen {
             readI18n("rwpp.observer.statistics"), 268f, 480f, compactHeight = true,
             mode = HudComponentMode.OBSERVER,
         ) { AeroObserverStatistics(visible = !showPauseMenu && (hideOriginalHud || isEditMode)) },
+        REPLAY_CONTROLS_HUD_ID to HudComponentTemplate(
+            readI18n("rwpp.replay.controls"), 236f, 340f, compactHeight = true,
+            mode = HudComponentMode.OBSERVER,
+        ) { AeroReplayControls(replayControls, visible = !showPauseMenu || isEditMode) },
         "telemetry" to HudComponentTemplate(
             readI18n("rwpp.hud.template.telemetry"),
             // Mod resource rows share this readout. The height cap must leave room for them,
@@ -440,12 +446,7 @@ class GameScreen : Screen {
             )
         }
 
-        Box(Modifier.fillMaxSize()) {
-            Box(Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 52.dp)) {
-                val topHudVisible = !showPauseMenu && !isEditMode && !interfaceHidden
-                AeroReplayControls(visible = topHudVisible)
-            }
-        }
+        AeroReplayControlRuntime(replayControls)
 
         if (!showPauseMenu && !isEditMode && !interfaceHidden) {
             val session = appKoin.get<Game>().gameRoom.features

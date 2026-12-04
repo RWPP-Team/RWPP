@@ -25,7 +25,6 @@ internal object NativeCommandPayload {
     private const val MAX_RELAY_BYTES = 70_000
     private const val MAX_PAYLOAD_BYTES = ModPacket.MAX_MOD_BYTES + 128 * 1024
     private const val MAX_NATIVE_PREFIX = 256
-    private val writingCarrier = ThreadLocal<CommandControllerCommand>()
 
     fun isRcn(network: NetworkEngine): Boolean = if (network.isServer) {
         network.usingRelayServer && rcnRoomCode(network.relayServerAddress) != null
@@ -57,16 +56,9 @@ internal object NativeCommandPayload {
     fun guestPacket(team: Team, type: Int, payload: ByteArray): Packet {
         val output = OutputNetStream()
         val command = CommandControllerCommand(null).apply { this.team = team }
-        writingCarrier.set(command)
-        try {
-            command.write(output)
-        } finally {
-            writingCarrier.remove()
-        }
+        command.write(output)
         return append(output.createPacket(CLIENT_COMMAND), type, payload)
     }
-
-    fun isWritingCarrier(command: Any): Boolean = writingCarrier.get() === command
 
     private fun append(packet: Packet, type: Int, payload: ByteArray): Packet {
         require(payload.size <= MAX_PAYLOAD_BYTES) { "The RWPP message exceeds the command limit" }

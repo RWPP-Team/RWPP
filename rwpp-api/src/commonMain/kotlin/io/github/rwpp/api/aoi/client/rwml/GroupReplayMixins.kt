@@ -21,7 +21,7 @@ object GroupReplaySoundMixin {
         require = 1,
         allow = 1,
     )
-    fun suppressGameSound(callback: CallbackInfo, receiver: Any, sound: SoundHandle, volume: Float) {
+    fun suppressGameSound(callback: CallbackInfo, receiver: Any, sound: SoundHandle?, volume: Float) {
         if (ReplayPresentation.active) callback.cancel()
     }
 
@@ -33,7 +33,7 @@ object GroupReplaySoundMixin {
         require = 1,
         allow = 1,
     )
-    fun suppressInterfaceSound(callback: CallbackInfo, receiver: Any, sound: SoundHandle, volume: Float) {
+    fun suppressInterfaceSound(callback: CallbackInfo, receiver: Any, sound: SoundHandle?, volume: Float) {
         if (ReplayPresentation.active) callback.cancel()
     }
 
@@ -48,7 +48,7 @@ object GroupReplaySoundMixin {
     fun suppressSpatialSound(
         callback: CallbackInfo,
         receiver: Any,
-        sound: SoundHandle,
+        sound: SoundHandle?,
         volume: Float,
         x: Float,
         y: Float,
@@ -67,7 +67,7 @@ object GroupReplaySoundMixin {
     fun suppressPitchedSpatialSound(
         callback: CallbackInfo,
         receiver: Any,
-        sound: SoundHandle,
+        sound: SoundHandle?,
         volume: Float,
         pitch: Float,
         x: Float,
@@ -96,9 +96,9 @@ object GroupReplayEffectMixin {
         x: Float,
         y: Float,
         height: Float,
-        type: EffectType,
+        type: EffectType?,
         visibleToAll: Boolean,
-        priority: Priority,
+        priority: Priority?,
     ) {
         if (!ReplayPresentation.active) return
         val engine = receiver as EffectEngineAccess

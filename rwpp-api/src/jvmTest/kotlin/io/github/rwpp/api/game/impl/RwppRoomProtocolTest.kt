@@ -3,9 +3,21 @@ package io.github.rwpp.api.game.impl
 import io.github.rwpp.api.game.RwppRoomOptions
 import io.github.rwpp.api.game.RwppRoomRules
 import io.github.rwpp.api.game.map.MapEdges
+import io.github.rwpp.api.game.mode.RoomGameMode
 import kotlin.test.*
 
 class RwppRoomProtocolTest {
+    @Test
+    fun publishesModesWithNamesForGuestsWithoutTheirExtension() {
+        val modes = listOf(RoomGameMode("custom:base", "丛林规则", true), RoomGameMode("custom:units", "Mixed units", false))
+        val encoded = RoomGameModesCodec.encode(modes)
+        assertEquals(modes, RoomGameModesCodec.decode(encoded))
+        assertEquals(emptyList(), RoomGameModesCodec.decode(RoomGameModesCodec.encode(emptyList())))
+        assertFails { RoomGameModesCodec.encode(modes + modes.first()) }
+        assertFails { RoomGameModesCodec.decode(encoded + byteArrayOf(0)) }
+        assertFails { RoomGameModesCodec.decode(encoded.copyOf(encoded.size - 1)) }
+    }
+
     @Test
     fun localRwppRoomsEnableModesWithoutNetworkSynchronization() {
         val options = RwppRoomOptions(exclusive = true, localOnly = true, mapEdges = MapEdges.Horizontal)

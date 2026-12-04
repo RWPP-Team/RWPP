@@ -27,6 +27,7 @@ import io.github.rwpp.api.game.commandPrefix
 import io.github.rwpp.api.game.impl.RwppCommandOperation
 import io.github.rwpp.api.game.impl.RwppOperationPacket
 import io.github.rwpp.api.game.impl.NativeRoomInputModeration
+import io.github.rwpp.api.game.impl.nativeGameFailure
 import io.github.rwpp.api.net.*
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
@@ -41,13 +42,14 @@ internal object ProtectedNativeRuntime {
     const val REPLICATION_TICK_HZ = 60
     private const val REPLICATION_UPDATE_HZ = 15
     private const val REPLICATION_BUDGET = 128 * 1024
-    private const val NATIVE_ROOM_PROTOCOL_VERSION = 9
+    private const val NATIVE_ROOM_PROTOCOL_VERSION = 10
     private const val FILTERED_SYNC = 1
-    private const val FULL_WORLD_SYNC = 3
+    private const val LOCKSTEP_SYNC = 4
+    private const val RESYNC_RETRY_NANOS = 2_000_000_000L
+    private const val PROJECTION_LOG_INTERVAL_NANOS = 5_000_000_000L
     private val protectedHostEgress = setOf(108, 109, 111, 120, 122, 141, 150, 161, 1000)
 
     private val log = logger()
-    private val hostBroken = AtomicBoolean(false)
     private val inbound = AoiInputGate<Connection>(INPUT_QUEUE_CAPACITY)
     private val guestInbound = ArrayBlockingQueue<ByteArray>(INPUT_QUEUE_CAPACITY)
     private val peers = ConcurrentHashMap<Connection, Int>()
@@ -55,6 +57,9 @@ internal object ProtectedNativeRuntime {
     @Volatile private var matchSlots = emptyMap<Int, Team>()
     private val groupPeers = HashMap<Connection, NativeRoomGroupStream.Peer>()
     private val feedbackPeers = HashMap<Connection, NativeRoomFeedback.Peer>()
+    private val interruptedDeliveries = ConcurrentHashMap.newKeySet<Connection>()
+    private val lastPeerFailureLog = HashMap<Connection, Long>()
+    private var lastHostFailureLog: Long? = null
     private val lastPlayerStates = HashMap<Int, ReplicaPlayer>()
     private val lastFogStates = HashMap<Int, ReplicaFog?>()
     private var net: Net? = null
@@ -81,34 +86,47 @@ internal object ProtectedNativeRuntime {
     private var receipts = ArrayList<CommandReceipt>()
     private val sentCommands = HashMap<Long, CommandControllerCommand>()
     private var snapshot: ClientSnapshot? = null
-    private var renderThread: Thread? = null
     private var nextSequence = 0L
-    @Volatile private var requestResync = false
+    private val requestResync = AtomicBoolean(false)
+    private var nextResyncRequest = 0L
     private val resetRequested = AtomicBoolean(false)
     private val guestStartResetRequested = AtomicBoolean(false)
     private val pendingNativeStart = AtomicReference<PendingNativeStart?>()
-    @Volatile private var guestFailed = false
 
     private data class PendingNativeStart(val connection: Connection, val mode: Int, val modDigest: ByteArray)
 
     private fun nativeActivation(restricted: Boolean) =
-        byteArrayOf(ACTIVATE_MARKER.toByte(), (if (restricted) FILTERED_SYNC else FULL_WORLD_SYNC).toByte()) + AoiUnitCatalog.hostDigest()
+        byteArrayOf(ACTIVATE_MARKER.toByte(), (if (restricted) FILTERED_SYNC else LOCKSTEP_SYNC).toByte()) + AoiUnitCatalog.hostDigest()
     private data class OriginalGuestFog(val map: NativeMap, val lineOfSightEnabled: Boolean)
 
     internal fun allowsProtectedHostEgress(packetType: Int): Boolean =
-        packetType in protectedHostEgress || (packetType == 115 && SessionMode.nativeHost && !SessionMode.visibilityRestricted)
+        packetType in protectedHostEgress
 
     fun showsCombatContact(unit: com.corrodinggames.rts.game.units.Unit, viewer: Team?): Boolean =
         SessionMode.visibilityRestricted && viewer != null && viewer === GameEngine.getInstance()?.playerTeam &&
             nativeProjection?.isCombatContact(unit) == true
 
+    fun productionProgress(
+        factory: com.corrodinggames.rts.game.units.buildings.Factory,
+        item: com.corrodinggames.rts.game.units.buildings.BuildQueueItem,
+    ): Float? = if (SessionMode.nativeGuest) nativeProjection?.productionProgress(factory, item) else null
+
+    fun constructionProgress(unit: com.corrodinggames.rts.game.units.Unit): Float? =
+        if (SessionMode.nativeGuest) nativeProjection?.constructionProgress(unit) else null
+
     fun allowsReconnectControl(connection: Connection, packet: com.corrodinggames.rts.gameFramework.network.Packet): Boolean {
         if (packet.type != 106 && packet.type != 115) return false
         val player = connection.player ?: return false
-        if (!connection.connected || matchSlots[player.teamId] !== player || peers.containsKey(connection)) return false
-        // At the current native protocol version the first roster has a zero incremental-update flag.
-        return packet.type == 106 || packet.data?.getOrNull(Int.SIZE_BYTES) == 0.toByte()
+        if (!connection.connected) return false
+        if (isIncrementalRoster(packet, connection.version)) return peers[connection] == player.teamId
+        // Reconnect needs the initial registration and roster before protected projection starts.
+        return matchSlots[player.teamId] === player && !peers.containsKey(connection) &&
+            (packet.type == 106 || packet.data?.getOrNull(Int.SIZE_BYTES) == 0.toByte())
     }
+
+    internal fun isIncrementalRoster(packet: com.corrodinggames.rts.gameFramework.network.Packet, version: Int): Boolean =
+        packet.type == 115 && version >= 141 &&
+            packet.data?.getOrNull(Int.SIZE_BYTES) == 1.toByte()
 
     private val codec = object : PayloadCodec<ByteArray> {
         override fun encode(value: ByteArray): ByteArray {
@@ -178,7 +196,7 @@ internal object ProtectedNativeRuntime {
                         "off" -> false
                         else -> throw CommandException(AoiText.text("veil.nativeRoom.visionUsage"))
                     }
-                    if (!SessionMode.nativeHost || !SessionMode.visibilityRestricted || room == null || hostBroken.get()) {
+                    if (!SessionMode.nativeHost || !SessionMode.visibilityRestricted || room == null) {
                         throw CommandException(AoiText.text("veil.nativeRoom.visionRequiresMatch"))
                     }
                     hostVisionTest = enabled
@@ -197,7 +215,7 @@ internal object ProtectedNativeRuntime {
         val options = gameRoom.rwppOptions.value
         val restricted = options.aoiEnabled
         if (SessionMode.nativeHost) {
-            if (!options.hybridSync || restricted != SessionMode.visibilityRestricted) return false
+            if (!options.hybridSync || !restricted) return false
             if (target != null && !peers.containsKey(target)) {
                 val player = target.player ?: return false
                 if (!target.connected || matchSlots[player.teamId] !== player) return false
@@ -250,54 +268,57 @@ internal object ProtectedNativeRuntime {
             network.sendSystemMessage(AoiText.text("veil.nativeRoom.modCatalogNotReady"))
             return false
         }
-        val candidates = ArrayList<Pair<Connection, Int>>()
-        for (connection in network.connections.filterIsInstance<Connection>().filter { it.connected && !it.isRelay }) {
+        val connections = network.connections.filterIsInstance<Connection>().filter { it.connected && !it.isRelay }
+        val candidates = if (target == null || restricted) connections else connections.filter { it === target }
+        if (target != null && target !in candidates) return false
+        val teams = HashSet<Int>()
+        for (connection in candidates) {
             val team = connection.player
-            if (team == null || (restricted && team.isSpectator) || team.teamId < 0 || team.teamId == network.localTeam?.teamId) {
+            if (restricted && (team == null || team.isSpectator || team.teamId < 0 || team.teamId == network.localTeam?.teamId)) {
                 network.sendChatMessage("AOI protected rooms require every remote player to have an assigned team.")
                 return false
             }
             if (!selectedNet.supportsPayload(connection, serverPayloadKey) ||
-                !selectedNet.supportsPayload(connection, clientPayloadKey) ||
-                !selectedNet.supportsPayload(connection, operationKey)
+                restricted && (!selectedNet.supportsPayload(connection, clientPayloadKey) ||
+                    !selectedNet.supportsPayload(connection, operationKey))
             ) {
                 runCatching { selectedNet.negotiatePayloadsToClient(connection) }
                     .onFailure { log.warn("Could not negotiate AOI with a native room client", it) }
-                network.sendChatMessage("AOI protected room start is waiting for all clients to support AOI.")
+                network.sendSystemMessage(AoiText.text("veil.nativeRoom.syncNotReady"))
                 return false
             }
-            candidates += connection to team.teamId
+            if (restricted && !teams.add(requireNotNull(team).teamId)) {
+                network.sendChatMessage("AOI protected rooms require one connection per player team.")
+                return false
+            }
         }
-        if (candidates.map { it.second }.distinct().size != candidates.size) {
-            network.sendChatMessage("AOI protected rooms require one connection per player team.")
-            return false
-        }
-        if (target != null && candidates.none { it.first === target }) return false
 
         peers.clear()
-        candidates.forEach { (connection, team) ->
+        for (connection in candidates) {
             try {
                 selectedNet.sendPayloadToClient(
                     connection,
                     serverPayloadKey,
                     nativeActivation(restricted),
                 )
-                peers[connection] = team
-            } catch (failure: Throwable) {
+                if (restricted) peers[connection] = requireNotNull(connection.player).teamId
+            } catch (failure: Exception) {
                 peers.clear()
-                log.warn("Protected room start refused because AOI activation could not be queued", failure)
-                network.sendChatMessage("AOI protected room start failed to initialize every client.")
+                log.warn("Could not queue the RWPP room mode before start", failure)
+                network.sendSystemMessage(AoiText.text("veil.nativeRoom.syncNotReady"))
                 return false
             }
         }
-        matchSlots = candidates.associate { (connection, team) -> team to requireNotNull(connection.player) }
-        SessionMode.activateNativeHost(restricted)
-        hostBroken.set(false)
+        if (!restricted) return true
+        matchSlots = candidates.associate { connection -> requireNotNull(connection.player).let { it.teamId to it } }
+        SessionMode.activateNativeHost()
         return true
     }
 
     fun protectsGuestStart(network: NetworkEngine): Boolean =
-        network.networked && !network.isServer && appKoin.get<Game>().gameRoom.rwppOptions.value.hybridSync
+        network.networked && !network.isServer &&
+            (appKoin.get<Game>().gameRoom.rwppOptions.value.hybridSync ||
+                pendingNativeStart.get()?.let { it.connection === network.clientConnection } == true)
 
     fun onNativeFrame(engine: GameEngine, delta: Float) {
         if (guestStartResetRequested.compareAndSet(true, false)) {
@@ -307,12 +328,8 @@ internal object ProtectedNativeRuntime {
             performRequestedReset()
         }
         val network = engine.networkEngine
-        if (pendingRejoins.isNotEmpty() && SessionMode.nativeHost && !hostBroken.get()) {
-            val currentRoom = room
-            if (currentRoom != null) {
-                runCatching { resumePendingPeers(network, currentRoom) }
-                    .onFailure { failHostClosed("AOI host reconnection failed", it) }
-            }
+        if (pendingRejoins.isNotEmpty() && SessionMode.nativeHost && network.isServer && network.gameStarted) {
+            room?.let { resumePendingPeers(network, it) }
         }
         updateGuest(engine, delta)
     }
@@ -320,20 +337,25 @@ internal object ProtectedNativeRuntime {
     fun afterNativeMapLoad() {
         if (!SessionMode.nativeGuest) return
         val game = GameEngine.getInstance() as? RWGameEngine ?: return
-        NativeFogProjection.reset()
-        nativeProjection?.clear()
-        nativeProjection = NativeProjection(game, hybrid = true).also { it.clearUntrackedUnits() }
-        val team = game.playerTeam ?: return
-        val map = game.map ?: return
-        NativeFogProjection.applyFog(
-            game,
-            ReplicaFog(
-                team.teamId,
-                map.mapWidthInTiles,
-                map.mapHeightInTiles,
-                ByteArray(map.mapWidthInTiles * map.mapHeightInTiles) { 10 },
-            ),
-        )
+        try {
+            NativeFogProjection.reset()
+            nativeProjection?.clear()
+            nativeProjection = null
+            nativeProjection = NativeProjection(game, hybrid = true).also { it.clearUntrackedUnits() }
+            val team = game.playerTeam ?: return
+            val map = game.map ?: return
+            NativeFogProjection.applyFog(
+                game,
+                ReplicaFog(
+                    team.teamId,
+                    map.mapWidthInTiles,
+                    map.mapHeightInTiles,
+                    ByteArray(map.mapWidthInTiles * map.mapHeightInTiles) { 10 },
+                ),
+            )
+        } catch (failure: Throwable) {
+            recoverGuestProjection(failure)
+        }
     }
 
     /** Refuses native starts unless the host negotiated this room's hybrid mode. */
@@ -345,23 +367,29 @@ internal object ProtectedNativeRuntime {
         val start = pendingNativeStart.getAndSet(null)?.takeIf { it.connection === network.clientConnection }
         val mode = start?.mode ?: 0
         val restricted = appKoin.get<Game>().gameRoom.rwppOptions.value.aoiEnabled
-        if (mode != (if (restricted) FILTERED_SYNC else FULL_WORLD_SYNC)) {
-            log.warn("Rejected native start packet without an explicit room-mode marker")
-            network.disconnect("Native room mode was not negotiated")
+        if (start == null || mode != (if (restricted) FILTERED_SYNC else LOCKSTEP_SYNC)) {
+            log.warn("Ignored native start without a matching RWPP room mode")
+            GameEventPublisher.systemMessage(AoiText.text("veil.nativeRoom.syncNotReady"))
             return -1
         }
-        if (restricted && !AoiRoomMaps.restoreNativeMap(network, packet)) {
+        if (restricted && !runCatching { AoiRoomMaps.restoreNativeMap(network, packet) }.getOrElse {
+                log.warn("Could not prepare terrain for the protected start", nativeGameFailure(it))
+                false
+            }) {
             log.warn("Rejected a protected room start with an unprepared map")
-            network.disconnect(AoiText.text("veil.nativeRoom.terrainNotReady"))
+            GameEventPublisher.systemMessage(AoiText.text("veil.nativeRoom.terrainNotReady"))
             return -1
         }
-        if (!AoiUnitCatalog.activateGuest(start!!.connection, start.modDigest)) {
+        if (!runCatching { AoiUnitCatalog.activateGuest(start.connection, start.modDigest) }.getOrElse {
+                log.warn("Could not verify unit definitions for the RWPP start", nativeGameFailure(it))
+                false
+            }) {
             GameEventPublisher.systemMessage(AoiText.text("veil.nativeRoom.modCatalogChanged"))
             return -1
         }
         guestInbound.clear()
-        guestFailed = false
-        guestStartResetRequested.set(true)
+        requestResync.set(false)
+        if (restricted) guestStartResetRequested.set(true)
         SessionMode.activateNativeGuest(restricted)
         return mode
     }
@@ -373,14 +401,13 @@ internal object ProtectedNativeRuntime {
         if (connection !== actual || net?.supportsPayload(actual, serverPayloadKey) != true) return
         if (payload.size >= 2 && (payload[0].toInt() and 0xff) == ACTIVATE_MARKER) {
             val mode = payload[1].toInt()
-            if (mode in setOf(FILTERED_SYNC, FULL_WORLD_SYNC) && payload.size in setOf(2, 2 + AoiUnitCatalog.DIGEST_BYTES)) {
+            if (mode in setOf(FILTERED_SYNC, LOCKSTEP_SYNC) && payload.size in setOf(2, 2 + AoiUnitCatalog.DIGEST_BYTES)) {
                 pendingNativeStart.set(PendingNativeStart(actual, mode, payload.copyOfRange(2, payload.size)))
             } else log.warn("Ignored an invalid native room-mode marker")
             return
         }
-        if (SessionMode.nativeGuest && !guestFailed && !guestInbound.offer(payload.copyOf())) {
-            requestResync = true
-            log.warn("AOI guest queue is full; requesting a complete projection")
+        if (SessionMode.nativeGuest && !guestInbound.offer(payload.copyOf()) && requestResync.compareAndSet(false, true)) {
+            log.warn("AOI guest queue is full; requesting a fresh projection")
         }
     }
 
@@ -393,6 +420,7 @@ internal object ProtectedNativeRuntime {
                 connections.none { it === connection }
             ) {
                 pendingRejoins.remove(connection)
+                lastPeerFailureLog.remove(connection)
                 continue
             }
             if (!selectedNet.supportsPayload(connection, serverPayloadKey) ||
@@ -403,33 +431,44 @@ internal object ProtectedNativeRuntime {
                 !SessionMode.visibilityRestricted || AoiRoomMaps.readyForStart(network, connection)
             }.getOrElse {
                 pendingRejoins.remove(connection)
-                network.kickTeamAndAttachedPlayer(player)
+                log.warn("Protected reconnect terrain could not be prepared for team {}", player.teamId, it)
                 false
             }
             if (!terrainReady) continue
             val modsReady = runCatching { AoiUnitCatalog.ready(network, connection) }.getOrElse {
                 pendingRejoins.remove(connection)
-                network.sendKick(connection, it.message ?: AoiText.text("veil.nativeRoom.modCatalogChanged"))
+                log.warn("Protected reconnect unit definitions did not match for team {}", player.teamId, it)
                 false
             }
             if (!modsReady) continue
 
             val team = player.teamId
-            peers.entries.firstOrNull { it.value == team }?.key?.let { removePeer(it, currentRoom) }
-            peers[connection] = team
-            if (!network.sendStartGame(connection, true)) {
-                peers.remove(connection)
+            val activePeer = peers.entries.firstOrNull { it.value == team }?.key
+            try {
+                activePeer?.let { removePeer(it, currentRoom) }
+                peers[connection] = team
                 requireNotNull(adapter).setExternalAudience(peers.values.toSet())
-                continue
+                joinProjection(currentRoom, connection, team)
+                if (!network.sendStartGame(connection, true)) {
+                    removePeer(connection, currentRoom)
+                    requireNotNull(adapter).setExternalAudience(peers.values.toSet())
+                    continue
+                }
+                pendingRejoins.remove(connection)
+                connection.resyncRequested = false
+                hostVisionTest?.let { sendVisionTest(connection, it) }
+                log.info("AOI restored the protected projection for reconnected team {}", team)
+            } catch (failure: Exception) {
+                logPeerFailure(connection, team, "could not resume a protected reconnect", failure)
+                removePeer(connection, currentRoom, keepFailureLog = true)
+                adapter?.setExternalAudience(peers.values.toSet())
             }
-            pendingRejoins.remove(connection)
-            connection.resyncRequested = false
-            requireNotNull(adapter).setExternalAudience(peers.values.toSet())
-            currentRoom.join(team, team, observer = player.isSpectator)
-            groupPeers[connection] = NativeRoomGroupStream.Peer()
-            hostVisionTest?.let { sendVisionTest(connection, it) }
-            log.info("AOI restored the protected projection for reconnected team {}", team)
         }
+    }
+
+    private fun joinProjection(currentRoom: HybridRoom, connection: Connection, team: Int) {
+        currentRoom.join(team, team, observer = connection.player?.isSpectator == true)
+        groupPeers[connection] = NativeRoomGroupStream.Peer()
     }
 
     private fun receiveClientPayload(connection: Connection?, payload: ByteArray, operation: Boolean) {
@@ -448,7 +487,7 @@ internal object ProtectedNativeRuntime {
     private fun beforeNativeTick(engine: RWGameEngine) {
         performRequestedReset()
         val network = engine.networkEngine
-        if (!SessionMode.nativeHost || !network.isServer || !network.gameStarted || hostBroken.get()) return
+        if (!SessionMode.nativeHost || !network.isServer || !network.gameStarted) return
         try {
             var currentRoom = room
             if (currentRoom == null) {
@@ -456,7 +495,7 @@ internal object ProtectedNativeRuntime {
                 val currentAdapter = io.github.rwpp.api.aoi.rwml.RwGameAdapter(
                     engine,
                     allowNativeHostConnections = true,
-                    fullWorld = !SessionMode.visibilityRestricted,
+                    fullWorld = false,
                 )
                 currentAdapter.setExternalAudience(peers.values.toSet())
                 val limits = RoomLimits(
@@ -471,72 +510,100 @@ internal object ProtectedNativeRuntime {
                         bytesPerSecond = REPLICATION_BUDGET,
                     ),
                     localSimulation = true,
-                    fullWorld = !SessionMode.visibilityRestricted,
+                    fullWorld = false,
                 )
                 currentRoom = HybridRoom(currentAdapter, limits)
                 adapter = currentAdapter
                 groupStream = NativeRoomGroupStream(currentAdapter, REPLICATION_TICK_HZ, fullWorld = limits.fullWorld)
                 room = currentRoom
-                for ((connection, team) in peers.toMap()) {
-                    if (!isCurrentPeer(network, connection, team)) {
-                        peers.remove(connection)
-                        continue
-                    }
-                    currentRoom.join(team, team, observer = connection.player?.isSpectator == true)
-                    groupPeers[connection] = NativeRoomGroupStream.Peer()
-                }
-                currentAdapter.setExternalAudience(peers.values.toSet())
             }
-            drainHostInput(network, currentRoom)
+            for ((connection, team) in peers) {
+                if (connection in groupPeers || !isCurrentPeer(network, connection, team)) continue
+                try {
+                    joinProjection(currentRoom, connection, team)
+                } catch (failure: Exception) {
+                    logPeerFailure(connection, team, "could not prepare a protected projection", failure)
+                }
+            }
             requireNotNull(adapter).beginExternalFrame()
-            currentRoom.prepareExternalTick()
-        } catch (failure: Throwable) {
-            failHostClosed("AOI host tick preparation failed", failure)
+            if (engine.simulationTick.toLong() == currentRoom.tick) {
+                drainHostInput(network, currentRoom)
+                currentRoom.prepareExternalTick()
+            }
+        } catch (failure: Exception) {
+            logHostFailure("could not prepare the native tick", failure)
         }
     }
 
     private fun afterNativeTick(engine: RWGameEngine) {
         val currentRoom = room ?: return
-        if (!SessionMode.nativeHost || hostBroken.get()) return
-        try {
-            val selectedAdapter = requireNotNull(adapter)
+        val network = engine.networkEngine
+        if (!SessionMode.nativeHost || !network.isServer || !network.gameStarted ||
+            engine.simulationTick.toLong() == currentRoom.tick
+        ) return
+        val selectedAdapter = requireNotNull(adapter)
+        val connections = peers.entries.associate { (connection, team) -> team to connection }
+        for (connection in interruptedDeliveries) {
+            if (!interruptedDeliveries.remove(connection)) continue
+            val team = peers[connection] ?: continue
+            restartProjection(connection, team)
+        }
+        val captured = try {
             selectedAdapter.finishExternalFrame()
-            val frames = currentRoom.captureExternalTick()
-            for (frame in frames) {
-                val connection = peers.entries.firstOrNull { it.value == frame.playerId }?.key ?: continue
-                if (!connection.connected || connection.player?.teamId != frame.playerId ||
-                    !engine.networkEngine.connections.filterIsInstance<Connection>().any { it === connection }
-                ) continue
-                val player = selectedAdapter.playerState(frame.playerId)
-                if (player != null && lastPlayerStates[frame.playerId] != player) {
-                    send(connection, WireCodec.encodePlayer(player))
-                    lastPlayerStates[frame.playerId] = player
+            currentRoom.captureExternalTick { team, failure ->
+                connections[team]?.let { connection ->
+                    restartProjection(connection, team)
+                    logPeerFailure(connection, team, "could not capture a protected projection", failure)
                 }
-                if (!lastFogStates.containsKey(frame.playerId) || currentRoom.tick % 4 == 0L) {
-                    val fog = selectedAdapter.fogState(frame.playerId)
-                    if (!lastFogStates.containsKey(frame.playerId) || fog != lastFogStates[frame.playerId]) {
-                        if (fog == null) {
-                            send(connection, WireCodec.fogClear(currentRoom.tick, frame.playerId))
-                        } else {
-                            WireCodec.encodeFog(currentRoom.tick, fog).forEach { send(connection, it) }
-                        }
-                        lastFogStates[frame.playerId] = fog
+            }
+        } catch (failure: Exception) {
+            logHostFailure("could not capture the native tick", failure)
+            return
+        }
+        if (captured.reset) {
+            for ((team, connection) in connections) restartProjection(connection, team)
+        }
+        for (frame in captured.players) {
+            val team = frame.playerId
+            val connection = connections[team] ?: continue
+            if (!isCurrentPeer(network, connection, team)) continue
+            try {
+                // A serialization failure must not leave a reset marker or half a frame on the wire.
+                val payloads = ArrayList<ByteArray>()
+                val player = selectedAdapter.playerState(team)
+                if (player != null && lastPlayerStates[team] != player) {
+                    payloads.add(WireCodec.encodePlayer(player))
+                    lastPlayerStates[team] = player
+                }
+                if (team !in lastFogStates || currentRoom.tick % 4 == 0L) {
+                    val fog = selectedAdapter.fogState(team)
+                    if (team !in lastFogStates || fog != lastFogStates[team]) {
+                        if (fog == null) payloads.add(WireCodec.fogClear(currentRoom.tick, team))
+                        else payloads.addAll(WireCodec.encodeFog(currentRoom.tick, fog))
+                        lastFogStates[team] = fog
                     }
                 }
                 val feedback = feedbackPeers.getOrPut(connection) { NativeRoomFeedback.Peer() }
                 requireNotNull(groupStream).send(
                     currentRoom, frame, groupPeers.getValue(connection),
-                    feedback = { admitted, step, reset ->
-                        feedback.sample(selectedAdapter, frame.playerId, admitted, step, reset)
-                    },
-                ) { send(connection, it) }
-                for (batch in frame.receipts.chunked(1024)) {
-                    send(connection, WireCodec.encodeReceipts(batch))
-                }
+                    feedback = { admitted, step, reset -> feedback.sample(selectedAdapter, team, admitted, step, reset) },
+                    send = { payloads.add(it) },
+                )
+                for (batch in frame.receipts.chunked(1024)) payloads.add(WireCodec.encodeReceipts(batch))
+                for (payload in payloads) send(connection, payload)
+                if (connection in interruptedDeliveries) currentRoom.retryReceipts(frame)
+            } catch (failure: Exception) {
+                currentRoom.retryReceipts(frame)
+                restartProjection(connection, team)
+                logPeerFailure(connection, team, "could not encode a protected projection", failure)
             }
-        } catch (failure: Throwable) {
-            failHostClosed("AOI host projection failed", failure)
         }
+    }
+
+    private fun restartProjection(connection: Connection, team: Int) {
+        groupPeers[connection]?.restart()
+        lastPlayerStates.remove(team)
+        lastFogStates.remove(team)
     }
 
     private fun drainHostInput(network: NetworkEngine, currentRoom: HybridRoom) {
@@ -573,7 +640,7 @@ internal object ProtectedNativeRuntime {
                 .onFailure { WireCodec.commandSequence(item.bytes)?.let { inbound.reject(team, connection, it..it) } }
         }
         for ((connection, team) in peers) {
-            if (!isCurrentPeer(network, connection, team)) continue
+            if (!isCurrentPeer(network, connection, team) || connection in interruptedDeliveries) continue
             val rejected = inbound.rejected(team, connection)
             if (rejected.isNotEmpty()) send(connection, WireCodec.encodeReceipts(rejected))
         }
@@ -603,9 +670,11 @@ internal object ProtectedNativeRuntime {
         }
     }
 
-    private fun removePeer(connection: Connection, currentRoom: HybridRoom) {
+    private fun removePeer(connection: Connection, currentRoom: HybridRoom, keepFailureLog: Boolean = false) {
         groupPeers.remove(connection)
         feedbackPeers.remove(connection)
+        interruptedDeliveries.remove(connection)
+        if (!keepFailureLog) lastPeerFailureLog.remove(connection)
         val team = peers.remove(connection) ?: return
         currentRoom.leave(team)
         lastPlayerStates.remove(team)
@@ -621,31 +690,37 @@ internal object ProtectedNativeRuntime {
     private fun send(connection: Connection, bytes: ByteArray) {
         val current = GameEngine.getInstance()?.networkEngine ?: return
         val team = peers[connection] ?: return
-        if (!isCurrentPeer(current, connection, team)) return
+        if (connection in interruptedDeliveries || !isCurrentPeer(current, connection, team)) return
         try {
             net!!.sendPayloadToClient(connection, serverPayloadKey, bytes)
-        } catch (failure: Throwable) {
-            if (isCurrentPeer(current, connection, team)) failHostClosed("AOI projection delivery failed", failure)
+        } catch (failure: Exception) {
+            interruptedDeliveries.add(connection)
+            log.debug("Will retry AOI projection delivery for team {}", team, failure)
         }
     }
 
-    private fun failHostClosed(message: String, failure: Throwable) {
-        if (hostBroken.compareAndSet(false, true)) {
-            runCatching { adapter?.close() }
-            log.error("{}; native world packets remain blocked for protected clients", message, failure)
-            GameEngine.getInstance()?.networkEngine?.sendChatMessage("AOI protected room stopped sending projections.")
+    private fun logHostFailure(message: String, failure: Exception) {
+        val now = System.nanoTime()
+        if (lastHostFailureLog?.let { now - it < PROJECTION_LOG_INTERVAL_NANOS } != true) {
+            lastHostFailureLog = now
+            log.warn("AOI host {}; will retry filtered synchronization", message, failure)
+        }
+    }
+
+    private fun logPeerFailure(connection: Connection, team: Int, message: String, failure: Exception) {
+        val now = System.nanoTime()
+        if (lastPeerFailureLog[connection]?.let { now - it < PROJECTION_LOG_INTERVAL_NANOS } != true) {
+            lastPeerFailureLog[connection] = now
+            log.warn("AOI host {} for team {}", message, team, failure)
         }
     }
 
     /** Called from the native game frame hook; all native proxy work stays on that thread. */
-    fun updateGuest(engine: GameEngine, delta: Float) {
-        if (!SessionMode.nativeGuest || guestFailed) return
+    private fun updateGuest(engine: GameEngine, delta: Float) {
+        if (!SessionMode.nativeGuest) return
         val game = engine as? RWGameEngine ?: return
         val currentNetwork = game.networkEngine
         if (!currentNetwork.gameStarted || game.loadingGame || game.map?.mapLoaded != true || game.playerTeam == null) return
-        val currentThread = Thread.currentThread()
-        if (renderThread == null) renderThread = currentThread
-        check(renderThread === currentThread) { "AOI native guest updates must run on the native game thread" }
         try {
             var projection = nativeProjection
             if (projection == null) {
@@ -653,10 +728,21 @@ internal object ProtectedNativeRuntime {
                 projection.clearUntrackedUnits()
                 nativeProjection = projection
             }
-            if (requestResync) {
-                requestResync = false
+            if (requestResync.getAndSet(false)) {
+                guestInbound.clear()
                 awaitingFullReset = true
-                sendGuest(WireCodec.resync())
+                groupReset = false
+            }
+            val now = System.nanoTime()
+            if ((awaitingFullReset || groupReset && nextResyncRequest != 0L) &&
+                (nextResyncRequest == 0L || now - nextResyncRequest >= 0L)
+            ) {
+                nextResyncRequest = now + RESYNC_RETRY_NANOS
+                try {
+                    sendGuest(WireCodec.resync())
+                } catch (failure: Exception) {
+                    log.debug("Could not request AOI projection recovery yet", failure)
+                }
             }
             val deadline = System.nanoTime() + 4_000_000L
             for (index in 0 until 256) {
@@ -667,23 +753,24 @@ internal object ProtectedNativeRuntime {
             updateGuestFogOverride(game)
             localPlayer?.let { player ->
                 check(player.team == game.playerTeam.teamId)
-                game.playerTeam.credits = player.credits
                 game.playerTeam.defeated = player.defeated
                 game.playerTeam.wipedOut = player.wipedOut
                 NativeUnitAccounting.cap(game, player.unitCap)
             }
             localFog?.let { NativeFogProjection.applyFog(game, it) }
             groupResyncRequests.addAll(projection.drainResync(System.nanoTime()))
-            if (groupResyncRequests.isNotEmpty() && !awaitingFullReset) {
+            if (groupResyncRequests.isNotEmpty() && !awaitingFullReset && !groupReset) {
                 val batch = groupResyncRequests.take(WireCodec.MAX_GROUP_RESYNC)
                 sendGuest(WireCodec.groupResync(batch))
                 groupResyncRequests.removeAll(batch.toSet())
             }
             val view = snapshot
-            val orders = translator.drain(game, projection, view, { command ->
+            val orders = if (view != null && !awaitingFullReset && !groupReset &&
+                sentCommands.size < INPUT_QUEUE_CAPACITY
+            ) translator.drain(game, projection, view, { command ->
                 GameEventPublisher.localCommandTransport(command, LocalCommandTransportEvent.Stage.Rejected)
             }) { operation, batch ->
-                if (view == null || awaitingFullReset || sentCommands.size + batch.size > INPUT_QUEUE_CAPACITY) return@drain false
+                if (sentCommands.size + batch.size > INPUT_QUEUE_CAPACITY) return@drain false
                 val executeTick = view.tick + 1
                 val commands = batch.mapIndexed { index, (_, intent) ->
                     ClientCommand(nextSequence + index, executeTick, intent.kind, intent.unitHandles,
@@ -704,7 +791,7 @@ internal object ProtectedNativeRuntime {
                 }
                 nextSequence += commands.size
                 true
-            }
+            } else null
             projection.receipts(receipts)
             for (receipt in receipts) {
                 val command = sentCommands.remove(receipt.sequence) ?: continue
@@ -713,7 +800,7 @@ internal object ProtectedNativeRuntime {
                 GameEventPublisher.localCommandTransport(command, stage)
             }
             receipts.clear()
-            if (orders.rejected > 0) log.info("Dropped {} unsupported protected-room orders", orders.rejected)
+            if (orders != null && orders.rejected > 0) log.info("Dropped {} unsupported protected-room orders", orders.rejected)
             // The native simulation is stopped, but preserve its ordinary render-side effects.
             com.corrodinggames.rts.gameFramework.effects.Blueprint.updateAll(delta)
             game.effectEngine.updateEffects(delta)
@@ -721,10 +808,18 @@ internal object ProtectedNativeRuntime {
             com.corrodinggames.rts.gameFramework.utility.GameUtils.updateTimedOverlays(delta)
             game.minimap.update(delta)
         } catch (failure: Throwable) {
-            guestFailed = true
-            log.error("AOI native guest projection failed; keeping native game packets blocked", failure)
-            currentNetwork.disconnect("AOI projection failed")
+            recoverGuestProjection(failure)
         }
+    }
+
+    private fun recoverGuestProjection(failure: Throwable) {
+        val cause = nativeGameFailure(failure)
+        if (nextResyncRequest == 0L && !awaitingFullReset) {
+            log.warn("Recovering the AOI projection without leaving the match", cause)
+        } else {
+            log.debug("AOI projection still recovering", cause)
+        }
+        requestResync.set(true)
     }
 
     private fun acceptGuestPayload(bytes: ByteArray) {
@@ -744,6 +839,7 @@ internal object ProtectedNativeRuntime {
             is ServerMessage.GroupReset -> {
                 awaitingFullReset = false
                 groupReset = true
+                nextResyncRequest = System.nanoTime() + RESYNC_RETRY_NANOS
                 fullProjectionAfterReset = false
                 groupAssembler.reset()
                 nativeAssembler = NativeStateAssembler(100_000)
@@ -795,6 +891,7 @@ internal object ProtectedNativeRuntime {
         ))
         game.networkEngine.nextBlockingFrame = game.simulationTick
         snapshot = currentView
+        nextResyncRequest = 0L
         groupCheckpoint = null
         groupReset = false
         fullProjectionAfterReset = false
@@ -830,9 +927,6 @@ internal object ProtectedNativeRuntime {
         net!!.sendPayloadToServer(clientPayloadKey, bytes)
     }
 
-    fun acceptsProtectedNativeStart(network: NetworkEngine): Boolean =
-        protectsGuestStart(network) && SessionMode.nativeGuest
-
     private fun requestReset() {
         SessionMode.clearNativeProtection()
         pendingNativeStart.set(null)
@@ -856,6 +950,9 @@ internal object ProtectedNativeRuntime {
         matchSlots = emptyMap()
         groupPeers.clear()
         feedbackPeers.clear()
+        interruptedDeliveries.clear()
+        lastPeerFailureLog.clear()
+        lastHostFailureLog = null
         hostVisionTest = null
         guestVisionTest = null
         lastPlayerStates.clear()
@@ -879,11 +976,11 @@ internal object ProtectedNativeRuntime {
         receipts.clear()
         sentCommands.clear()
         snapshot = null
-        renderThread = null
         nextSequence = 0
-        requestResync = false
-        guestFailed = false
-        hostBroken.set(false)
-        if (clearProtection) SessionMode.clearNativeProtection()
+        nextResyncRequest = 0L
+        if (clearProtection) {
+            requestResync.set(false)
+            SessionMode.clearNativeProtection()
+        }
     }
 }

@@ -4,6 +4,7 @@ import io.github.rwpp.api.aoi.api.i18n.AoiText
 import java.util.*
 
 data class PlayerFrame(val playerId: Int, val projection: ProjectionFrame, val receipts: List<CommandReceipt>)
+data class ExternalRoomFrame(val reset: Boolean, val players: List<PlayerFrame>)
 
 /** All methods run on one room thread. Network workers only enqueue bytes in EmbeddedRoom. */
 class HybridRoom(private val engine: EngineAdapter, private val limits: RoomLimits = RoomLimits()) {
@@ -173,16 +174,31 @@ class HybridRoom(private val engine: EngineAdapter, private val limits: RoomLimi
 
     /** Applies validated orders before the native host engine's own next simulation tick. */
     fun prepareExternalTick() {
-        check(!externalTickPrepared)
+        check(!externalTickPrepared && engine.tick == tick)
         applyDueCommands()
         externalTickPrepared = true
     }
 
     /** Captures projections after the native host engine has advanced itself. */
-    fun captureExternalTick(): List<PlayerFrame> {
-        check(externalTickPrepared && engine.tick == world.tick + 1)
+    fun captureExternalTick(onPlayerFailure: (Int, Exception) -> Unit): ExternalRoomFrame {
+        val previousTick = tick
+        val currentTick = engine.tick
+        check(currentTick > previousTick)
+        val reset = !externalTickPrepared || currentTick != previousTick + 1
         externalTickPrepared = false
-        return captureFrames()
+        if (reset) {
+            // Missed orders cannot be applied retroactively to a newer world.
+            val missed = pending.headMap(currentTick, true)
+            for (item in missed.values.flatten()) {
+                players[item.player]?.receipts?.add(CommandReceipt(item.command.sequence, false))
+            }
+            missed.clear()
+        }
+        return ExternalRoomFrame(reset, captureFrames(onPlayerFailure))
+    }
+
+    fun retryReceipts(frame: PlayerFrame) {
+        players[frame.playerId]?.receipts?.addAll(frame.receipts)
     }
 
     fun advance(): List<PlayerFrame> {
@@ -226,31 +242,33 @@ class HybridRoom(private val engine: EngineAdapter, private val limits: RoomLimi
                     c.kind, ids.filterNotNull(), c.x, c.y, targetId, c.actionId, c.queued, c.cancel, c.attackMode,
                     c.finishNonBuild, c.cancelDuplicate,
                 )
-                accepted = engine.canApply(validated)
-                if (accepted) {
-                    engine.apply(validated)
-                }
+                accepted = engine.tryApply(validated)
             }
             p.receipts.add(CommandReceipt(c.sequence, accepted))
         }
     }
 
-    private fun captureFrames(): List<PlayerFrame> {
-        world = engine.snapshot()
-        owners = world.entities.associate { it.id to it.ownerTeam }
-        check(world.tick == engine.tick)
-        val index = ChunkIndex(world.entities)
+    private fun captureFrames(onPlayerFailure: ((Int, Exception) -> Unit)? = null): List<PlayerFrame> {
+        val nextWorld = engine.snapshot()
+        check(nextWorld.tick == engine.tick)
+        val index = ChunkIndex(nextWorld.entities)
         val groupIndex = groupIndex()
-        return players.values.map { p ->
-            val projection = p.projection.project(
-                world,
-                index,
-                excludedIds = partialComponentIds(p, world, index, groupIndex),
-            )
-            val result = PlayerFrame(p.id, projection, p.receipts.toList())
-            p.receipts.clear()
+        owners = nextWorld.entities.associate { it.id to it.ownerTeam }
+        world = nextWorld
+        return players.values.mapNotNull { p ->
             p.admittedThisTick = 0
-            result
+            try {
+                val projection = p.projection.project(
+                    world,
+                    index,
+                    excludedIds = partialComponentIds(p, world, index, groupIndex),
+                )
+                PlayerFrame(p.id, projection, p.receipts.toList()).also { p.receipts.clear() }
+            } catch (failure: Exception) {
+                if (onPlayerFailure == null) throw failure
+                onPlayerFailure(p.id, failure)
+                null
+            }
         }
     }
 }
