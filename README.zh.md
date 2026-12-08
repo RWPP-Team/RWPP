@@ -2,7 +2,7 @@
 
 <p align="center">Rusted Warfare 的多平台客户端。</p>
 
-<div align="center"><img alt="RWPP" src="./rwpp-client/src/commonMain/composeResources/drawable/logo.png" width="100"></div>
+<div align="center"><img alt="RWPP" src="./rwpp-core/rwpp-core-client/src/commonMain/composeResources/drawable/logo.png" width="100"></div>
 
 <div align="center">
   <a href="https://kotlinlang.org"><img alt="Kotlin 2.4.20" src="https://img.shields.io/badge/kotlin-2.4.20-blue.svg?logo=kotlin"></a>
@@ -25,8 +25,9 @@ RWPP 为《铁锈战争》提供桌面和 Android 上的 Aero 客户端，并以
 
 | 模块 | 职责 |
 |------|------|
-| `rwpp-api` | 共用的游戏与扩展接口 |
-| `rwpp-client` | Aero 界面、可配置的 HUD、多人房间工具与回放浏览 |
+| `rwpp-api/` | 公共游戏、UI 与扩展接口 |
+| `rwpp-core/` | Aero 客户端、引擎、网络与 AOI 核心实现（[rwpp-core/README.md](rwpp-core/README.md)） |
+| `extensions/` | 客户端打包外壳与官方玩法扩展 |
 
 开房及玩法扩展开发见 [RWPP 专有房间与 AOI](docs/rwpp-room-features.md)。
 
@@ -48,7 +49,7 @@ RWPP 为《铁锈战争》提供桌面和 Android 上的 Aero 客户端，并以
 
 ## 扩展开发
 
-将同版本的 `rwml-core` 与 `game-lib` 声明为编译期依赖。需要共用游戏服务时引入 `io.github.rwpp-team:rwpp-api`。[API 说明](rwpp-api/README.md) · [ComposeScopeTree 界面示例](docs/UI-CUSTOMIZATION.zh.md)
+将同版本的 `rwml-core` 与 `game-lib` 声明为编译期依赖。需要共用游戏服务时引入 `io.github.rwpp-team:rwpp-api`。[模块结构](docs/PROJECT-STRUCTURE.md) · [ComposeScopeTree 界面示例](docs/UI-CUSTOMIZATION.zh.md)
 
 ## 致谢
 
@@ -57,9 +58,9 @@ RWPP 为《铁锈战争》提供桌面和 Android 上的 Aero 客户端，并以
 
 ## 许可
 
-本仓库按模块目录分别受 **两种许可证** 约束（分目录适用，而非二选一许可）：
+许可证按目录分别适用：
 
-| 目录 | 许可证 | 说明 |
-|------|--------|------|
-| `rwpp-api/`、`extensions/` | [Apache License 2.0](LICENSE-APACHE) | 公共 API 与扩展模块 |
-| `rwpp-core/` | [RWPP-Team Shield 许可证](LICENSE-RWPP-SHIELD.md) | 核心实现，受 RWPP-Team Shield 保护（见 [rwpp-core/README.md](rwpp-core/README.md) · [rwpp-core/LICENSE.md](rwpp-core/LICENSE.md)） |
+| 目录 | 许可证 |
+|------|--------|
+| `rwpp-api/`、`extensions/` | [Apache License 2.0](LICENSE-APACHE) |
+| `rwpp-core/` | [RWPP-Team Shield 许可证](LICENSE-RWPP-SHIELD.md)（[rwpp-core/README.md](rwpp-core/README.md)） |

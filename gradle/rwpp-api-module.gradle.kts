@@ -47,7 +47,10 @@ val verifyApiDependencies = tasks.register("verifyApiDependencies") {
 tasks.named("check") { dependsOn(verifyApiDependencies) }
 
 tasks.withType<Jar>().configureEach {
-    from(rootProject.file("rwpp-api/LICENSE")) { into("META-INF") }
+    from(rootProject.file("LICENSE-APACHE")) {
+        into("META-INF")
+        rename { "LICENSE" }
+    }
     isPreserveFileTimestamps = false
     isReproducibleFileOrder = true
 }

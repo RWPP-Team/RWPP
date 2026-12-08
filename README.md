@@ -2,7 +2,7 @@
 
 <p align="center">Multiplatform client for Rusted Warfare.</p>
 
-<div align="center"><img alt="RWPP" src="./rwpp-client/src/commonMain/composeResources/drawable/logo.png" width="100"></div>
+<div align="center"><img alt="RWPP" src="./rwpp-core/rwpp-core-client/src/commonMain/composeResources/drawable/logo.png" width="100"></div>
 
 <div align="center">
   <a href="https://kotlinlang.org"><img alt="Kotlin 2.4.20" src="https://img.shields.io/badge/kotlin-2.4.20-blue.svg?logo=kotlin"></a>
@@ -25,8 +25,9 @@ RWPP adds an Aero client for desktop and Android to Rusted Warfare. It runs as a
 
 | Module | Role |
 |--------|------|
-| `rwpp-api` | Shared game and extension interfaces |
-| `rwpp-client` | Aero interface, configurable HUD, multiplayer tools and replay browser |
+| `rwpp-api/` | Public game, UI, and extension interfaces |
+| `rwpp-core/` | Core Aero client, engine, network, and AOI implementation ([rwpp-core/README.md](rwpp-core/README.md)) |
+| `extensions/` | Client packaging shell and official gameplay extensions |
 
 See [RWPP exclusive rooms and AOI](docs/rwpp-room-features.md) for hosting and extension development.
 
@@ -48,7 +49,7 @@ With JDK 25, run `./gradlew :verifyJvmExtensionPack` for local desktop builds. W
 
 ## Extensions
 
-Use matching versions of `rwml-core` and `game-lib` as compile-only dependencies. Add `io.github.rwpp-team:rwpp-api` when you need shared game services. [API reference](rwpp-api/README.md) · [ComposeScopeTree examples](docs/UI-CUSTOMIZATION.zh.md)
+Use matching versions of `rwml-core` and `game-lib` as compile-only dependencies. Add `io.github.rwpp-team:rwpp-api` when you need shared game services. [Project structure](docs/PROJECT-STRUCTURE.md) · [ComposeScopeTree examples](docs/UI-CUSTOMIZATION.zh.md)
 
 ## Credits
 
@@ -57,9 +58,9 @@ Use matching versions of `rwml-core` and `game-lib` as compile-only dependencies
 
 ## License
 
-This repository is licensed by module directory under **two separate licenses** (not a dual-choice license):
+Licenses apply by directory:
 
-| Directory | License | Notice |
-|-----------|---------|--------|
-| `rwpp-api/`, `extensions/` | [Apache License 2.0](LICENSE-APACHE) | Public APIs & extensions |
-| `rwpp-core/` | [RWPP-Team Shield License](LICENSE-RWPP-SHIELD.md) | Core implementation ([rwpp-core/README.md](rwpp-core/README.md) · [rwpp-core/LICENSE.md](rwpp-core/LICENSE.md)) |
+| Directory | License |
+|-----------|---------|
+| `rwpp-api/`, `extensions/` | [Apache License 2.0](LICENSE-APACHE) |
+| `rwpp-core/` | [RWPP-Team Shield License](LICENSE-RWPP-SHIELD.md) ([rwpp-core/README.md](rwpp-core/README.md)) |
