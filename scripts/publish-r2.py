@@ -2,23 +2,8 @@
 """Publish the verified release archives to Cloudflare R2 and refresh the runtime registry.
 
 Stable releases also have GitHub fallback links. Preview archives are uploaded
-to R2 only. Shared runtime fragments retain their content-addressed names.
-
-Required environment:
-    R2_ENDPOINT           https://<account>.r2.cloudflarestorage.com
-    R2_ACCESS_KEY_ID      R2 S3 access key id
-    R2_SECRET_ACCESS_KEY  R2 S3 secret access key
-    RELEASE_TAG           release tag, for example v2.0.0-beta04
-    GITHUB_REPOSITORY     owner/repo, used for the fallback address
-
-Optional environment:
-    RELEASE_CHANNEL       stable (default) or preview
-    R2_BUCKET             defaults to rwpp
-    ASSETS_DIR            defaults to release-assets
-    REGISTRY_KEY          defaults to extensions/registry.json
-
-Usage:
-    python3 scripts/publish-r2.py [--dry-run]
+to R2 only. Shared per-module fragments retain their content-addressed names and
+are skipped via HEAD when unchanged.
 """
 
 from __future__ import annotations
@@ -44,11 +29,15 @@ ARCHIVE_BASE = "https://rwpp-team.top/api/archives"
 ENTRY_ID = "io.github.rwpp"
 DESCRIPTOR = "META-INF/extension.properties"
 PLATFORM_ORDER = ("jvm", "android")
-ARTIFACT_ORDER = ("rwpp-api", "rwpp-client")
-MANAGED_NAME = re.compile(r"rwpp-(?:(?:api|client)-[0-9A-Za-z.+-]+-(?:jvm|android)\.jar|"
-                          r"(?:compose|skia|skiko)-[0-9A-Za-z.+-]+-[0-9a-f]{16}\.jar)")
-FRAGMENT_NAME = re.compile(r"rwpp-(?:compose|skia|skiko)-[0-9A-Za-z.+-]+-[0-9a-f]{16}\.jar")
+MANAGED_NAME = re.compile(
+    r"rwpp-(?:(?:api|client|extension-client|api-legacy-tombstone)-[0-9A-Za-z.+-]+-(?:jvm|android)\.jar|"
+    r"(?:part-[0-9A-Za-z-]+|compose|skia|skiko)-[0-9A-Za-z.+-]+-[0-9a-f]{16}\.jar)"
+)
+FRAGMENT_NAME = re.compile(
+    r"rwpp-(?:part-[0-9A-Za-z-]+|compose|skia|skiko)-[0-9A-Za-z.+-]+-[0-9a-f]{16}\.jar"
+)
 RUNTIME_TAG = "rwpp-runtimes"
+RETIRED_STABLE_BY_PREVIEW = {"2.1.0-rc02": "2.0.2"}
 
 
 def required(name: str) -> str:
@@ -68,8 +57,13 @@ def hmac_sha256(key: bytes, message: str) -> bytes:
     return hmac.new(key, message.encode("utf-8"), hashlib.sha256).digest()
 
 
-def signed_headers(method: str, canonical_uri: str, canonical_query: str,
-                   payload_hash: str, extra: dict[str, str] | None = None) -> dict[str, str]:
+def signed_headers(
+    method: str,
+    canonical_uri: str,
+    canonical_query: str,
+    payload_hash: str,
+    extra: dict[str, str] | None = None,
+) -> dict[str, str]:
     host = urllib.parse.urlsplit(ENDPOINT).netloc
     now = datetime.datetime.now(datetime.timezone.utc)
     amz_date = now.strftime("%Y%m%dT%H%M%SZ")
@@ -103,15 +97,19 @@ def signed_headers(method: str, canonical_uri: str, canonical_query: str,
     return headers
 
 
-def s3_request(method: str, key: str, body: bytes | None = None,
-               content_type: str | None = None, attempts: int = 3) -> tuple[int, bytes]:
+def s3_request(
+    method: str,
+    key: str,
+    body: bytes | None = None,
+    content_type: str | None = None,
+    attempts: int = 3,
+) -> tuple[int, bytes]:
     canonical_uri = "/" + BUCKET + "/" + urllib.parse.quote(key, safe="/")
     payload = body if body is not None else b""
     payload_hash = hashlib.sha256(payload).hexdigest()
     extra = {"Content-Type": content_type} if content_type else None
     last_error: Exception | None = None
     for attempt in range(attempts):
-        # Sign each attempt: the x-amz-date header must stay inside R2's clock window.
         headers = signed_headers(method, canonical_uri, "", payload_hash, extra)
         request = urllib.request.Request(
             ENDPOINT + canonical_uri,
@@ -167,14 +165,14 @@ def descriptor(path: pathlib.Path) -> dict[str, str]:
     return properties
 
 
-def collect(assets: pathlib.Path, version: str) -> list[tuple[str, pathlib.Path, dict[str, str], str, int]]:
+def collect(assets: pathlib.Path, version: str, platforms: tuple[str, ...]) -> list[tuple[str, pathlib.Path, dict[str, str], str, int]]:
     found = []
-    for platform in PLATFORM_ORDER:
-        for prefix in ARTIFACT_ORDER:
-            matches = sorted(assets.glob(f"{prefix}-*-{platform}.jar"))
-            if len(matches) != 1:
-                raise SystemExit(f"expected one {prefix}-*-{platform}.jar, found {matches}")
-            path = matches[0]
+    for platform in platforms:
+        tombstones = sorted(assets.glob(f"rwpp-api-legacy-tombstone-*-{platform}.jar"))
+        clients = sorted(assets.glob(f"rwpp-extension-client-*-{platform}.jar"))
+        if len(clients) != 1:
+            raise SystemExit(f"expected one rwpp-extension-client-*-{platform}.jar, found {clients}")
+        for path in (*tombstones, *clients):
             properties = descriptor(path)
             if properties["version"] != version:
                 raise SystemExit(f"{path.name} declares {properties['version']}, expected {version}")
@@ -214,8 +212,10 @@ def main() -> int:
     github_base = f"https://github.com/{repository}/releases/download/{tag}"
     runtime_base = f"https://github.com/{repository}/releases/download/{RUNTIME_TAG}"
 
-    archives = collect(assets, version)
     split = json.loads((assets / "rwpp-parts.json").read_text(encoding="utf-8"))
+    platforms = tuple(p for p in PLATFORM_ORDER if p in split["parts"])
+    archives = collect(assets, version, platforms)
+
     if local_input:
         body = pathlib.Path(local_input).read_bytes()
     else:
@@ -227,18 +227,33 @@ def main() -> int:
     if not isinstance(entries, list):
         raise SystemExit("registry has no extensions array")
     stable_entry = next((item for item in entries if item.get("id") == ENTRY_ID), None)
-    if stable_entry is None:
-        raise SystemExit(f"registry has no entry for {ENTRY_ID}")
     previews = registry.get("previews", [])
     if not isinstance(previews, list):
         raise SystemExit("registry previews must be an array")
-    entry = stable_entry
+    archived = registry.get("archivedExtensions", [])
+    if not isinstance(archived, list):
+        raise SystemExit("registry archivedExtensions must be an array")
+    preview_entry = next((item for item in previews if item.get("id") == ENTRY_ID), None)
+    template = stable_entry or preview_entry
+    if template is None:
+        raise SystemExit(f"registry has no entry for {ENTRY_ID}")
     if channel == "preview":
-        entry = next((item for item in previews if item.get("id") == ENTRY_ID), None)
+        entry = preview_entry
         if entry is None:
-            entry = {key: value for key, value in stable_entry.items() if key != "artifacts"}
+            entry = {key: value for key, value in template.items() if key != "artifacts"}
             previews.append(entry)
         registry["previews"] = previews
+        retired_version = RETIRED_STABLE_BY_PREVIEW.get(version)
+        if retired_version is not None and stable_entry is not None and stable_entry.get("version") == retired_version:
+            entries.remove(stable_entry)
+            archived.append(stable_entry)
+            registry["archivedExtensions"] = archived
+            print(f"Archived stable RWPP {stable_entry['version']} outside the install catalog")
+    else:
+        entry = stable_entry
+        if entry is None:
+            entry = {key: value for key, value in template.items() if key != "artifacts"}
+            entries.append(entry)
 
     artifacts = []
     sources = {}
@@ -266,33 +281,33 @@ def main() -> int:
                 sources[file] = {"size": part["size"], "sha256": part["sha256"]}
                 if channel == "stable":
                     sources[file]["github"] = f"{runtime_base}/{urllib.parse.quote(file)}"
-                artifact["parts"].append({key: part[key] for key in
-                                          ("name", "version", "target", "sha256", "size")} |
-                                         {"url": f"{ARCHIVE_BASE}/{urllib.parse.quote(file)}"})
+                artifact["parts"].append(
+                    {key: part[key] for key in ("name", "version", "target", "sha256", "size")}
+                    | {"url": f"{ARCHIVE_BASE}/{urllib.parse.quote(file)}"}
+                )
         artifacts.append(artifact)
         sources[name] = {"size": size, "sha256": sha}
         if channel == "stable":
             sources[name]["github"] = f"{github_base}/{urllib.parse.quote(name)}"
-        print(f"{platform:7} {properties['id']:24} {size:>10} bytes  {sha[:12]}…")
+        print(f"{platform:7} {properties['id']:24} {size:>10} bytes  {sha[:12]}...")
 
     entry["version"] = version
     api_versions = [properties.get("apiVersion") for _, _, properties, _, _ in archives if properties.get("apiVersion")]
     if api_versions:
         entry["apiVersion"] = api_versions[0]
-    entry["platforms"] = list(PLATFORM_ORDER)
+    entry["platforms"] = list(platforms)
     entry["updatedAt"] = datetime.date.today().isoformat()
     entry["artifacts"] = artifacts
     entry["composeVersion"] = split["compose"]
     entry["skikoVersion"] = split["skiko"]
-    obsolete = old_files - set().union(*(managed_names(item) for item in (*entries, *previews)))
+    obsolete = old_files - set().union(*(managed_names(item) for item in (*entries, *previews, *archived)))
     old_sources = registry.get("sources", {})
-    stable_files = set().union(*(managed_names(item) for item in entries))
+    stable_files = set().union(*(managed_names(item) for item in (*entries, *archived)))
     for name in sources.keys() & stable_files:
         previous = old_sources.get(name, {})
         if previous.get("sha256") == sources[name]["sha256"] and previous.get("github"):
             sources[name].setdefault("github", previous["github"])
-    registry["sources"] = {name: value for name, value in old_sources.items()
-                           if name not in obsolete} | sources
+    registry["sources"] = {name: value for name, value in old_sources.items() if name not in obsolete} | sources
     registry["generatedAt"] = (
         datetime.datetime.now(datetime.timezone.utc)
         .replace(microsecond=0).isoformat().replace("+00:00", "Z")
@@ -300,7 +315,7 @@ def main() -> int:
 
     payload = (json.dumps(registry, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     github_retirement = retired_github_assets(obsolete, old_sources, repository, tag) if channel == "stable" else []
-    print(f"registry: {entry['version']}, {len(artifacts)} archives, {len(payload)} bytes")
+    print(f"registry: {entry['version']}, {len(artifacts)} archives, {len(fragments)} fragments, {len(payload)} bytes")
     if arguments.dry_run:
         dump = os.environ.get("DRY_RUN_PAYLOAD")
         if dump:
@@ -318,8 +333,7 @@ def main() -> int:
             ok(status, body, f"check {name}")
 
     for platform, path, _, _, size in archives:
-        status, body = s3_request("PUT", f"extensions/{path.name}", path.read_bytes(),
-                                  "application/java-archive")
+        status, body = s3_request("PUT", f"extensions/{path.name}", path.read_bytes(), "application/java-archive")
         ok(status, body, f"upload {path.name}")
         print(f"PUT extensions/{path.name}: {size} bytes HTTP {status}")
 

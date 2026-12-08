@@ -7,7 +7,55 @@
 
 rootProject.name = "RWPP"
 
-include(":rwpp-api", ":rwpp-client")
+fun includeModule(name: String, path: String) {
+    include(":$name")
+    project(":$name").projectDir = file(path)
+}
+
+includeModule("rwpp-api-bom", "bom/rwpp-api-bom")
+
+listOf(
+    "rwpp-api-core",
+    "rwpp-api-coroutines",
+    "rwpp-api-config",
+    "rwpp-api-event",
+    "rwpp-api-map",
+    "rwpp-api-audio",
+    "rwpp-api-graphics",
+    "rwpp-api-transport",
+    "rwpp-api-net",
+    "rwpp-api-command",
+    "rwpp-api-rules",
+    "rwpp-api-game",
+    "rwpp-api-mode",
+    "rwpp-api-server",
+    "rwpp-api-extension",
+    "rwpp-api-aoi",
+).forEach { includeModule(it, "apis/$it") }
+
+listOf(
+    "rwpp-api-ui-core",
+    "rwpp-api-ui-theme",
+    "rwpp-api-ui-scrollbar",
+    "rwpp-api-ui-aero",
+    "rwpp-api-ui-navigation",
+    "rwpp-api-ui-coil",
+    "rwpp-api-ui-hud",
+    "rwpp-api-ui-host",
+).forEach { includeModule(it, "apis-ui/$it") }
+
+listOf(
+    "rwpp-runtime-engine",
+    "rwpp-runtime-aoi",
+    "rwpp-runtime-network",
+    "rwpp-runtime-world-graphics",
+).forEach { includeModule(it, "runtimes/$it") }
+
+listOf(
+    "rwpp-extension-client",
+    "rwpp-extension-latejoin",
+    "rwpp-extension-diplomacy",
+).forEach { includeModule(it, "extensions/$it") }
 
 pluginManagement {
     resolutionStrategy {
@@ -24,7 +72,7 @@ pluginManagement {
     }
 }
 
-fun resolveCurrentGameLibraryRepository(baseRepository: java.io.File): java.io.File {
+fun resolveCurrentGameLibraryRepository(baseRepository: File): File {
     val base = baseRepository.toPath().toAbsolutePath().normalize()
     val pointer = base.resolve("current-repository.txt")
     if (!java.nio.file.Files.isRegularFile(pointer)) return base.toFile()
@@ -42,7 +90,7 @@ fun resolveCurrentGameLibraryRepository(baseRepository: java.io.File): java.io.F
 }
 
 val rwmlLocalGameRepository = providers.gradleProperty("rwmlLocalRepo").orNull
-    ?.let { resolveCurrentGameLibraryRepository(java.io.File(it)) }
+    ?.let { resolveCurrentGameLibraryRepository(File(it)) }
 
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
@@ -66,6 +114,9 @@ dependencyResolutionManagement {
         }
         google()
         mavenCentral()
+        maven("https://maven.rwpp-team.top") {
+            content { includeGroup("io.github.rwpp-team") }
+        }
         maven("https://jitpack.io")
         maven("https://maven.pkg.jetbrains.space/public/p/compose/dev")
     }

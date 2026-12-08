@@ -2,6 +2,8 @@
 [CmdletBinding()]
 param(
     [string]$GameRoot = 'D:\steam\steamapps\common\Rusted Warfare',
+    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._+-]*$')]
+    [string]$Version,
     [switch]$EnableClient
 )
 
@@ -97,6 +99,13 @@ function Set-PropertyLine([System.Collections.Generic.List[string]]$Lines, [stri
     for ($j = $indices.Count - 2; $j -ge 0; $j--) { $Lines.RemoveAt($indices[$j]) }
 }
 
+function Remove-PropertyLine([System.Collections.Generic.List[string]]$Lines, [string]$Key) {
+    $pattern = '^\s*' + [System.Text.RegularExpressions.Regex]::Escape($Key) + '\s*(?:=|:).*$'
+    for ($i = $Lines.Count - 1; $i -ge 0; $i--) {
+        if ([System.Text.RegularExpressions.Regex]::IsMatch($Lines[$i], $pattern)) { $Lines.RemoveAt($i) }
+    }
+}
+
 function Enable-ClientInDisabledProperty([System.Collections.Generic.List[string]]$Lines) {
     $indices = [System.Collections.Generic.List[int]]::new()
     for ($i = 0; $i -lt $Lines.Count; $i++) {
@@ -108,18 +117,20 @@ function Enable-ClientInDisabledProperty([System.Collections.Generic.List[string
     $match = [System.Text.RegularExpressions.Regex]::Match($Lines[$index], '^\s*disabled\s*(?:=|:)\s*(.*)$')
     if (-not $match.Success) { return }
     $parts = @($match.Groups[1].Value.Split(','))
-    $kept = @($parts | Where-Object { $_.Trim() -cnotin @('io.github.rwpp', 'io.github.rwpp.api') })
+    $kept = @($parts | Where-Object { $_.Trim() -cne 'io.github.rwpp' })
     if ($kept.Count -ne $parts.Count) { $Lines[$index] = 'disabled=' + [string]::Join(',', [string[]]$kept) }
 }
 
-$legacyAoiIds = @('io.github.aoiveil.api', 'io.github.aoiveil.client', 'io.github.aoiveil.server')
+# Legacy io.github.rwpp.api is now superseded by unified io.github.rwpp; keep it disabled so stale
+# archives cannot collide with classes bundled in rwpp-extension-client.
+$retiredExtensionIds = @('io.github.rwpp.api', 'io.github.aoiveil.api', 'io.github.aoiveil.client', 'io.github.aoiveil.server')
 
-function Disable-LegacyAoi([System.Collections.Generic.List[string]]$Lines) {
+function Disable-RetiredExtensions([System.Collections.Generic.List[string]]$Lines) {
     $disabled = @($Lines | ForEach-Object {
         if ($_ -cmatch '^\s*disabled\s*(?:=|:)\s*(.*)$') { $Matches[1] }
     })
     $entries = @(if ($disabled.Count) { $disabled[-1].Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ } })
-    Set-PropertyLine $Lines 'disabled' ([string]::Join(',', [string[]]@(($entries + $legacyAoiIds) | Select-Object -Unique)))
+    Set-PropertyLine $Lines 'disabled' ([string]::Join(',', [string[]]@(($entries + $retiredExtensionIds) | Select-Object -Unique)))
 }
 
 function Write-JsonFile([string]$Path, [object]$Value) {
@@ -146,41 +157,30 @@ Assert-DirectChildPath $dataDirectory $gameRootResolved 'Data directory'
 Assert-NotReparsePoint $extensionsDirectory 'Extensions directory'
 Assert-NotReparsePoint $dataDirectory 'Data directory'
 
-$apiBuildDirectory = Get-ResolvedPath (Join-Path $projectRoot 'rwpp-api\build\extensions')
-$clientBuildDirectory = Get-ResolvedPath (Join-Path $projectRoot 'rwpp-client\build\extensions')
-Assert-ContainedPath $apiBuildDirectory $projectRoot 'API build directory'
+$clientBuildDirectory = Get-ResolvedPath (Join-Path $projectRoot 'extensions\rwpp-extension-client\build\extensions')
 Assert-ContainedPath $clientBuildDirectory $projectRoot 'Client build directory'
-Assert-NotReparsePoint $apiBuildDirectory 'API build directory'
 Assert-NotReparsePoint $clientBuildDirectory 'Client build directory'
 
-$apiSourcePath = Get-NewestBuiltArchive $apiBuildDirectory 'rwpp-api-*-jvm.jar' 'RWPP API'
-$clientSourcePath = Get-NewestBuiltArchive $clientBuildDirectory 'rwpp-client-*-jvm.jar' 'RWPP client'
-Assert-ContainedPath $apiSourcePath $apiBuildDirectory 'API archive'
+$versionPattern = if ($Version) { $Version } else { '*' }
+$clientSourcePath = Get-NewestBuiltArchive $clientBuildDirectory "rwpp-extension-client-$versionPattern-jvm.jar" 'RWPP unified client'
 Assert-ContainedPath $clientSourcePath $clientBuildDirectory 'Client archive'
-Assert-NotReparsePoint $apiSourcePath 'API archive'
 Assert-NotReparsePoint $clientSourcePath 'Client archive'
-Assert-DirectChildPath $apiSourcePath $apiBuildDirectory 'API archive'
 Assert-DirectChildPath $clientSourcePath $clientBuildDirectory 'Client archive'
 
-$apiMetadata = Read-ExtensionMetadata $apiSourcePath -RequireVersion
 $clientMetadata = Read-ExtensionMetadata $clientSourcePath -RequireVersion
-if ($null -eq $apiMetadata) { throw "API archive is missing META-INF/extension.properties: $apiSourcePath" }
 if ($null -eq $clientMetadata) { throw "Client archive is missing META-INF/extension.properties: $clientSourcePath" }
-if ($apiMetadata.Id -cne 'io.github.rwpp.api') { throw "API artifact has unexpected extension id '$($apiMetadata.Id)'" }
 if ($clientMetadata.Id -cne 'io.github.rwpp') { throw "Client artifact has unexpected extension id '$($clientMetadata.Id)'" }
-if ($apiMetadata.Version -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]*$' -or $clientMetadata.Version -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]*$') {
-    throw 'An extension version contains characters unsafe for a canonical archive filename.'
+if ($Version -and $clientMetadata.Version -cne $Version) {
+    throw "Client archive version mismatch. Expected $Version, found $($clientMetadata.Version)."
+}
+if ($clientMetadata.Version -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]*$') {
+    throw 'Client extension version contains characters unsafe for a canonical archive filename.'
 }
 
-$apiTargetName = "rwpp-api-$($apiMetadata.Version)-jvm.jar"
-$clientTargetName = "rwpp-client-$($clientMetadata.Version)-jvm.jar"
-$apiTargetPath = Join-Path $extensionsDirectory $apiTargetName
+$clientTargetName = "rwpp-extension-client-$($clientMetadata.Version)-jvm.jar"
 $clientTargetPath = Join-Path $extensionsDirectory $clientTargetName
-Assert-DirectChildPath $apiTargetPath $extensionsDirectory 'API destination'
 Assert-DirectChildPath $clientTargetPath $extensionsDirectory 'Client destination'
-if ($apiTargetPath.Equals($clientTargetPath, [System.StringComparison]::OrdinalIgnoreCase)) { throw 'API and client destinations unexpectedly collide.' }
 
-$apiHash = (Get-FileHash -LiteralPath $apiSourcePath -Algorithm SHA256).Hash.ToLowerInvariant()
 $clientHash = (Get-FileHash -LiteralPath $clientSourcePath -Algorithm SHA256).Hash.ToLowerInvariant()
 $statePath = Join-Path $dataDirectory 'extension-state.properties'
 Assert-DirectChildPath $statePath $dataDirectory 'Extension state file'
@@ -197,7 +197,7 @@ foreach ($file in (Get-ChildItem -LiteralPath $extensionsDirectory -File -Filter
     Assert-DirectChildPath $file.FullName $extensionsDirectory 'Installed archive'
     Assert-NotReparsePoint $file.FullName 'Installed archive'
     $metadata = Read-ExtensionMetadata $file.FullName
-    if ($null -ne $metadata -and $metadata.Id -cin (@('io.github.rwpp.api', 'io.github.rwpp') + $legacyAoiIds)) {
+    if ($null -ne $metadata -and $metadata.Id -cin (@('io.github.rwpp') + $retiredExtensionIds)) {
         $installedArchives.Add([pscustomobject]@{
             Id = $metadata.Id
             Version = $metadata.Version
@@ -208,14 +208,12 @@ foreach ($file in (Get-ChildItem -LiteralPath $extensionsDirectory -File -Filter
     }
 }
 
-foreach ($destination in @($apiTargetPath, $clientTargetPath)) {
-    if (Test-Path -LiteralPath $destination) {
-        if (-not (Test-Path -LiteralPath $destination -PathType Leaf)) {
-            throw "Canonical destination is not a regular file: $destination"
-        }
-        $isTrackedArchive = @($installedArchives | Where-Object { $_.Path.Equals([System.IO.Path]::GetFullPath($destination), [System.StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
-        if (-not $isTrackedArchive) { throw "Canonical destination is occupied by a file that is not a recognized RWPP API/client archive: $destination" }
+if (Test-Path -LiteralPath $clientTargetPath) {
+    if (-not (Test-Path -LiteralPath $clientTargetPath -PathType Leaf)) {
+        throw "Canonical destination is not a regular file: $clientTargetPath"
     }
+    $isTrackedArchive = @($installedArchives | Where-Object { $_.Path.Equals([System.IO.Path]::GetFullPath($clientTargetPath), [System.StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
+    if (-not $isTrackedArchive) { throw "Canonical destination is occupied by a file that is not a recognized RWPP archive: $clientTargetPath" }
 }
 
 $buildDirectory = Join-Path $projectRoot 'build'
@@ -250,35 +248,27 @@ if ($runningGame.Count -gt 0 -or $nativeJavaGames.Count -gt 0) {
         Copy-Item -LiteralPath $archive.Path -Destination (Join-Path $liveBackup $archive.Name)
     }
     $liveCreated = [Collections.Generic.List[string]]::new()
-    $liveRows = [Collections.Generic.List[object]]::new()
     $liveStateCommitted = $false
     $liveStateHash = $null
     try {
-        foreach ($artifact in @(
-            @{ Id='io.github.rwpp.api'; Version=$apiMetadata.Version; Source=$apiSourcePath; Hash=$apiHash; Prefix='rwpp-api' },
-            @{ Id='io.github.rwpp'; Version=$clientMetadata.Version; Source=$clientSourcePath; Hash=$clientHash; Prefix='rwpp-client' }
-        )) {
-            $same = $installedArchives | Where-Object { $_.Id -ceq $artifact.Id -and $_.SHA256 -eq $artifact.Hash } | Select-Object -First 1
-            if ($same) { $destination = $same.Path }
-            else {
-                $name = "$($artifact.Prefix)-$($artifact.Version)-$($artifact.Hash.Substring(0,16))-jvm.jar"
-                $destination = Join-Path $extensionsDirectory $name
-                Assert-DirectChildPath $destination $extensionsDirectory 'Live-update archive'
-                if (Test-Path -LiteralPath $destination) { throw "Live-update destination already exists: $destination" }
-                $pending = $destination + '.pending'
-                Assert-DirectChildPath $pending $extensionsDirectory 'Staged live-update archive'
-                Copy-Item -LiteralPath $artifact.Source -Destination $pending
-                if ((Get-FileHash -LiteralPath $pending -Algorithm SHA256).Hash.ToLowerInvariant() -ne $artifact.Hash) {
-                    throw 'Live-update archive checksum mismatch.'
-                }
-                [IO.File]::Move($pending, $destination)
-                $liveCreated.Add($destination)
+        $same = $installedArchives | Where-Object { $_.Id -ceq 'io.github.rwpp' -and $_.SHA256 -eq $clientHash } | Select-Object -First 1
+        if ($same) { $destination = $same.Path }
+        else {
+            $name = "rwpp-extension-client-$($clientMetadata.Version)-$($clientHash.Substring(0,16))-jvm.jar"
+            $destination = Join-Path $extensionsDirectory $name
+            Assert-DirectChildPath $destination $extensionsDirectory 'Live-update archive'
+            if (Test-Path -LiteralPath $destination) { throw "Live-update destination already exists: $destination" }
+            $pending = $destination + '.pending'
+            Assert-DirectChildPath $pending $extensionsDirectory 'Staged live-update archive'
+            Copy-Item -LiteralPath $clientSourcePath -Destination $pending
+            if ((Get-FileHash -LiteralPath $pending -Algorithm SHA256).Hash.ToLowerInvariant() -ne $clientHash) {
+                throw 'Live-update archive checksum mismatch.'
             }
-            if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant() -ne $artifact.Hash) {
-                throw "Installed live-update checksum mismatch: $destination"
-            }
-            $liveRows.Add([ordered]@{ id=$artifact.Id; version=$artifact.Version; source=$artifact.Source;
-                destination=$destination; sha256=$artifact.Hash })
+            [IO.File]::Move($pending, $destination)
+            $liveCreated.Add($destination)
+        }
+        if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant() -ne $clientHash) {
+            throw "Installed live-update checksum mismatch: $destination"
         }
         $liveLines = [Collections.Generic.List[string]]::new()
         if ($stateExists) {
@@ -287,24 +277,44 @@ if ($runningGame.Count -gt 0 -or $nativeJavaGames.Count -gt 0) {
                 throw 'Extension state changed during live-update preparation.'
             }
         }
-        Set-PropertyLine $liveLines 'selected.io.github.rwpp.api' $apiHash
+        Remove-PropertyLine $liveLines 'selected.io.github.rwpp.api'
         Set-PropertyLine $liveLines 'selected.io.github.rwpp' $clientHash
         if ($EnableClient) { Enable-ClientInDisabledProperty $liveLines }
-        Disable-LegacyAoi $liveLines
+        Disable-RetiredExtensions $liveLines
         $livePendingState = Join-Path $dataDirectory ('extension-state.' + [Guid]::NewGuid().ToString('N') + '.pending')
         Assert-DirectChildPath $livePendingState $dataDirectory 'Staged live-update state'
         [IO.File]::WriteAllLines($livePendingState, [string[]]$liveLines, $stateEncoding)
         $liveStateHash = (Get-FileHash -LiteralPath $livePendingState -Algorithm SHA256).Hash.ToLowerInvariant()
         [IO.File]::Move($livePendingState, $statePath, $true)
         $liveStateCommitted = $true
-        $liveManifest = [ordered]@{ schemaVersion=1; installedAt=(Get-Date).ToString('o');
-            gameRoot=$gameRootResolved; backupDirectory=$liveBackup; enabledClient=[bool]$EnableClient;
-            stateFile=$statePath; stateSha256=$liveStateHash; restartRequired=$true;
-            retainedLoadedArchives=@($installedArchives.ToArray()); extensions=@($liveRows.ToArray()) }
+        $liveManifest = [ordered]@{
+            schemaVersion = 2
+            installedAt = (Get-Date).ToString('o')
+            gameRoot = $gameRootResolved
+            backupDirectory = $liveBackup
+            enabledClient = [bool]$EnableClient
+            stateFile = $statePath
+            stateSha256 = $liveStateHash
+            restartRequired = $true
+            retainedLoadedArchives = @($installedArchives.ToArray())
+            extensions = @([ordered]@{
+                id = $clientMetadata.Id
+                version = $clientMetadata.Version
+                source = $clientSourcePath
+                destination = $destination
+                sha256 = $clientHash
+            })
+        }
         Write-JsonFile (Join-Path $liveBackup 'backup-manifest.json') $liveManifest
         Write-JsonFile $installManifestPath $liveManifest
-        [pscustomobject]@{ Status='InstalledAlongsideRunningGame'; RestartRequired=$true;
-            Client_SHA256=$clientHash; Backup=$liveBackup; Manifest=$installManifestPath }
+        [pscustomobject]@{
+            Status = 'InstalledAlongsideRunningGame'
+            RestartRequired = $true
+            Client = $destination
+            Client_SHA256 = $clientHash
+            Backup = $liveBackup
+            Manifest = $installManifestPath
+        }
     } catch {
         if ($liveStateCommitted -and (Get-FileHash -LiteralPath $statePath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $liveStateHash -and $stateExists) {
             Copy-Item -LiteralPath $liveStateBackup -Destination ($statePath + '.rollback')
@@ -331,12 +341,11 @@ $failedDirectory = Join-Path $backupRoot 'failed-install'
 $stateBackupPath = Join-Path $backupRoot 'extension-state.properties'
 $backupManifestPath = Join-Path $backupRoot 'backup-manifest.json'
 $originalManifestBackupPath = Join-Path $backupRoot 'client-extension-install.previous.json'
-$pendingApiPath = Join-Path $extensionsDirectory ($apiTargetName + '.' + [Guid]::NewGuid().ToString('N') + '.pending')
 $pendingClientPath = Join-Path $extensionsDirectory ($clientTargetName + '.' + [Guid]::NewGuid().ToString('N') + '.pending')
 $pendingStatePath = Join-Path $dataDirectory ('extension-state.properties.' + [Guid]::NewGuid().ToString('N') + '.pending')
-foreach ($path in @($pendingApiPath, $pendingClientPath)) { Assert-DirectChildPath $path $extensionsDirectory 'Staged archive' }
+Assert-DirectChildPath $pendingClientPath $extensionsDirectory 'Staged archive'
 Assert-DirectChildPath $pendingStatePath $dataDirectory 'Staged extension state'
-if ((Test-Path -LiteralPath $pendingApiPath) -or (Test-Path -LiteralPath $pendingClientPath) -or (Test-Path -LiteralPath $pendingStatePath)) {
+if ((Test-Path -LiteralPath $pendingClientPath) -or (Test-Path -LiteralPath $pendingStatePath)) {
     throw 'A generated staging path is already occupied; refusing to overwrite it.'
 }
 Assert-DirectChildPath $stateBackupPath $backupRoot 'State backup'
@@ -351,17 +360,17 @@ $stateLines = [System.Collections.Generic.List[string]]::new()
 if ($stateExists) {
     foreach ($line in [System.IO.File]::ReadAllLines($statePath, $stateEncoding)) { $stateLines.Add($line) }
 }
-Set-PropertyLine $stateLines 'selected.io.github.rwpp.api' $apiHash
+Remove-PropertyLine $stateLines 'selected.io.github.rwpp.api'
 Set-PropertyLine $stateLines 'selected.io.github.rwpp' $clientHash
 if ($EnableClient) { Enable-ClientInDisabledProperty $stateLines }
-Disable-LegacyAoi $stateLines
+Disable-RetiredExtensions $stateLines
 $stateText = [string]::Join("`r`n", [string[]]$stateLines)
 if ($stateLines.Count -gt 0) { $stateText += "`r`n" }
 $updatedStateHash = $null
 
 $manifestWritten = $false
 $stateReplaced = $false
-$installAttempts = [System.Collections.Generic.List[object]]::new()
+$installedClientCommitted = $false
 $manifestPendingPath = $null
 $plannedArchives = @($installedArchives | ForEach-Object {
     [pscustomobject]@{
@@ -374,13 +383,12 @@ $plannedArchives = @($installedArchives | ForEach-Object {
     }
 })
 $backupManifest = [ordered]@{
-    schemaVersion = 1
+    schemaVersion = 2
     status = 'prepared'
     createdAt = (Get-Date).ToString('o')
     gameRoot = $gameRootResolved
     backupRoot = $backupRoot
     sourceArtifacts = @(
-        [ordered]@{ id = $apiMetadata.Id; version = $apiMetadata.Version; path = $apiSourcePath; sha256 = $apiHash },
         [ordered]@{ id = $clientMetadata.Id; version = $clientMetadata.Version; path = $clientSourcePath; sha256 = $clientHash }
     )
     quarantinedArchives = $plannedArchives
@@ -411,13 +419,10 @@ try {
     }
     Write-JsonFile $backupManifestPath $backupManifest
 
-    Copy-Item -LiteralPath $apiSourcePath -Destination $pendingApiPath -ErrorAction Stop
     Copy-Item -LiteralPath $clientSourcePath -Destination $pendingClientPath -ErrorAction Stop
-    if ((Get-FileHash -LiteralPath $pendingApiPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $apiHash) { throw 'Staged API checksum mismatch.' }
     if ((Get-FileHash -LiteralPath $pendingClientPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $clientHash) { throw 'Staged client checksum mismatch.' }
-    $stagedApiMetadata = Read-ExtensionMetadata $pendingApiPath -RequireVersion
     $stagedClientMetadata = Read-ExtensionMetadata $pendingClientPath -RequireVersion
-    if ($stagedApiMetadata.Id -cne 'io.github.rwpp.api' -or $stagedClientMetadata.Id -cne 'io.github.rwpp') { throw 'Staged extension identity validation failed.' }
+    if ($stagedClientMetadata.Id -cne 'io.github.rwpp') { throw 'Staged extension identity validation failed.' }
 
     [System.IO.File]::WriteAllText($pendingStatePath, $stateText, $stateEncoding)
     $updatedStateHash = (Get-FileHash -LiteralPath $pendingStatePath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -437,15 +442,10 @@ try {
         [void](Move-Item -LiteralPath $archive.OriginalPath -Destination $archive.QuarantinePath -ErrorAction Stop)
     }
 
-    foreach ($item in @(
-        [pscustomobject]@{ Path = $apiTargetPath; Pending = $pendingApiPath; Id = $apiMetadata.Id; Version = $apiMetadata.Version; SHA256 = $apiHash },
-        [pscustomobject]@{ Path = $clientTargetPath; Pending = $pendingClientPath; Id = $clientMetadata.Id; Version = $clientMetadata.Version; SHA256 = $clientHash }
-    )) {
-        Assert-DirectChildPath $item.Path $extensionsDirectory 'Install destination'
-        if (Test-Path -LiteralPath $item.Path) { throw "Install destination unexpectedly became occupied: $($item.Path)" }
-        $installAttempts.Add($item)
-        [System.IO.File]::Move($item.Pending, $item.Path)
-    }
+    Assert-DirectChildPath $clientTargetPath $extensionsDirectory 'Install destination'
+    if (Test-Path -LiteralPath $clientTargetPath) { throw "Install destination unexpectedly became occupied: $clientTargetPath" }
+    [System.IO.File]::Move($pendingClientPath, $clientTargetPath)
+    $installedClientCommitted = $true
 
     if (Test-Path -LiteralPath $statePath -PathType Leaf) {
         if ((Get-FileHash -LiteralPath $statePath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $originalStateHash) {
@@ -458,27 +458,21 @@ try {
     }
     $stateReplaced = $true
 
-    foreach ($item in @(
-        [pscustomobject]@{ Path = $apiTargetPath; Id = $apiMetadata.Id; Version = $apiMetadata.Version; SHA256 = $apiHash },
-        [pscustomobject]@{ Path = $clientTargetPath; Id = $clientMetadata.Id; Version = $clientMetadata.Version; SHA256 = $clientHash }
-    )) {
-        if ((Get-FileHash -LiteralPath $item.Path -Algorithm SHA256).Hash.ToLowerInvariant() -ne $item.SHA256) { throw "Installed archive checksum mismatch: $($item.Path)" }
-        $metadata = Read-ExtensionMetadata $item.Path -RequireVersion
-        if ($metadata.Id -cne $item.Id -or $metadata.Version -cne $item.Version) { throw "Installed archive identity mismatch: $($item.Path)" }
-    }
+    if ((Get-FileHash -LiteralPath $clientTargetPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $clientHash) { throw "Installed archive checksum mismatch: $clientTargetPath" }
+    $verifiedMetadata = Read-ExtensionMetadata $clientTargetPath -RequireVersion
+    if ($verifiedMetadata.Id -cne $clientMetadata.Id -or $verifiedMetadata.Version -cne $clientMetadata.Version) { throw "Installed archive identity mismatch: $clientTargetPath" }
     if ((Get-FileHash -LiteralPath $statePath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $updatedStateHash) { throw 'Installed extension state checksum mismatch.' }
 
     $backupManifest.status = 'succeeded'
     $backupManifest.completedAt = (Get-Date).ToString('o')
     $backupManifest.installedStateSha256 = $updatedStateHash
     $backupManifest.installedArchives = @(
-        [ordered]@{ id = $apiMetadata.Id; version = $apiMetadata.Version; path = $apiTargetPath; sha256 = $apiHash },
         [ordered]@{ id = $clientMetadata.Id; version = $clientMetadata.Version; path = $clientTargetPath; sha256 = $clientHash }
     )
     Write-JsonFile $backupManifestPath $backupManifest
 
     $installManifest = [ordered]@{
-        schemaVersion = 1
+        schemaVersion = 2
         installedAt = (Get-Date).ToString('o')
         gameRoot = $gameRootResolved
         backupDirectory = $backupRoot
@@ -486,7 +480,6 @@ try {
         stateFile = $statePath
         stateSha256 = $updatedStateHash
         extensions = @(
-            [ordered]@{ id = $apiMetadata.Id; version = $apiMetadata.Version; source = $apiSourcePath; destination = $apiTargetPath; sha256 = $apiHash },
             [ordered]@{ id = $clientMetadata.Id; version = $clientMetadata.Version; source = $clientSourcePath; destination = $clientTargetPath; sha256 = $clientHash }
         )
     }
@@ -503,10 +496,9 @@ try {
 
     [pscustomobject]@{
         Status = 'Installed'
-        API = $apiTargetPath
         Client = $clientTargetPath
-        API_SHA256 = $apiHash
         Client_SHA256 = $clientHash
+        QuarantinedLegacyCount = $plannedArchives.Count
         EnabledClient = [bool]$EnableClient
         Backup = $backupRoot
         Manifest = $installManifestPath
@@ -539,18 +531,16 @@ catch {
             catch { $rollbackIssues.Add("Could not restore extension state: $($_.Exception.Message)") }
         }
 
-        foreach ($item in $installAttempts) {
-            if (-not (Test-Path -LiteralPath $item.Path -PathType Leaf)) { continue }
+        if ($installedClientCommitted -and (Test-Path -LiteralPath $clientTargetPath -PathType Leaf)) {
             try {
-                $currentHash = (Get-FileHash -LiteralPath $item.Path -Algorithm SHA256).Hash.ToLowerInvariant()
-                if ($currentHash -ne $item.SHA256) {
-                    $rollbackIssues.Add("Install destination changed after commit and was left untouched: $($item.Path)")
-                    continue
+                $currentHash = (Get-FileHash -LiteralPath $clientTargetPath -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($currentHash -eq $clientHash) {
+                    $failedPath = Join-Path $failedDirectory ([System.IO.Path]::GetFileName($clientTargetPath) + '.failed')
+                    Move-ToBackup $clientTargetPath $failedPath $failedDirectory 'Failed archive'
                 }
-                $failedPath = Join-Path $failedDirectory ([System.IO.Path]::GetFileName($item.Path) + '.failed')
-                Move-ToBackup $item.Path $failedPath $failedDirectory 'Failed archive'
+                else { $rollbackIssues.Add("Install destination changed after commit and was left untouched: $clientTargetPath") }
             }
-            catch { $rollbackIssues.Add("Could not quarantine failed archive $($item.Path): $($_.Exception.Message)") }
+            catch { $rollbackIssues.Add("Could not quarantine failed archive $clientTargetPath`: $($_.Exception.Message)") }
         }
 
         foreach ($archive in $installedArchives) {
@@ -571,7 +561,7 @@ catch {
             catch { $rollbackIssues.Add("Could not restore original archive $($archive.Path): $($_.Exception.Message)") }
         }
 
-        foreach ($pendingPath in @($pendingApiPath, $pendingClientPath, $pendingStatePath)) {
+        foreach ($pendingPath in @($pendingClientPath, $pendingStatePath)) {
             if (-not (Test-Path -LiteralPath $pendingPath -PathType Leaf)) { continue }
             try {
                 $pendingName = [System.IO.Path]::GetFileName($pendingPath) + '.pending'
@@ -605,7 +595,6 @@ catch {
     }
 
     if ($manifestWritten -and (Test-Path -LiteralPath $installManifestPath -PathType Leaf)) {
-        # This path is reached only if a later operation failed; preserve the record in the game backup.
         try { Move-ToBackup $installManifestPath (Join-Path $backupRoot 'client-extension-install.failed.json') $backupRoot 'Failed install manifest' }
         catch { $rollbackIssues.Add("Could not preserve failed install manifest: $($_.Exception.Message)") }
         if (Test-Path -LiteralPath $originalManifestBackupPath -PathType Leaf) {

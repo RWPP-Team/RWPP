@@ -1,0 +1,31 @@
+/*
+ * Copyright 2023-2026 RWPP contributors
+ * 此源代码的使用受 RWPP-Team Shield 许可证的约束, 可以在以下链接找到该许可证.
+ * Use of this source code is governed by the RWPP-Team Shield license that can be found through the following link.
+ * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ */
+
+package io.github.rwpp.api.ui.scrollbar.foundation
+
+import androidx.compose.animation.core.Easing
+import androidx.compose.runtime.Stable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.Dp
+import io.github.rwpp.api.ui.scrollbar.ScrollbarLayoutSide
+import io.github.rwpp.api.ui.scrollbar.ScrollbarSelectionActionable
+
+@Stable
+data class ScrollbarLayoutSettings(
+    val scrollbarPadding: Dp,
+    val thumbShape: Shape,
+    val thumbThickness: Dp,
+    val thumbUnselectedColor: Color,
+    val thumbSelectedColor: Color,
+    val side: ScrollbarLayoutSide,
+    val selectionActionable: ScrollbarSelectionActionable,
+    val hideDisplacement: Dp,
+    val hideDelayMillis: Int,
+    val hideEasingAnimation: Easing,
+    val durationAnimationMillis: Int
+)

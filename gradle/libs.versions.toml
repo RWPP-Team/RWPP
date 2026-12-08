@@ -1,60 +1,44 @@
 [versions]
 # Kotlin & Android
-kotlin = "2.4.20"
-java = "25"
+kotlin = "2.4.21"
 coroutines = "1.11.0"
 ksp = "2.3.10"
 agp = "9.1.1"
 buildconfig = "6.1.2"
-asm = "9.10.1"
+asm = "9.11.1"
 r8 = "9.1.56"
 
 # Android SDK
 android-compileSdk = "37"
-android-targetSdk = "35"
 android-minSdk = "26"
 
 # AndroidX
-androidx-activity-compose = "1.10.1"
-androidx-appcompat = "1.7.1"
-androidx-core-ktx = "1.17.0"
+androidx-activity-compose = "1.13.0"
+androidx-appcompat = "1.8.0"
+androidx-core-ktx = "1.19.1"
 
 # Compose & UI
-compose = "1.13.0-rc01"
-compose-material3 = "1.13.0-rc01"
+compose = "1.13.0"
+compose-material3 = "1.13.0"
 compose-material-icons = "1.7.3"
 reorderable = "3.1.0"
 coil = "3.6.3"
 
 # Koin
 koin = "4.2.2"
-koin-plugin = "1.2.1"
+koin-plugin = "1.2.3"
 
 # Third-party
 logback-android = "3.0.0"
 tomlkt = "0.5.0"
 minimal-json = "0.9.5"
-korlibs-audio = "6.1.0"
-vorbisspi = "1.0.3.3"
 slf4j = "2.0.20"
-okhttp = "5.5.0"
+okhttp = "5.5.1"
 rwml-core = "1.0.5"
 rwml-game-lib = "1.0.3"
 codeorigin = "0.2.1"
-lwjgl = "2.9.3"
-jline = "4.4.8"
 asm-framework = "0.0.2"
-netty = "4.2.19.Final"
-kcp = "1.6.2"
-
-# AOI-Veil desktop and extension packaging tools
-aoiveil = "0.1.0"
-proguard = "7.10.0"
-httpclient = "4.5.13"
-junit = "5.11.3"
-junit-platform = "1.11.3"
-spotless = "7.2.1"
-ktlint = "1.8.0"
+ice4j = "3.2-10-gfcadc70"
 
 [libraries]
 # Coroutines & Test
@@ -62,10 +46,9 @@ desktop-jvm-linux-x64 = { module = "org.jetbrains.compose.desktop:desktop-jvm-li
 desktop-jvm-macos-arm64 = { module = "org.jetbrains.compose.desktop:desktop-jvm-macos-arm64", version.ref = "compose" }
 desktop-jvm-windows-x64 = { module = "org.jetbrains.compose.desktop:desktop-jvm-windows-x64", version.ref = "compose" }
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
+kotlinx-serialization-core = { module = "org.jetbrains.kotlinx:kotlinx-serialization-core", version = "1.11.0" }
 kotlin-stdlib = { module = "org.jetbrains.kotlin:kotlin-stdlib", version.ref = "kotlin" }
 kotlin-reflect = { module = "org.jetbrains.kotlin:kotlin-reflect", version.ref = "kotlin" }
-kotlin-test-junit = { module = "org.jetbrains.kotlin:kotlin-test-junit", version.ref = "kotlin" }
-
 # Compose Multiplatform Dependencies
 compose-runtime = { module = "org.jetbrains.compose.runtime:runtime", version.ref = "compose" }
 compose-foundation = { module = "org.jetbrains.compose.foundation:foundation", version.ref = "compose" }
@@ -95,43 +78,17 @@ koin-annotations = { module = "io.insert-koin:koin-annotations", version.ref = "
 logback-android = { module = "com.github.tony19:logback-android", version.ref = "logback-android" }
 tomlkt = { module = "net.peanuuutz.tomlkt:tomlkt", version.ref = "tomlkt" }
 minimal-json = { module = "com.eclipsesource.minimal-json:minimal-json", version.ref = "minimal-json" }
-korlibs-audio = { module = "org.korge:korlibs-audio", version.ref = "korlibs-audio" }
-vorbisspi = { module = "com.googlecode.soundlibs:vorbisspi", version.ref = "vorbisspi" }
 slf4j-api = { module = "org.slf4j:slf4j-api", version.ref = "slf4j" }
 slf4j-simple = { module = "org.slf4j:slf4j-simple", version.ref = "slf4j" }
 okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
 codeorigin = { module = "li.songe:codeorigin", version.ref = "codeorigin" }
-lwjgl = { module = "org.lwjgl.lwjgl:lwjgl", version.ref = "lwjgl" }
-jline = { module = "org.jline:jline", version.ref = "jline" }
 rwml-core = { module = "io.github.rwpp-team:rwml-core", version.ref = "rwml-core" }
-rwml-desktop = { module = "io.github.rwpp-team:rwml-desktop", version.ref = "rwml-core" }
 game-lib = { module = "io.github.rwpp-team:game-lib", version.ref = "rwml-game-lib" }
+ice4j = { module = "org.jitsi:ice4j", version.ref = "ice4j" }
 asm-framework = { module = "kim.der.relay-cn:ASM-Framework", version.ref = "asm-framework" }
 asm = { module = "org.ow2.asm:asm", version.ref = "asm" }
 asm-tree = { module = "org.ow2.asm:asm-tree", version.ref = "asm" }
-asm-commons = { module = "org.ow2.asm:asm-commons", version.ref = "asm" }
 r8 = { module = "com.android.tools:r8", version.ref = "r8" }
-kcp = { module = "com.github.l42111996:kcp-base", version.ref = "kcp" }
-netty-common = { module = "io.netty:netty-common", version.ref = "netty" }
-netty-buffer = { module = "io.netty:netty-buffer", version.ref = "netty" }
-netty-transport = { module = "io.netty:netty-transport", version.ref = "netty" }
-netty-resolver = { module = "io.netty:netty-resolver", version.ref = "netty" }
-netty-codec = { module = "io.netty:netty-codec", version.ref = "netty" }
-netty-handler = { module = "io.netty:netty-handler", version.ref = "netty" }
-proguard = { module = "com.guardsquare:proguard-base", version.ref = "proguard" }
-httpclient = { module = "org.apache.httpcomponents:httpclient", version.ref = "httpclient" }
-junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
-junit-launcher = { module = "org.junit.platform:junit-platform-launcher", version.ref = "junit-platform" }
-
-[bundles]
-netty = [
-    "netty-common",
-    "netty-buffer",
-    "netty-transport",
-    "netty-resolver",
-    "netty-codec",
-    "netty-handler",
-]
 
 [plugins]
 koin-compiler = { id = "io.insert-koin.compiler.plugin", version.ref = "koin-plugin" }
@@ -144,4 +101,3 @@ compose-multiplatform = { id = "org.jetbrains.compose", version.ref = "compose" 
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 buildconfig = { id = "com.github.gmazzo.buildconfig", version.ref = "buildconfig" }
 allopen = { id = "org.jetbrains.kotlin.plugin.allopen", version.ref = "kotlin" }
-spotless = { id = "com.diffplug.spotless", version.ref = "spotless" }

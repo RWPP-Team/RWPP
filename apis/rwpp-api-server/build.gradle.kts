@@ -1,0 +1,53 @@
+/*
+ * Copyright 2023-2026 RWPP contributors
+ * Use of this source code is governed by the RWPP-Team Shield license.
+ */
+
+import org.gradle.api.tasks.bundling.Zip
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+    kotlin("multiplatform")
+    id("com.android.kotlin.multiplatform.library")
+    alias(libs.plugins.codeorigin)
+    `maven-publish`
+    signing
+}
+
+description = "RWPP API remote server list metadata and status query responders."
+
+apply(from = rootProject.file("gradle/rwpp-api-module.gradle.kts"))
+
+
+kotlin {
+    compilerOptions {
+        freeCompilerArgs.add("-Xexpect-actual-classes")
+    }
+    jvm {
+        compilerOptions.jvmTarget.set(JvmTarget.JVM_17)
+    }
+    androidLibrary {
+        namespace = "io.github.rwpp.api.server"
+        compileSdk = (findProperty("androidCompileSdk") as String?)?.toInt()
+            ?: libs.versions.android.compileSdk.get().toInt()
+        minSdk = libs.versions.android.minSdk.get().toInt()
+        compilerOptions {
+            jvmTarget.set(JvmTarget.JVM_17)
+        }
+    }
+    sourceSets {
+        commonMain.dependencies {
+            api(project(":rwpp-api-core"))
+            api(project(":rwpp-api-config"))
+            api(project(":rwpp-api-coroutines"))
+            api(project(":rwpp-api-event"))
+            api(project(":rwpp-api-game"))
+            api(project(":rwpp-api-net"))
+            api(libs.okhttp)
+            compileOnly(libs.game.lib)
+        }
+        jvmMain.dependencies {
+            compileOnly(files(tasks.named<Zip>("androidCompileStubs").flatMap { it.archiveFile }))
+        }
+    }
+}

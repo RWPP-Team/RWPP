@@ -1,40 +1,41 @@
 # Extension builds
 
-Pull requests and manual checks build both RWML extension packs and all four platform-specific API
-and client JARs. The workflow uploads those six files and their checksums as a run artifact.
-Publishing a GitHub Release starts one workflow run. It builds the release tag and attaches the same
-files to that release. Branch and tag pushes do not start additional runs. The `publish` job then
-uploads those four JARs to Cloudflare R2 and rewrites `extensions/registry.json` from their
-digests, so the release assets, the R2 objects and the runtime catalog always describe one
-build. No local upload or manual download is needed.
+Pull requests and manual checks build both RWML extension packs and the unified client extension
+archives with per-module content-addressed fragments. Publishing a GitHub Release starts one
+workflow run, attaches the thin base archives, transition tombstone, and manifest to that release,
+uploads new content-addressed `rwpp-part-*.jar` fragments to `rwpp-runtimes`, and refreshes
+Cloudflare R2 (`extensions/registry.json`).
 
 The R2 step requires the repository secrets `R2_ENDPOINT`, `R2_ACCESS_KEY_ID` and
 `R2_SECRET_ACCESS_KEY`. The optional repository variable `R2_BUCKET` defaults to `rwpp`.
-Missing R2 secrets fail the publish job explicitly; a successful release workflow must include R2 publication.
 Push the source commit before tagging a release, because CI builds from the tag and
 cannot see an uncommitted working tree.
 
-The build resolves `rwml-core` and `game-lib` from Maven Central at the same version, pinned in
-`gradle/libs.versions.toml`. Publish both RWML artifacts before building a RWPP release that depends
-on them.
+The build resolves `rwml-core` and `game-lib` at the version pinned in `gradle/libs.versions.toml`.
 
-## Maven Central
+## GitHub Pages Maven Repository (`maven.rwpp-team.top`)
 
-The `publish-central` job runs for a published, stable GitHub Release. The tag must match the
-Gradle project version. The job signs and submits two bundles under `io.github.rwpp-team`.
-The `rwpp-api` deployment contains the API and its JVM and Android variants. Once it is
-published, the job submits the `rwpp-client` deployment with the client and its variants. Configure the
-`CENTRAL_USERNAME`, `CENTRAL_TOKEN`, and `GPG_PRIVATE_KEY` repository secrets. Use the Central
-Portal user token credentials and an armored private key. Set `GPG_PASSPHRASE` if the key requires it.
+The `publish-maven` job runs for a published, stable GitHub Release and publishes `rwpp-api-bom`,
+all 16 `rwpp-api-*` modules, and all 8 `rwpp-api-ui-*` modules (each at its independent version
+declared in `gradle/module-versions.properties`) to a dedicated GitHub Pages repository served at
+`https://maven.rwpp-team.top`.
 
-The workflow stores an Actions artifact for each deployment ID. Reruns resume each deployment
-or skip its coordinates if they already exist in Maven Central. A stored combined deployment is
-also resumed. If Central reports that it failed, each new deployment checks its own coordinates
-first. You can also run the workflow from the default branch
-with `central_tag` set to a published stable release tag. The Central job builds the tagged source
-using the workflow revision's publishing tools. If Central does not return a deployment ID after
-submission, check the Portal before retrying. The pre-CI 2.0.1.1 deployment is skipped.
-
-To rebuild and replace the packages of a published stable release, run the workflow from the
-default branch with `release_tag` and leave `central_tag` blank. Enable `skip_central` to
-replace the GitHub Release and R2 packages without submitting a Maven Central deployment.
+- **Secrets & variables**:
+  - `secrets.MAVEN_DEPLOY_KEY` (required): write-enabled SSH deploy key registered strictly on the
+    target Maven repository (`RWPP-Team/maven`), so CI can push without any broad personal token.
+  - `vars.MAVEN_REPOSITORY` (optional, default `RWPP-Team/maven`): target GitHub Pages repository.
+  - `vars.MAVEN_BRANCH` (optional, default `main`): branch served by GitHub Pages.
+  - `vars.MAVEN_DOMAIN` (optional, default `maven.rwpp-team.top`): written to `CNAME`.
+  - `secrets.GPG_PRIVATE_KEY` / `secrets.GPG_PASSPHRASE` (optional): if set, Gradle also signs
+    published artifacts with GPG; otherwise standard `md5`/`sha1`/`sha256`/`sha512` checksums and
+    `maven-metadata.xml` are generated without GPG.
+- **Latest-only size control**:
+  - Each publish prunes all older versions of RWPP-managed artifacts (`rwpp-api*`, `rwpp-client*`),
+    keeping only the latest version of every module while preserving any unrelated artifacts already
+    hosted in the repository.
+  - Deployment creates a single-commit orphan branch and force-pushes it so Git object history
+    never accumulates superseded JAR/AAR files.
+- **Manual reruns**:
+  - Run `workflow_dispatch` from the default branch with `maven_tag` set to a published stable
+    release tag to republish the Maven repository without rebuilding R2/GitHub Release assets.
+  - Run with `release_tag` and `skip_maven=true` to rebuild GitHub Release and R2 assets only.

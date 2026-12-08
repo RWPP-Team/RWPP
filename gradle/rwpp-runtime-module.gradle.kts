@@ -1,0 +1,55 @@
+/*
+ * Copyright 2023-2026 RWPP contributors
+ * Use of this source code is governed by the RWPP-Team Shield license.
+ */
+
+import java.util.Properties
+import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.tasks.bundling.Jar
+import org.gradle.api.tasks.bundling.Zip
+import org.gradle.api.tasks.testing.Test
+
+val moduleVersions = Properties().apply {
+    rootProject.file("gradle/module-versions.properties").inputStream().use(::load)
+}
+
+group = "io.github.rwpp"
+version = moduleVersions.getProperty(project.name)
+    ?: error("Missing version for ${project.name} in gradle/module-versions.properties")
+
+tasks.register<Zip>("androidCompileStubs") {
+    description = "Keep only android/ stubs from the bundled compatibility jar."
+    archiveFileName.set("android-compile-stubs.jar")
+    destinationDirectory.set(layout.buildDirectory.dir("compile-stubs"))
+    from(zipTree(rootProject.file("lib/android.jar"))) { include("android/**") }
+}
+
+val verifyRuntimeDependencies = tasks.register("verifyRuntimeDependencies") {
+    description = "Fail when server transport dependencies leak into an internal runtime module."
+    val runtime = provider { configurations.getByName("jvmRuntimeClasspath") }
+    inputs.files(runtime)
+    doLast {
+        val forbidden = runtime.get().incoming.resolutionResult.allComponents.mapNotNull { component ->
+            (component.id as? ModuleComponentIdentifier)?.takeIf {
+                it.group.startsWith("io.netty") || it.group == "com.github.l42111996"
+            }?.displayName
+        }
+        check(forbidden.isEmpty()) { "Forbidden dependency leaked into ${project.name}: ${forbidden.joinToString()}" }
+    }
+}
+tasks.named("check") { dependsOn(verifyRuntimeDependencies) }
+
+tasks.withType<Jar>().configureEach {
+    isPreserveFileTimestamps = false
+    isReproducibleFileOrder = true
+}
+
+afterEvaluate {
+    tasks.withType<Test>().configureEach {
+        if (name == "jvmTest") {
+            val runtimeClasspath = classpath
+            val androidApiStubs = files(rootProject.file("lib/android.jar"))
+            classpath = runtimeClasspath.filter { it.name.startsWith("game-lib-") } + runtimeClasspath + androidApiStubs
+        }
+    }
+}

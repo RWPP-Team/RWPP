@@ -6,14 +6,14 @@ on:
     types: [ published ]
   workflow_dispatch:
     inputs:
-      central_tag:
-        description: Stable release tag to retry on Maven Central (blank to verify the packs)
+      maven_tag:
+        description: Stable release tag to publish to GitHub Pages Maven repo (blank to verify the packs)
         type: string
       release_tag:
         description: Published release tag whose packages should be rebuilt and replaced
         type: string
-      skip_central:
-        description: Rebuild release packages without publishing to Maven Central
+      skip_maven:
+        description: Rebuild release packages without publishing to GitHub Pages Maven repo
         type: boolean
         default: false
 
@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   build:
-    if: (github.event_name != 'release' || github.event.release.tag_name != 'rwpp-runtimes') && (github.event_name != 'workflow_dispatch' || inputs.central_tag == '')
+    if: (github.event_name != 'release' || github.event.release.tag_name != 'rwpp-runtimes') && (github.event_name != 'workflow_dispatch' || inputs.maven_tag == '')
     runs-on: ubuntu-24.04
     concurrency:
       group: ${{ github.event.release.prerelease && 'rwpp-extension-repository' || format('rwpp-extension-build-{0}', github.run_id) }}
@@ -134,7 +134,7 @@ jobs:
         run: python3 scripts/publish-r2.py
 
   publish:
-    if: (github.event_name == 'release' && !github.event.release.prerelease) || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && inputs.central_tag == '')
+    if: (github.event_name == 'release' && !github.event.release.prerelease) || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && inputs.maven_tag == '')
     needs: build
     runs-on: ubuntu-24.04
     concurrency:
@@ -165,13 +165,14 @@ jobs:
             gh release upload "$RELEASE_TAG" release-assets/* --clobber
             exit 0
           fi
-          gh release upload "$RELEASE_TAG" release-assets/rwpp-api-*.jar release-assets/rwpp-client-*.jar \
+          gh release upload "$RELEASE_TAG" release-assets/rwpp-extension-client-*.jar \
+            release-assets/rwpp-api-legacy-tombstone-*.jar \
             release-assets/rwpp-parts.json release-assets/SHA256SUMS.txt --clobber
           if ! gh release view rwpp-runtimes >/dev/null 2>&1; then
             gh release create rwpp-runtimes --target "$GITHUB_SHA" --prerelease --title 'RWPP shared runtimes'
           fi
           existing=$(gh release view rwpp-runtimes --json assets --jq '.assets[].name')
-          for archive in release-assets/rwpp-{compose,skia,skiko}-*.jar; do
+          for archive in release-assets/rwpp-part-*.jar; do
             [[ -f "$archive" ]] || continue
             if ! grep -Fxq "${archive##*/}" <<<"$existing"; then
               gh release upload rwpp-runtimes "$archive"
@@ -204,14 +205,14 @@ jobs:
               fi
             done
 
-  publish-central:
+  publish-maven:
     if: >-
-      !cancelled() && !inputs.skip_central && (
+      !cancelled() && !inputs.skip_maven && (
         (github.event_name == 'release' && needs.publish.result == 'success' &&
          !github.event.release.prerelease && !github.event.release.draft) ||
-        (github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && inputs.central_tag == '' &&
+        (github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && inputs.maven_tag == '' &&
          needs.publish.result == 'success') ||
-        (github.event_name == 'workflow_dispatch' && inputs.central_tag != '' &&
+        (github.event_name == 'workflow_dispatch' && inputs.maven_tag != '' &&
          inputs.release_tag == '' &&
          github.ref_name == github.event.repository.default_branch)
       )
@@ -219,38 +220,35 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     concurrency:
-      group: maven-central-release
+      group: maven-pages-release
       cancel-in-progress: false
     permissions:
       contents: read
       actions: read
     env:
-      RELEASE_TAG: ${{ inputs.central_tag || inputs.release_tag || github.event.release.tag_name }}
+      RELEASE_TAG: ${{ inputs.maven_tag || inputs.release_tag || github.event.release.tag_name }}
+      MAVEN_REPOSITORY: ${{ vars.MAVEN_REPOSITORY || 'RWPP-Team/maven' }}
+      MAVEN_BRANCH: ${{ vars.MAVEN_BRANCH || 'main' }}
+      MAVEN_DOMAIN: ${{ vars.MAVEN_DOMAIN || 'maven.rwpp-team.top' }}
     steps:
-      - name: Check stable release and publishing credentials
+      - name: Check stable release and Maven repository credentials
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
-          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
-          CENTRAL_TOKEN: ${{ secrets.CENTRAL_TOKEN }}
+          MAVEN_DEPLOY_KEY: ${{ secrets.MAVEN_DEPLOY_KEY }}
         run: |
           set -euo pipefail
           if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+(\.[0-9]+)+$ ]]; then
-            echo '::error::Provide a stable release tag such as v2.0.2'
+            echo '::error::Provide a stable release tag such as v2.1.0'
             exit 1
           fi
           gh release view "$RELEASE_TAG" --json isDraft,isPrerelease \
             --jq 'if .isDraft or .isPrerelease then error("A published, stable GitHub Release is required") else empty end'
-          missing=0
-          for name in GPG_PRIVATE_KEY CENTRAL_USERNAME CENTRAL_TOKEN; do
-            if [[ -z "${!name}" ]]; then
-              echo "::error::Configure the $name repository secret"
-              missing=1
-            fi
-          done
-          exit "$missing"
-      - name: Check out the Central tooling from this workflow revision
+          if [[ -z "$MAVEN_DEPLOY_KEY" ]]; then
+            echo '::error::Configure the MAVEN_DEPLOY_KEY repository secret (write-enabled SSH deploy key for the Maven repository)'
+            exit 1
+          fi
+      - name: Check out the Maven Pages publisher tooling
         uses: actions/checkout@v4
         with:
           ref: ${{ github.workflow_sha }}
@@ -261,6 +259,14 @@ jobs:
           ref: refs/tags/${{ env.RELEASE_TAG }}
           path: .ci/release
           persist-credentials: false
+      - name: Check out the target GitHub Pages Maven repository
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.MAVEN_REPOSITORY }}
+          ref: ${{ env.MAVEN_BRANCH }}
+          ssh-key: ${{ secrets.MAVEN_DEPLOY_KEY }}
+          path: .ci/maven-repo
+          fetch-depth: 1
       - uses: actions/setup-java@v5
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -271,41 +277,23 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-37.0 build-tools;36.0.0'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Build separate signed Maven bundles for the API and client
-        id: bundle
+      - name: Stage latest modular RWPP APIs, UI APIs, and BOM
         env:
           ORG_GRADLE_PROJECT_rwmlVersion: ${{ vars.RWML_VERSION }}
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
           set -euo pipefail
-          version="${RELEASE_TAG#v}"
-          (
-            cd .ci/release
-            ./gradlew --no-daemon \
-              :rwpp-api:publishAllPublicationsToLocalStagingRepository \
-              :rwpp-client:publishAllPublicationsToLocalStagingRepository
-          )
-          for module in rwpp-api rwpp-client; do
-            python3 .github/scripts/publish-central.py pack "$module" "$RELEASE_TAG" \
-              ".ci/release/$module/build/central-staging" "build/central/$module/$module-$version.zip"
-          done
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-      - name: Publish rwpp-api to Maven Central
-        uses: ./.github/actions/publish-central
-        with:
-          module: rwpp-api
-          version: ${{ steps.bundle.outputs.version }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
-          CENTRAL_TOKEN: ${{ secrets.CENTRAL_TOKEN }}
-      - name: Publish rwpp-client to Maven Central
-        uses: ./.github/actions/publish-central
-        with:
-          module: rwpp-client
-          version: ${{ steps.bundle.outputs.version }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
-          CENTRAL_TOKEN: ${{ secrets.CENTRAL_TOKEN }}
+          (cd .ci/release && ./gradlew --no-daemon publishAllModulesToLocalMavenStaging)
+      - name: Replace RWPP artifacts with latest-only packages and force-push single commit
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/publish-maven-pages.py sync \
+            --staging .ci/release/build/maven-staging \
+            --target .ci/maven-repo \
+            --versions .ci/release/gradle/module-versions.properties \
+            --domain "$MAVEN_DOMAIN"
+          python3 .github/scripts/publish-maven-pages.py deploy \
+            --repo .ci/maven-repo \
+            --branch "$MAVEN_BRANCH" \
+            --message "Publish RWPP Maven packages $RELEASE_TAG (latest only)"

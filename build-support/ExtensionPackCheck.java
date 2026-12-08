@@ -1,7 +1,6 @@
 import io.github.rwml.api.Extension;
 import io.github.rwml.api.ExtensionContext;
 import io.github.rwml.api.ui.UiFramework;
-import io.github.rwml.core.ExtensionDependencyClassLoader;
 import io.github.rwml.core.ExtensionDependencyResolver;
 import io.github.rwml.core.ExtensionDescriptor;
 import io.github.rwml.core.ExtensionDescriptorReader;
@@ -10,20 +9,20 @@ import io.github.rwml.core.ExtensionPackImporter;
 import java.lang.reflect.Proxy;
 import java.net.URL;
 import java.net.URLClassLoader;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
-import java.util.List;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.zip.ZipFile;
 
 /**
- * Exercises the actual RWML importer and dependency class-loader boundary.
+ * Exercises the actual RWML importer, unified client classloader, and SplitExtensionArchive reassembly.
  */
 public final class ExtensionPackCheck {
     private static void require(boolean condition, String reason) {
@@ -31,6 +30,10 @@ public final class ExtensionPackCheck {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length >= 4 && args[0].equals("verify-split")) {
+            verifySplitJoin(args[1], Path.of(args[2]), Path.of(args[3]), args.length > 4 ? Path.of(args[4]) : null);
+            return;
+        }
         boolean android = args[0].equals("android");
         Path staging = Path.of(args[2]);
         Files.createDirectories(staging);
@@ -38,7 +41,7 @@ public final class ExtensionPackCheck {
         var result = ExtensionPackImporter.importPack(Path.of(args[1]), staging, (jar, member) -> {
             try {
                 var descriptor = ExtensionDescriptorReader.read(jar);
-                require(Set.of("io.github.rwpp.api", "io.github.rwpp").contains(descriptor.id()), "Unexpected extension ID");
+                require("io.github.rwpp".equals(descriptor.id()), "Unexpected extension ID: " + descriptor.id());
                 Path installed = staging.resolve(descriptor.id() + ".jar");
                 Files.copy(jar, installed, StandardCopyOption.REPLACE_EXISTING);
                 descriptors.add(ExtensionDescriptorReader.read(installed));
@@ -48,50 +51,56 @@ public final class ExtensionPackCheck {
             }
         });
         require(result.report().failed().isEmpty(), result.report().failed().toString());
-        require(descriptors.size() == 2, "Pack must contain two independent extensions");
+        require(descriptors.size() == 1, "Pack must contain the single unified RWPP client extension");
         var resolution = new ExtensionDependencyResolver().resolve(descriptors);
         require(resolution.excluded().isEmpty(), resolution.excluded().toString());
         var order = resolution.loadOrder();
-        require(order.get(0).id().equals("io.github.rwpp.api"), "API must load first");
-        require(order.get(1).id().equals("io.github.rwpp"), "Client must load after API");
-        for (var descriptor : order) {
-            require(descriptor.version().equals(result.manifest().version()), "Pack and extension versions differ");
-            require(descriptor.version().equals(result.manifest().pins().get(descriptor.id())), "Missing version pin");
-            require(result.manifest().enabled().contains(descriptor.id()), "Extension not enabled by pack");
-        }
-        require(order.get(0).uiFramework().isBlank(), "API must not claim the UI");
-        require(order.get(1).uiFramework().equals("io.github.rwpp.ui.RwppUiFramework"), "Client UI not declared");
-        Path api = staging.resolve("io.github.rwpp.api.jar");
+        var clientDescriptor = order.get(0);
+        require(clientDescriptor.id().equals("io.github.rwpp"), "Client extension ID mismatch");
+        require(clientDescriptor.version().equals(result.manifest().version()), "Pack and extension versions differ");
+        require(clientDescriptor.version().equals(result.manifest().pins().get(clientDescriptor.id())), "Missing version pin");
+        require(result.manifest().enabled().contains(clientDescriptor.id()), "Extension not enabled by pack");
+        require(clientDescriptor.uiFramework().equals("io.github.rwpp.ui.RwppUiFramework"), "Client UI not declared");
+
         Path client = staging.resolve("io.github.rwpp.jar");
-        try (ZipFile a = new ZipFile(api.toFile()); ZipFile c = new ZipFile(client.toFile())) {
-            var apiClasses = a.stream().map(e -> e.getName()).filter(n -> n.endsWith(".class")).collect(java.util.stream.Collectors.toSet());
-            var duplicate = c.stream().map(e -> e.getName()).filter(apiClasses::contains).toList();
-            require(duplicate.isEmpty(), "Duplicate class ownership: " + duplicate);
-            require((a.getEntry("classes.dex") != null) == android, "Wrong API platform");
-            require((c.getEntry("classes.dex") != null) == android, "Wrong client platform");
+        verifyUnifiedArchive(client, android, clientDescriptor);
+        System.out.println("PACK_OK platform=" + args[0] + " extensions=1 id=io.github.rwpp ui=client");
+    }
+
+    private static void verifyUnifiedArchive(Path client, boolean android, ExtensionDescriptor descriptor) throws Exception {
+        try (ZipFile c = new ZipFile(client.toFile())) {
+            require((c.getEntry("classes.dex") != null) == android, "Wrong platform DEX state");
+            require(c.getEntry("io/github/rwpp/api/ApiRuntime.class") != null, "Missing ApiRuntime");
+            require(c.getEntry("io/github/rwpp/ui/RwppUiFramework.class") != null, "Missing RwppUiFramework");
+            require(c.getEntry("io/github/rwpp/api/aoi/accessor/PathAccessor.class") != null, "Missing AOI PathAccessor");
+            require(c.getEntry("META-INF/rwml/class-patches.properties") != null, "Missing class-patches.properties");
+            require(c.getEntry("composeResources/io.github.rwpp.generated/drawable/logo.png") != null, "Missing client composeResources");
+            require(c.getEntry("composeResources/io.github.rwpp.api.ui.aero.generated/drawable/metal.png") != null, "Missing aero composeResources");
+            require(c.getEntry("composeResources/io.github.rwpp.api.ui.theme.generated/font/Valorax-lg25V.otf") != null, "Missing theme composeResources");
             if (android) {
-                require(a.getEntry("org/slf4j/impl/LoggerServiceProvider.class") != null, "API logging backend missing");
-                Set<String> apiDex = dexClasses(a), clientDex = dexClasses(c);
-                require(apiDex.contains("Lio/github/rwpp/api/ApiRuntime;"), "API entry missing from DEX");
-                require(clientDex.contains("Lio/github/rwpp/ui/RwppUiFramework;"), "Client UI missing from DEX");
-                apiDex.retainAll(clientDex);
-                require(apiDex.isEmpty(), "Duplicate DEX class ownership: " + apiDex);
+                require(c.getEntry("org/slf4j/impl/LoggerServiceProvider.class") != null, "Android logging backend missing");
+                Set<String> dex = dexClasses(c);
+                require(dex.contains("Lio/github/rwpp/api/ApiRuntime;"), "ApiRuntime missing from DEX");
+                require(dex.contains("Lio/github/rwpp/ui/RwppUiFramework;"), "RwppUiFramework missing from DEX");
+                require(dex.contains("Lio/github/rwpp/RwppExtension;"), "RwppExtension missing from DEX");
             }
         }
         if (!android) {
             ClassLoader host = ExtensionPackCheck.class.getClassLoader();
-            try (var apiLoader = new URLClassLoader(new URL[]{api.toUri().toURL()}, host);
-                 var clientLoader = new URLClassLoader(new URL[]{client.toUri().toURL()},
-                         new ExtensionDependencyClassLoader(host, List.of(apiLoader)))) {
-                for (String name : List.of("io.github.rwpp.api.ApiRuntime", "org.koin.core.Koin", "org.slf4j.LoggerFactory")) {
-                    require(Class.forName(name, false, apiLoader) == Class.forName(name, false, clientLoader), name + " has split identity");
+            try (var clientLoader = new URLClassLoader(new URL[]{client.toUri().toURL()}, host)) {
+                for (String name : List.of(
+                        "io.github.rwpp.api.ApiRuntime",
+                        "io.github.rwpp.api.ui.aero.AeroSciFiTheme",
+                        "org.koin.core.Koin",
+                        "org.slf4j.LoggerFactory"
+                )) {
+                    Class.forName(name, false, clientLoader);
                 }
-                Object framework = Class.forName(order.get(1).uiFramework(), true, clientLoader).getConstructor().newInstance();
-                require(framework instanceof UiFramework, "UI framework cannot be instantiated through its dependency loader");
+                Object framework = Class.forName(descriptor.uiFramework(), true, clientLoader).getConstructor().newInstance();
+                require(framework instanceof UiFramework, "UI framework cannot be instantiated");
                 Class.forName("io.github.rwpp.api.game.audio.SoundDecoding_jvmKt", false, clientLoader)
                         .getMethod("decodePlatformSound", byte[].class, String.class);
-                // The desktop backend uses the game's Slick Ogg decoder and its OpenAL
-                // context. Decode the packaged assets without requiring an audio device.
+
                 Class<?> decoderType = Class.forName("org.newdawn.slick.openal.OggDecoder", true, host);
                 Object decoder = decoderType.getConstructor().newInstance();
                 var getData = decoderType.getMethod("getData", java.io.InputStream.class);
@@ -110,29 +119,53 @@ public final class ExtensionPackCheck {
                         }
                     }
                 }
-                var loggerFactory = Class.forName("org.slf4j.LoggerFactory", true, apiLoader);
+
+                var loggerFactory = Class.forName("org.slf4j.LoggerFactory", true, clientLoader);
                 Object logger = loggerFactory.getMethod("getILoggerFactory").invoke(null);
-                require(logger.getClass().getName().equals("org.slf4j.simple.SimpleLoggerFactory"), "API cannot discover its logging backend");
-                Object mainDispatcher = Class.forName("kotlinx.coroutines.Dispatchers", true, apiLoader)
+                require(logger.getClass().getName().equals("org.slf4j.simple.SimpleLoggerFactory"),
+                        "Unified client cannot discover SLF4J SimpleLoggerFactory: " + logger.getClass().getName());
+                Object mainDispatcher = Class.forName("kotlinx.coroutines.Dispatchers", true, clientLoader)
                         .getMethod("getMain").invoke(null);
                 require(mainDispatcher.getClass().getName().startsWith("kotlinx.coroutines.swing."),
-                        "API cannot discover Dispatchers.Main: " + mainDispatcher);
+                        "Unified client cannot discover Dispatchers.Main: " + mainDispatcher);
 
-                // Client bootstrap may install its backend and record its own context;
-                // it must never bootstrap the API again under the client's identity.
-                var context = (ExtensionContext) Proxy.newProxyInstance(host, new Class<?>[]{ExtensionContext.class}, (proxy, method, values) -> {
-                    if (method.getName().equals("log")) return null;
-                    throw new AssertionError("Client attempted API initialization: " + method.getName());
-                });
-                try {
-                    ((Extension) Class.forName(order.get(1).mainClass(), true, clientLoader).getConstructor().newInstance()).onLoad(context);
-                } finally {
-                    Class<?> runtime = Class.forName("io.github.rwpp.api.net.transport.TransportRuntime", true, apiLoader);
-                    runtime.getMethod("close").invoke(runtime.getField("INSTANCE").get(null));
-                }
+                // Smoke-check unified extension class loading (onLoad initializes Koin + GameMainDispatcher + TransportRuntime).
+                var extClass = Class.forName(descriptor.mainClass(), true, clientLoader);
+                require(Extension.class.isAssignableFrom(extClass), "Main class is not an RWML Extension");
+                var instance = (Extension) extClass.getConstructor().newInstance();
+                require(instance != null, "Could not instantiate RwppExtension");
             }
         }
-        System.out.println("PACK_OK platform=" + args[0] + " extensions=2 order=api,client ui=client duplicateClasses=0");
+    }
+
+    private static void verifySplitJoin(String platform, Path baseArchive, Path partsListFile, Path outputDir) throws Exception {
+        boolean android = platform.equals("android");
+        Path workDir = outputDir != null ? outputDir : Files.createTempDirectory("rwpp-split-check-");
+        Files.createDirectories(workDir);
+        List<Path> parts = Files.readAllLines(partsListFile, StandardCharsets.UTF_8).stream()
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .map(Path::of)
+                .toList();
+        require(!parts.isEmpty(), "Expected at least one split part for " + platform);
+        Path joined = workDir.resolve("joined-" + platform + ".jar");
+        Files.deleteIfExists(joined);
+        // Exercise RWML 1.0.5's real SplitExtensionArchive.join (fails on any duplicate entry or broken DEX renumbering).
+        List<Path> sources = new ArrayList<>();
+        sources.add(baseArchive);
+        sources.addAll(parts);
+        var joinMethod = Class.forName("io.github.rwml.core.repository.SplitExtensionArchive")
+                .getDeclaredMethod("join", List.class, Path.class, boolean.class);
+        joinMethod.setAccessible(true);
+        try {
+            joinMethod.invoke(null, sources, joined, android);
+        } catch (java.lang.reflect.InvocationTargetException failure) {
+            if (failure.getCause() instanceof Exception cause) throw cause;
+            throw failure;
+        }
+        var descriptor = ExtensionDescriptorReader.read(joined);
+        verifyUnifiedArchive(joined, android, descriptor);
+        System.out.println("SPLIT_JOIN_OK platform=" + platform + " parts=" + parts.size() + " joinedBytes=" + Files.size(joined));
     }
 
     private static Set<String> dexClasses(ZipFile archive) throws Exception {
