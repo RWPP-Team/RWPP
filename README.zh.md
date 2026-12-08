@@ -9,7 +9,8 @@
   <a href="https://www.jetbrains.com/lp/compose-multiplatform/"><img alt="Compose Multiplatform 1.13.0-beta01" src="https://img.shields.io/badge/Compose%20Multiplatform-1.13.0--beta01-brightgreen"></a>
   <img alt="Android" src="https://img.shields.io/badge/Android-green">
   <img alt="Desktop" src="https://img.shields.io/badge/Desktop-tomato">
-  <a href="./LICENSE"><img alt="License" src="https://img.shields.io/github/license/RWPP-Team/RWPP"></a>
+  <a href="./LICENSE-APACHE"><img alt="API &amp; Extensions: Apache-2.0" src="https://img.shields.io/badge/API%20%26%20Extensions-Apache%202.0-blue.svg"></a>
+  <a href="./LICENSE-RWPP-SHIELD.md"><img alt="Core: RWPP-Team Shield" src="https://img.shields.io/badge/Core-RWPP--Team%20Shield-orange.svg"></a>
 </div>
 
 <p align="center">🇨🇳 简体中文 | 🇺🇸 <a href="./README.md">English</a></p>
@@ -56,9 +57,9 @@ RWPP 为《铁锈战争》提供桌面和 Android 上的 Aero 客户端，并以
 
 ## 许可
 
-本仓库按模块目录分别采用两种许可证：
+本仓库按模块目录分别受 **两种许可证** 约束（分目录适用，而非二选一许可）：
 
-| 目录 | 许可证 |
-|------|--------|
-| `rwpp-api/`、`extensions/` | [Apache License 2.0](LICENSE) |
-| `rwpp-core/` | [RWPP-Team Shield 许可证](rwpp-core/LICENSE.md) |
+| 目录 | 许可证 | 说明 |
+|------|--------|------|
+| `rwpp-api/`、`extensions/` | [Apache License 2.0](LICENSE-APACHE) | 公共 API 与扩展模块 |
+| `rwpp-core/` | [RWPP-Team Shield 许可证](LICENSE-RWPP-SHIELD.md) | 核心实现，受 RWPP-Team Shield 保护（见 [rwpp-core/README.md](rwpp-core/README.md) · [rwpp-core/LICENSE.md](rwpp-core/LICENSE.md)） |

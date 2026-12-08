@@ -44,7 +44,7 @@ val verifyUiApiDependencies = tasks.register("verifyUiApiDependencies") {
 tasks.named("check") { dependsOn(verifyUiApiDependencies) }
 
 tasks.withType<Jar>().configureEach {
-    from(rootProject.file("LICENSE")) { into("META-INF") }
+    from(rootProject.file("rwpp-api/LICENSE")) { into("META-INF") }
     isPreserveFileTimestamps = false
     isReproducibleFileOrder = true
 }
