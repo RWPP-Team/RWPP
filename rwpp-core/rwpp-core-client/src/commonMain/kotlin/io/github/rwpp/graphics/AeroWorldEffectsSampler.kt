@@ -2,7 +2,7 @@
  * Copyright 2023-2026 RWPP contributors
  * 此源代码的使用受 RWPP-Team Shield 许可证的约束, 可以在以下链接找到该许可证.
  * Use of this source code is governed by the RWPP-Team Shield license that can be found through the following link.
- * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ * https://github.com/RWPP-Team/RWPP/blob/main/rwpp-core/LICENSE.md
  */
 
 package io.github.rwpp.graphics
@@ -241,24 +241,51 @@ internal class AeroWorldEffectsSampler(
                 next
             }
             val selectedView = selectedViewFor(animatedTracking)
-            val nextSnapshot = currentSnapshot.copy(
-                selected = selectedView,
-                selectionStyle = selectionStyle,
-                trackUnitGroups = showUnitGroups,
-                mapPeriods = mapPeriods,
-                ranges = trackedRanges.frame { unit ->
-                    if (unit.dead || unit.transportedBy != null || !nativeUnitVisibleInFrame(
-                            world,
-                            unit
-                        )
-                    ) null
-                    else Offset(unit.x, unit.y)
-                },
-                damageNumbers = AeroDamageSignals.frame(engine.gameTimeMillis.toLong()),
-                camera = Offset(engine.cameraRenderX, engine.cameraRenderY),
-                zoom = engine.zoomScale, width = engine.screenWidth.coerceAtLeast(1f),
-                height = engine.screenHeight.coerceAtLeast(1f), phase = (now % 2_000_000_000L) / 2_000_000_000f
-            )
+            val nextRanges = trackedRanges.frame { unit ->
+                if (unit.dead || unit.transportedBy != null || !nativeUnitVisibleInFrame(
+                        world,
+                        unit
+                    )
+                ) null
+                else Offset(unit.x, unit.y)
+            }
+            val nextDamage = AeroDamageSignals.frame(engine.gameTimeMillis.toLong())
+            val nextCamera = Offset(engine.cameraRenderX, engine.cameraRenderY)
+            val nextZoom = engine.zoomScale
+            val nextWidth = engine.screenWidth.coerceAtLeast(1f)
+            val nextHeight = engine.screenHeight.coerceAtLeast(1f)
+            val nextPhase = if (currentSnapshot.orders.isNotEmpty()) {
+                (now % 2_000_000_000L) / 2_000_000_000f
+            } else 0f
+            val nextSnapshot = if (
+                selectedView === currentSnapshot.selected &&
+                selectionStyle == currentSnapshot.selectionStyle &&
+                showUnitGroups == currentSnapshot.trackUnitGroups &&
+                mapPeriods == currentSnapshot.mapPeriods &&
+                nextRanges == currentSnapshot.ranges &&
+                nextDamage == currentSnapshot.damageNumbers &&
+                nextCamera == currentSnapshot.camera &&
+                nextZoom == currentSnapshot.zoom &&
+                nextWidth == currentSnapshot.width &&
+                nextHeight == currentSnapshot.height &&
+                nextPhase == currentSnapshot.phase
+            ) {
+                currentSnapshot
+            } else {
+                currentSnapshot.copy(
+                    selected = selectedView,
+                    selectionStyle = selectionStyle,
+                    trackUnitGroups = showUnitGroups,
+                    mapPeriods = mapPeriods,
+                    ranges = nextRanges,
+                    damageNumbers = nextDamage,
+                    camera = nextCamera,
+                    zoom = nextZoom,
+                    width = nextWidth,
+                    height = nextHeight,
+                    phase = nextPhase,
+                )
+            }
             presentation.publishFrameSnapshot(nextSnapshot, animatedTracking, trackedRanges.snapshot())
             return nextSnapshot
         }
@@ -540,14 +567,15 @@ internal class AeroWorldEffectsSampler(
         lastAnimatedByUnit.clear()
         immutableTracking.forEach { lastAnimatedByUnit[it.first] = it }
         val selectedView = selectedViewFor(immutableTracking)
+        val groupedOrders = aeroOrderGroups(orders, settings.aeroGroupOrders)
         val snapshot = WorldVisuals(
             selectedView,
-            aeroOrderGroups(orders, settings.aeroGroupOrders),
+            groupedOrders,
             Offset(engine.cameraRenderX, engine.cameraRenderY),
             engine.zoomScale,
             engine.screenWidth.coerceAtLeast(1f),
             engine.screenHeight.coerceAtLeast(1f),
-            (now % 2_000_000_000L) / 2_000_000_000f,
+            if (groupedOrders.isNotEmpty()) (now % 2_000_000_000L) / 2_000_000_000f else 0f,
             buildAeroRangeGroups(circles),
             AeroDamageSignals.frame(engine.gameTimeMillis.toLong()),
             settings.aeroRangeEffects,

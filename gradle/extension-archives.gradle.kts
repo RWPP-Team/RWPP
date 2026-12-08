@@ -222,7 +222,9 @@ fun isBaseOwnedMetadata(entryName: String): Boolean =
     entryName == "META-INF/extension.properties" ||
             entryName.startsWith("META-INF/services/") ||
             entryName.startsWith("META-INF/rwml/") ||
+            entryName == "META-INF/LICENSE" ||
             entryName == "META-INF/LICENSE.md" ||
+            entryName == "META-INF/LICENSE-RWPP-SHIELD.md" ||
             entryName == aoiPathAccessor
 
 fun writePartsManifest(outputFile: File, platform: String, configurationName: String, artifactTypes: List<String>, extraModuleEntries: Map<String, List<String>> = emptyMap()) {

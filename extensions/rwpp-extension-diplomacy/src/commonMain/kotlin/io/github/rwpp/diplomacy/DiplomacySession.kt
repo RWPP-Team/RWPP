@@ -1,16 +1,18 @@
 /*
  * Copyright 2023-2026 RWPP contributors
- * 此源代码的使用受 RWPP-Team Shield 许可证的约束, 可以在以下链接找到该许可证.
- * Use of this source code is governed by the RWPP-Team Shield license that can be found through the following link.
- * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
  */
 
 package io.github.rwpp.diplomacy
 
+import kotlin.math.roundToInt
+
 /**
  * Host-authoritative diplomacy for one match. Guests never mutate this object; they only decode
- * snapshots produced by [snapshot]. Native effects are delegated through the small adapter
- * callbacks so this class stays free of game-lib types and is testable without the engine.
+ * snapshots produced by [snapshot]. Native effects are delegated through small adapter callbacks
+ * so this class stays free of game-lib types and is testable without the engine.
  *
  * All access is synchronized: the game thread and the native network receive worker both reach it.
  */
@@ -31,10 +33,13 @@ internal class DiplomacySession(
     private val isAi: (Int) -> Boolean = { false },
     private val sandbox: () -> Boolean = { false },
     private val hasUnitsInArea: (WorldRect, Int) -> Boolean = { _, _ -> true },
+    private val powerEvaluator: (Int) -> Int = { team -> (income(team).coerceAtLeast(0.0) * 10.0).roundToInt() },
+    private val powerEvaluatorAll: ((Set<Int>) -> Map<Int, Int>)? = null,
 ) {
     private val lock = Any()
     private var revision = 0L
     private var nextOfferId = 1L
+    private var nextChronicleId = 1L
     private val offers = LinkedHashMap<Long, Offer>()
     private val nonAggression = LinkedHashSet<Pair<Int, Int>>()
     private val groups = HashMap<Int, Int>()
@@ -42,10 +47,13 @@ internal class DiplomacySession(
     private val frozen = HashSet<Int>()
     private val sharedControl = HashSet<Int>()
     private val handoverAi = HashMap<Int, Int>()
+    private val warNotices = LinkedHashMap<Pair<Int, Int>, WarNotice>()
+    private val focusTargets = HashMap<Int, AllianceFocus>()
+    private val powerScores = HashMap<Int, Int>()
+    private val chronicle = ArrayDeque<ChronicleEvent>()
+    private val aiCooldownUntil = HashMap<Int, Long>()
 
     init {
-        // A room can start with native ally groups. Treat them as existing alliances so the
-        // diplomacy view and the native hostility rules describe the same reality.
         for ((group, members) in initialAlliances) for (member in members) groups[member] = group
     }
 
@@ -62,7 +70,6 @@ internal class DiplomacySession(
 
     fun pactOf(left: Int, right: Int): PactLevel = synchronized(lock) { pactLocked(left, right) }
 
-
     fun vassalageOf(team: Int): Vassalage? = synchronized(lock) { vassals[team] }
 
     fun lordOf(team: Int): Int? = synchronized(lock) { vassals[team]?.lord }
@@ -74,6 +81,10 @@ internal class DiplomacySession(
     fun isVassalLord(team: Int): Boolean = synchronized(lock) { vassals.values.any { it.lord == team } }
 
     fun isVassal(team: Int): Boolean = synchronized(lock) { team in vassals }
+
+    fun groupIdOf(team: Int): Int? = synchronized(lock) { effectiveGroupLocked(team) }
+
+    fun warNoticeBetween(left: Int, right: Int): WarNotice? = synchronized(lock) { warNotices[key(left, right)] }
 
     fun capabilities(team: Int): DiplomacyCapabilities = synchronized(lock) {
         val present = team in players()
@@ -87,15 +98,76 @@ internal class DiplomacySession(
     }
 
     fun snapshot(viewer: Int): DiplomacySnapshot = synchronized(lock) {
-        DiplomacySnapshot(
+        val sortedPlayers = players().sorted()
+        val pacts = pactListLocked(sortedPlayers)
+        val vassalList = vassals.values.toList()
+        val frozenSet = frozen.toSet()
+        val notices = warNotices.values.toList()
+        val scores = sortedPlayers.map { PowerScore(it, powerScores[it] ?: 0) }
+        val hegemons = hegemonTeamsLocked(sortedPlayers)
+        val logEntries = chronicle.toList()
+        val now = tick()
+        buildViewerSnapshotLocked(
+            viewer, now, sortedPlayers, pacts, vassalList, frozenSet, notices, scores, hegemons, logEntries,
+        )
+    }
+
+    /** Produces per-viewer snapshots for all [viewers] in one lock, computing shared tables once (O(N) vs O(N^2)). */
+    fun snapshotsForViewers(viewers: List<Int>): Map<Int, DiplomacySnapshot> = synchronized(lock) {
+        val sortedPlayers = players().sorted()
+        val pacts = pactListLocked(sortedPlayers)
+        val vassalList = vassals.values.toList()
+        val frozenSet = frozen.toSet()
+        val notices = warNotices.values.toList()
+        val scores = sortedPlayers.map { PowerScore(it, powerScores[it] ?: 0) }
+        val hegemons = hegemonTeamsLocked(sortedPlayers)
+        val logEntries = chronicle.toList()
+        val now = tick()
+        val result = HashMap<Int, DiplomacySnapshot>(viewers.size)
+        for (viewer in viewers) {
+            result[viewer] = buildViewerSnapshotLocked(
+                viewer, now, sortedPlayers, pacts, vassalList, frozenSet, notices, scores, hegemons, logEntries,
+            )
+        }
+        result
+    }
+
+    private fun buildViewerSnapshotLocked(
+        viewer: Int,
+        now: Long,
+        sortedPlayers: List<Int>,
+        pacts: List<PactChange>,
+        vassalList: List<Vassalage>,
+        frozenSet: Set<Int>,
+        notices: List<WarNotice>,
+        scores: List<PowerScore>,
+        hegemons: Set<Int>,
+        logEntries: List<ChronicleEvent>,
+    ): DiplomacySnapshot {
+        val viewerGroup = effectiveGroupLocked(viewer)
+        val present = viewer in sortedPlayers
+        val allied = groups[viewer] != null || vassals.containsKey(viewer) || isLordLocked(viewer)
+        val caps = DiplomacyCapabilities(
+            canPropose = present && viewer !in vassals,
+            canDeclareWar = present && viewer !in vassals,
+            canTransferEconomy = present && allied,
+            canRequestVassal = present && rules.alliancesEnabled && viewer !in vassals && !isLordLocked(viewer),
+        )
+        return DiplomacySnapshot(
             revision = revision,
+            currentTick = now,
             rules = rules,
-            players = players().sorted(),
-            pacts = pactListLocked(),
+            players = sortedPlayers,
+            pacts = pacts,
             offers = offers.values.filter { it.from == viewer || it.to == viewer },
-            vassalages = vassals.values.filter { it.lord == viewer || it.vassal == viewer },
-            frozenTeams = if (viewer in frozen) setOf(viewer) else emptySet(),
-            capabilities = capabilities(viewer),
+            vassalages = vassalList,
+            frozenTeams = frozenSet,
+            capabilities = caps,
+            warNotices = notices,
+            focusTargets = if (viewerGroup == null) emptyList() else focusTargets.values.filter { it.groupId == viewerGroup },
+            powerScores = scores,
+            hegemonTeams = hegemons,
+            chronicle = logEntries,
         )
     }
 
@@ -105,16 +177,86 @@ internal class DiplomacySession(
 
     fun hasFrozenTeams(): Boolean = synchronized(lock) { frozen.isNotEmpty() }
 
-    /** Whether a board may offer this pact right now; the same rule the host enforces. */
+    /** Exception-free legality check used by UI boards and AI loops (zero stack-trace overhead at 20+ players). */
     fun offerAllowed(from: Int, to: Int, kind: OfferKind): Boolean = synchronized(lock) {
-        runCatching {
-            when (kind) {
-                OfferKind.ALLIANCE -> requireAllianceOffer(from, to)
-                OfferKind.NON_AGGRESSION -> requireCeasefireOffer(from, to)
-                OfferKind.VASSALAGE -> requireVassalOffer(from, to, 25)
-                else -> error("Not a pact")
+        when (kind) {
+            OfferKind.ALLIANCE -> canOfferAllianceLocked(from, to)
+            OfferKind.NON_AGGRESSION -> canOfferCeasefireLocked(from, to)
+            OfferKind.VASSALAGE -> canOfferVassalLocked(from, to, 25)
+            else -> false
+        }
+    }
+
+    // ---- Power balance & Periodic ticks --------------------------------------------------
+
+    /** Recomputes power scores for all players; returns true if snapshot revision bumped. */
+    fun refreshPowerScores(): Boolean = synchronized(lock) {
+        var changed = false
+        val active = players()
+        val batchScores = powerEvaluatorAll?.invoke(active)
+        for (team in active) {
+            val next = if (defeated(team)) 0 else (batchScores?.get(team) ?: powerEvaluator(team)).coerceAtLeast(0)
+            val prev = powerScores[team]
+            if (prev == null || (prev == 0) != (next == 0) || kotlin.math.abs(next - prev) >= maxOf(25, prev / 50)) {
+                powerScores[team] = next
+                changed = true
             }
-        }.isSuccess
+        }
+        if (powerScores.keys.retainAll(active)) changed = true
+        if (changed) revision++
+        changed
+    }
+
+    /** Executes any expired war notices and cleans expired offers; returns list of newly started wars. */
+    fun tickTimers(): List<Pair<Int, Int>> = synchronized(lock) {
+        val now = tick()
+        var dirty = false
+        if (offers.values.removeAll { now > it.expiresAtTick }) dirty = true
+
+        val triggeredWars = ArrayList<Pair<Int, Int>>()
+        val iterator = warNotices.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            val notice = entry.value
+            if (now >= notice.expiresAtTick) {
+                iterator.remove()
+                executeImmediateWarLocked(notice.initiator, if (notice.initiator == notice.left) notice.right else notice.left)
+                triggeredWars += notice.initiator to (if (notice.initiator == notice.left) notice.right else notice.left)
+                dirty = true
+            }
+        }
+        if (dirty) revision++
+        triggeredWars
+    }
+
+    /**
+     * Balance-oriented AI diplomacy: when a dominant hegemon bloc emerges, mid/weak AIs band
+     * together with non-hegemon players/AIs to form counter-alliances.
+     */
+    fun tickAiDiplomacy(): List<Offer> = synchronized(lock) {
+        if (!rules.alliancesEnabled || sandbox()) return@synchronized emptyList()
+        val now = tick()
+        val hegemons = hegemonTeamsLocked()
+        if (hegemons.isEmpty()) return@synchronized emptyList()
+        val active = players().filter { !defeated(it) && it !in vassals && it !in frozen }
+        val underdogs = active.filter { it !in hegemons }
+        if (underdogs.size < 2) return@synchronized emptyList()
+
+        val created = ArrayList<Offer>()
+        for (ai in underdogs) {
+            if (!isAi(ai)) continue
+            if (now < (aiCooldownUntil[ai] ?: 0L)) continue
+            val candidate = underdogs.firstOrNull { other ->
+                other != ai &&
+                    pactLocked(ai, other) != PactLevel.ALLIANCE &&
+                    offers.values.none { (it.from == ai && it.to == other) || (it.from == other && it.to == ai) } &&
+                    runCatching { requireAllianceOffer(ai, other) }.isSuccess
+            } ?: continue
+            aiCooldownUntil[ai] = now + 60L * 45L
+            propose(ai, candidate, OfferKind.ALLIANCE).getOrNull()?.let { created += it }
+            break // At most one proactive offer per tick cycle to avoid spam.
+        }
+        created
     }
 
     // ---- Offers --------------------------------------------------------------------------
@@ -180,13 +322,23 @@ internal class DiplomacySession(
         }
     }
 
-    private fun acceptsAiOffer(offer: Offer): Boolean = when (offer.kind) {
-        OfferKind.ECONOMY_TRANSFER, OfferKind.TERRITORY_TRANSFER -> true
-        OfferKind.SHARED_CONTROL -> false
-        OfferKind.NON_AGGRESSION -> income(offer.from) >= income(offer.to) || enemyCount(offer.to) > 2
-        OfferKind.ALLIANCE -> pactLocked(offer.from, offer.to) == PactLevel.NON_AGGRESSION &&
-            players().any { !defeated(it) && pactLocked(offer.from, it) == PactLevel.WAR && pactLocked(offer.to, it) == PactLevel.WAR }
-        OfferKind.VASSALAGE -> defeated(offer.to) || income(offer.to) * 2 <= income(offer.from)
+    private fun acceptsAiOffer(offer: Offer): Boolean {
+        val hegemons = hegemonTeamsLocked()
+        val counterHegemon = hegemons.isNotEmpty() && offer.from !in hegemons && offer.to !in hegemons
+        return when (offer.kind) {
+            OfferKind.ECONOMY_TRANSFER, OfferKind.TERRITORY_TRANSFER -> true
+            OfferKind.SHARED_CONTROL -> false
+            OfferKind.NON_AGGRESSION -> counterHegemon ||
+                income(offer.from) >= income(offer.to) ||
+                enemyCount(offer.to) > 2
+
+            OfferKind.ALLIANCE -> counterHegemon || (
+                pactLocked(offer.from, offer.to) == PactLevel.NON_AGGRESSION &&
+                    players().any { !defeated(it) && pactLocked(offer.from, it) == PactLevel.WAR && pactLocked(offer.to, it) == PactLevel.WAR }
+                )
+
+            OfferKind.VASSALAGE -> defeated(offer.to) || income(offer.to) * 2 <= income(offer.from)
+        }
     }
 
     private fun enemyCount(team: Int): Int = players().count { !defeated(it) && pactLocked(team, it) == PactLevel.WAR }
@@ -210,9 +362,22 @@ internal class DiplomacySession(
             require(actor !in vassals) { "A vassal cannot accept offers independently." }
             require(stillValidLocked(offer)) { "The offer is no longer legal." }
             when (offer.kind) {
-                OfferKind.NON_AGGRESSION -> nonAggression += key(offer.from, offer.to)
-                OfferKind.ALLIANCE -> mergeGroupLocked(offer.from, offer.to)
-                OfferKind.VASSALAGE -> bindVassalLocked(offer.from, offer.to, offer.amount)
+                OfferKind.NON_AGGRESSION -> {
+                    val pair = key(offer.from, offer.to)
+                    nonAggression += pair
+                    warNotices.remove(pair)
+                    recordChronicleLocked("rwpp.diplomacy.chronicle.nonAggression", offer.from, offer.to)
+                }
+
+                OfferKind.ALLIANCE -> {
+                    mergeGroupLocked(offer.from, offer.to)
+                    recordChronicleLocked("rwpp.diplomacy.chronicle.alliance", offer.from, offer.to)
+                }
+
+                OfferKind.VASSALAGE -> {
+                    bindVassalLocked(offer.from, offer.to, offer.amount)
+                    recordChronicleLocked("rwpp.diplomacy.chronicle.vassalage", offer.from, offer.to)
+                }
 
                 OfferKind.ECONOMY_TRANSFER -> applyEconomy(offer.from, offer.to, offer.amount.toDouble())
                 OfferKind.SHARED_CONTROL -> {
@@ -226,6 +391,7 @@ internal class DiplomacySession(
                     val area = offer.rect ?: error("The offer lost its area.")
                     require(transferArea(area, offer.from, offer.to) > 0) { "No units or buildings you own are inside the area." }
                     bindVassalLocked(offer.from, offer.to, offer.amount)
+                    recordChronicleLocked("rwpp.diplomacy.chronicle.vassalage", offer.from, offer.to)
                 }
             }
             offers.remove(offerId)
@@ -257,16 +423,35 @@ internal class DiplomacySession(
         }
     }
 
-    fun sendCredits(actor: Int, target: Int): Result<Int> = synchronized(lock) {
+    fun sendCredits(actor: Int, target: Int, percent: Int = 10): Result<Int> = synchronized(lock) {
         runCatching {
+            require(percent in 1..50) { "Aid percent must be between 1 and 50." }
             require(actor != target && actor in players() && target in players()) { "Both teams must exist." }
             require(actor !in frozen && actor !in vassals) { "This team cannot send credits." }
             require(pactLocked(actor, target) == PactLevel.ALLIANCE) { "Only allies can send credits." }
-            val amount = (credits(actor) / 10.0).toInt()
+            val amount = (credits(actor) * percent / 100.0).toInt()
             require(amount > 0) { "Not enough credits for this gift." }
             applyEconomy(actor, target, amount.toDouble())
             revision++
             amount
+        }
+    }
+
+    fun setFocusTarget(actor: Int, target: Int): Result<Unit> = synchronized(lock) {
+        runCatching {
+            require(actor in players() && actor !in frozen) { "This team cannot set a focus target." }
+            val group = effectiveGroupLocked(actor) ?: throw IllegalArgumentException("Only allied teams can mark a focus target.")
+            if (target < 0) {
+                focusTargets.remove(group)
+            } else {
+                require(target in players() && pactLocked(actor, target) != PactLevel.ALLIANCE) {
+                    "Cannot focus an allied team."
+                }
+                focusTargets[group] = AllianceFocus(group, target, actor)
+                recordChronicleLocked("rwpp.diplomacy.chronicle.focus", actor, target)
+            }
+            revision++
+            Unit
         }
     }
 
@@ -286,20 +471,41 @@ internal class DiplomacySession(
 
     // ---- Host actions --------------------------------------------------------------------
 
-    fun declareWar(from: Int, to: Int): Result<Unit> = synchronized(lock) {
+    /**
+     * Initiates war or starts the configured war-notice countdown when breaking an active pact.
+     * Returns `true` if war began immediately, `false` if a countdown notice was scheduled.
+     */
+    fun declareWar(from: Int, to: Int): Result<Boolean> = synchronized(lock) {
         runCatching {
             require(from != to && from in players() && to in players()) { "Both teams must exist." }
             require(from !in frozen) { "This team is frozen." }
             require(from !in vassals) { "A vassal cannot declare war." }
             require(vassals[to]?.lord != from) { "A lord cannot declare war on its own vassal." }
-            if (pactLocked(from, to) == PactLevel.ALLIANCE) {
+            val current = pactLocked(from, to)
+            require(current != PactLevel.WAR) { "Already at war." }
+            if (current == PactLevel.ALLIANCE) {
                 require(rules.allianceDissolveEnabled) { "Alliances cannot be dissolved in this room." }
                 require(!vassalPairLocked(from, to)) { "A vassal alliance cannot be dissolved." }
-                dissolveLocked(from, to)
+                val group = groups[from]
+                if (group != null) {
+                    val members = groupMembersLocked(group)
+                    require(vassals.values.none { it.lord in members || it.vassal in members }) {
+                        "An alliance that contains a vassal cannot be dissolved."
+                    }
+                }
             }
-            nonAggression.remove(key(from, to))
-            revision++
-            Unit
+            val pair = key(from, to)
+            if (rules.warNoticeTicks > 0L && !sandbox()) {
+                require(pair !in warNotices) { "A war notice countdown is already active." }
+                warNotices[pair] = WarNotice(pair.first, pair.second, from, tick() + rules.warNoticeTicks)
+                recordChronicleLocked("rwpp.diplomacy.chronicle.warNotice", from, to, rules.warNoticeSeconds)
+                revision++
+                false
+            } else {
+                executeImmediateWarLocked(from, to)
+                revision++
+                true
+            }
         }
     }
 
@@ -361,12 +567,25 @@ internal class DiplomacySession(
 
     // ---- Internal ------------------------------------------------------------------------
 
+    private fun executeImmediateWarLocked(from: Int, to: Int) {
+        val pair = key(from, to)
+        warNotices.remove(pair)
+        if (pactLocked(from, to) == PactLevel.ALLIANCE) {
+            if (rules.allianceDissolveEnabled && !vassalPairLocked(from, to)) {
+                runCatching { dissolveLocked(from, to) }
+            }
+        }
+        nonAggression.remove(pair)
+        recordChronicleLocked("rwpp.diplomacy.chronicle.war", from, to)
+    }
+
     private fun pactLocked(left: Int, right: Int): PactLevel {
         if (left == right) return PactLevel.ALLIANCE
         if (vassals[left]?.lord == right || vassals[right]?.lord == left) return PactLevel.ALLIANCE
         val leftGroup = effectiveGroupLocked(left)
         if (leftGroup != null && leftGroup == effectiveGroupLocked(right)) return PactLevel.ALLIANCE
-        if (key(left, right) in nonAggression) return PactLevel.NON_AGGRESSION
+        val pair = key(left, right)
+        if (pair in nonAggression) return PactLevel.NON_AGGRESSION
         return PactLevel.WAR
     }
 
@@ -375,6 +594,31 @@ internal class DiplomacySession(
         groups[team]?.let { return it }
         val lord = vassals[team]?.lord ?: return null
         return groups[lord]
+    }
+
+    private fun hegemonTeamsLocked(allPlayers: Collection<Int> = players()): Set<Int> {
+        val active = allPlayers.filter { !defeated(it) }
+        if (active.size < 3) return emptySet()
+        // Group active players by alliance bloc (independent players form singleton blocs).
+        val blocs = LinkedHashMap<Int, MutableList<Int>>()
+        for (team in active) {
+            val blocId = effectiveGroupLocked(team) ?: -(team + 1)
+            blocs.getOrPut(blocId) { ArrayList() }.add(team)
+        }
+        if (blocs.size < 3) return emptySet()
+        val total = active.sumOf { powerScores[it] ?: 0 }
+        if (total <= 0) return emptySet()
+        val ranked = blocs.values.map { members -> members to members.sumOf { powerScores[it] ?: 0 } }
+            .sortedByDescending { it.second }
+        val leader = ranked.first()
+        val runnerUp = ranked[1]
+        val leaderShare = leader.second.toDouble() / total
+        return if (leaderShare >= 0.45 && leader.second >= (runnerUp.second * 1.35)) leader.first.toSet() else emptySet()
+    }
+
+    private fun recordChronicleLocked(key: String, actor: Int, target: Int, value: Int = 0) {
+        chronicle.addFirst(ChronicleEvent(nextChronicleId++, tick(), key, actor, target, value))
+        while (chronicle.size > 24) chronicle.removeLast()
     }
 
     private fun bindVassalLocked(lord: Int, vassal: Int, share: Int) {
@@ -390,6 +634,24 @@ internal class DiplomacySession(
         offers.values.removeAll { it.from == vassal || it.to == vassal }
         revision++
     }
+
+    private fun canOfferCeasefireLocked(from: Int, to: Int): Boolean =
+        pactLocked(from, to) == PactLevel.WAR && !soleEnemyPairLocked(from, to)
+
+    private fun canOfferAllianceLocked(from: Int, to: Int): Boolean =
+        rules.alliancesEnabled &&
+            !defeated(from) && !defeated(to) &&
+            pactLocked(from, to) != PactLevel.ALLIANCE &&
+            !soleEnemyPairLocked(from, to) &&
+            (sandboxAiRecipient(to) || capAllowsLocked(from, to))
+
+    private fun canOfferVassalLocked(lord: Int, vassal: Int, share: Int): Boolean =
+        rules.alliancesEnabled &&
+            vassal !in vassals && !isLordLocked(vassal) && lord !in vassals &&
+            share in 0..100 &&
+            !soleEnemyPairLocked(lord, vassal) &&
+            (sandboxAiRecipient(vassal) || defeated(vassal) || economyGapAllowsLocked(lord, vassal)) &&
+            (sandboxAiRecipient(vassal) || capAllowsLocked(lord, vassal))
 
     private fun requireCeasefireOffer(from: Int, to: Int) {
         require(pactLocked(from, to) == PactLevel.WAR) { "Only enemies can sign a ceasefire." }
@@ -422,17 +684,15 @@ internal class DiplomacySession(
         if (offer.from !in players() || offer.to !in players()) return false
         if (offer.from in vassals || offer.to in vassals) return false
         return when (offer.kind) {
-            OfferKind.ALLIANCE -> runCatching { requireAllianceOffer(offer.from, offer.to) }.isSuccess
-            OfferKind.NON_AGGRESSION -> runCatching { requireCeasefireOffer(offer.from, offer.to) }.isSuccess
-            OfferKind.VASSALAGE -> runCatching { requireVassalOffer(offer.from, offer.to, offer.amount) }.isSuccess
+            OfferKind.ALLIANCE -> canOfferAllianceLocked(offer.from, offer.to)
+            OfferKind.NON_AGGRESSION -> canOfferCeasefireLocked(offer.from, offer.to)
+            OfferKind.VASSALAGE -> canOfferVassalLocked(offer.from, offer.to, offer.amount)
             OfferKind.ECONOMY_TRANSFER -> pactLocked(offer.from, offer.to) == PactLevel.ALLIANCE &&
                 credits(offer.from) >= offer.amount
-
-            OfferKind.SHARED_CONTROL ->
-                pactLocked(offer.from, offer.to) == PactLevel.ALLIANCE
+            OfferKind.SHARED_CONTROL -> pactLocked(offer.from, offer.to) == PactLevel.ALLIANCE
             OfferKind.TERRITORY_TRANSFER ->
                 offer.rect?.let { hasUnitsInArea(it, offer.from) } == true &&
-                defeated(offer.to) && runCatching { requireVassalOffer(offer.from, offer.to, offer.amount) }.isSuccess
+                defeated(offer.to) && canOfferVassalLocked(offer.from, offer.to, offer.amount)
         }
     }
 
@@ -447,7 +707,6 @@ internal class DiplomacySession(
     private fun soleEnemyPairLocked(from: Int, to: Int): Boolean {
         if (sandboxAiRecipient(to)) return false
         if (pactLocked(from, to) != PactLevel.WAR) return false
-        // A defeated team is no longer an active enemy; vassalage is how it keeps its units.
         if (defeated(from) || defeated(to)) return false
         val active = players().filterNot { defeated(it) }
         fun enemies(team: Int): Int = active.count { it != team && pactLocked(team, it) == PactLevel.WAR }
@@ -504,6 +763,7 @@ internal class DiplomacySession(
         val members = mergedMembersLocked(left, right)
         for (member in members) groups[member] = keep
         nonAggression.removeAll { (a, b) -> groups[a] == keep && groups[b] == keep }
+        warNotices.keys.removeAll { (a, b) -> groups[a] == keep && groups[b] == keep }
         applyAlliance((groupMembersLocked(keep) + attachedVassalsLocked(keep)).distinct(), keep)
     }
 
@@ -514,6 +774,7 @@ internal class DiplomacySession(
         require(vassals.values.none { it.lord in members || it.vassal in members }) {
             "An alliance that contains a vassal cannot be dissolved."
         }
+        focusTargets.remove(group)
         for (member in members) groups.remove(member)
         for (member in members) {
             if (member in sharedControl && vassals[member] == null) {
@@ -522,7 +783,6 @@ internal class DiplomacySession(
             }
             if (vassals[member] == null) applyAlliance(listOf(member), null)
         }
-        // A vassal follows its lord, not the dissolved group, so restore that native pairing.
         for (binding in vassals.values) {
             if (binding.lord in members) applyVassalAlliance(binding.lord, binding.vassal)
         }
@@ -536,8 +796,7 @@ internal class DiplomacySession(
     private fun groupMembersLocked(group: Int): List<Int> =
         players().filter { groups[it] == group }.sorted()
 
-    private fun pactListLocked(): List<PactChange> {
-        val ids = players().sorted()
+    private fun pactListLocked(ids: List<Int> = players().sorted()): List<PactChange> {
         val result = ArrayList<PactChange>()
         for (i in ids.indices) for (j in i + 1 until ids.size) {
             val level = pactLocked(ids[i], ids[j])

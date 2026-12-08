@@ -1,8 +1,8 @@
 /*
  * Copyright 2023-2026 RWPP contributors
- * 此源代码的使用受 RWPP-Team Shield 许可证的约束, 可以在以下链接找到该许可证.
- * Use of this source code is governed by the RWPP-Team Shield license that can be found through the following link.
- * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
  */
 
 package io.github.rwpp.api.ui.host
@@ -63,5 +63,57 @@ class ExternalGlState : AutoCloseable {
         if (hasSamplers) for (unit in samplers.indices) GL33.glBindSampler(unit, samplers[unit])
         GL13.glActiveTexture(activeTexture)
         GL11.glMatrixMode(matrixMode)
+    }
+}
+
+/**
+ * Lightweight zero-query GL state guard for Skia passes that run at the end of a Slick frame
+ * (immediately before window compositing and `Display.swapBuffers`).
+ *
+ * Avoids all 21 synchronous `glGetInteger` pipeline stalls, `GL_ALL_ATTRIB_BITS`, and heap
+ * allocations while restoring every modern binding and fixed-function attribute Skia modifies
+ * back to Slick's clean default window state.
+ */
+inline fun withWindowFixedFunctionGlState(hasOpenGL33: Boolean, block: () -> Unit) {
+    GL11.glPushAttrib(
+        GL11.GL_ENABLE_BIT or GL11.GL_COLOR_BUFFER_BIT or GL11.GL_SCISSOR_BIT or
+            GL11.GL_STENCIL_BUFFER_BIT or GL11.GL_DEPTH_BUFFER_BIT or GL11.GL_TEXTURE_BIT or
+            GL11.GL_VIEWPORT_BIT or GL11.GL_CURRENT_BIT or GL11.GL_POLYGON_BIT or GL11.GL_PIXEL_MODE_BIT
+    )
+    GL11.glPushClientAttrib(GL11.GL_CLIENT_VERTEX_ARRAY_BIT or GL11.GL_CLIENT_PIXEL_STORE_BIT)
+    GL13.glActiveTexture(GL13.GL_TEXTURE0)
+    GL11.glMatrixMode(GL11.GL_TEXTURE)
+    GL11.glPushMatrix()
+    GL11.glMatrixMode(GL11.GL_PROJECTION)
+    GL11.glPushMatrix()
+    GL11.glMatrixMode(GL11.GL_MODELVIEW)
+    GL11.glPushMatrix()
+    try {
+        block()
+    } finally {
+        GL13.glActiveTexture(GL13.GL_TEXTURE0)
+        GL11.glMatrixMode(GL11.GL_MODELVIEW)
+        GL11.glPopMatrix()
+        GL11.glMatrixMode(GL11.GL_PROJECTION)
+        GL11.glPopMatrix()
+        GL11.glMatrixMode(GL11.GL_TEXTURE)
+        GL11.glPopMatrix()
+        GL11.glMatrixMode(GL11.GL_MODELVIEW)
+        GL30.glBindVertexArray(0)
+        // Restore window FBO before popping attributes so GL_BACK applies to framebuffer 0.
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0)
+        GL30.glBindRenderbuffer(GL30.GL_RENDERBUFFER, 0)
+        GL11.glPopClientAttrib()
+        GL11.glPopAttrib()
+        GL20.glUseProgram(0)
+        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0)
+        GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, 0)
+        GL15.glBindBuffer(GL21.GL_PIXEL_UNPACK_BUFFER, 0)
+        GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0)
+        if (hasOpenGL33) {
+            for (unit in 0..7) GL33.glBindSampler(unit, 0)
+        }
+        GL13.glActiveTexture(GL13.GL_TEXTURE0)
+        GL13.glClientActiveTexture(GL13.GL_TEXTURE0)
     }
 }

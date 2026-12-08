@@ -1,13 +1,13 @@
 /*
  * Copyright 2023-2026 RWPP contributors
- * 此源代码的使用受 RWPP-Team Shield 许可证的约束, 可以在以下链接找到该许可证.
- * Use of this source code is governed by the RWPP-Team Shield license that can be found through the following link.
- * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
  */
 
 package io.github.rwpp.diplomacy
 
-/** A settlement level between two native teams, ordered from worst to best. */
+/** A diplomatic relation level between two native teams, ordered from worst to best. */
 enum class PactLevel { WAR, NON_AGGRESSION, ALLIANCE }
 
 /** A request one player can send to another. Proposing is never authoritative by itself. */
@@ -54,6 +54,7 @@ data class TeamCapRule(
     fun averageCap(playerCount: Int): Int = ((playerCount + teamCount - 1) / teamCount).coerceAtLeast(1)
 }
 
+/** Extension-owned rules for a diplomacy match. Never embedded into core room options. */
 data class DiplomacyRules(
     val alliancesEnabled: Boolean = true,
     /** When false, accepted alliances cannot be dissolved by either side. */
@@ -62,11 +63,18 @@ data class DiplomacyRules(
     /** Vassals may only bind to a lord whose income leads theirs by this percentage. */
     val vassalEconomyGapPercent: Int = 25,
     val offerTtlTicks: Long = 30L * 60L * 10L,
+    /** When false (default), non-aggression does not block unit passage; only building is restricted. */
+    val blockPassage: Boolean = false,
+    /** Seconds of public warning countdown before breaking a pact into war (0 = instant). */
+    val warNoticeSeconds: Int = 15,
 ) {
     init {
         require(vassalEconomyGapPercent in 0..1_000)
         require(offerTtlTicks in 1..1_000_000)
+        require(warNoticeSeconds in 0..60)
     }
+
+    val warNoticeTicks: Long get() = warNoticeSeconds * 60L
 }
 
 data class Offer(
@@ -74,7 +82,7 @@ data class Offer(
     val from: Int,
     val to: Int,
     val kind: OfferKind,
-    /** Credits for [OfferKind.ECONOMY_TRANSFER]; share percentage for vassal economy. */
+    /** Credits for [OfferKind.ECONOMY_TRANSFER] or share % for vassalage. */
     val amount: Int,
     val createdAtTick: Long,
     val expiresAtTick: Long,
@@ -91,6 +99,37 @@ data class Vassalage(
 )
 
 data class PactChange(val left: Int, val right: Int, val level: PactLevel)
+
+/** Pending countdown before an active pact dissolves into open war. */
+data class WarNotice(
+    val left: Int,
+    val right: Int,
+    val initiator: Int,
+    val expiresAtTick: Long,
+)
+
+/** Coordinated target marked by an alliance for its members. */
+data class AllianceFocus(
+    val groupId: Int,
+    val targetTeam: Int,
+    val setter: Int,
+)
+
+/** Relative military + economic strength estimate for balance-of-power display. */
+data class PowerScore(
+    val teamId: Int,
+    val score: Int,
+)
+
+/** Compact diplomatic chronicle entry synced to clients. */
+data class ChronicleEvent(
+    val id: Long,
+    val tick: Long,
+    val key: String,
+    val actor: Int,
+    val target: Int,
+    val value: Int = 0,
+)
 
 /** A rectangular world area selected by the player for ownership transfer. */
 data class WorldRect(val left: Float, val top: Float, val right: Float, val bottom: Float) {
@@ -113,6 +152,7 @@ data class DiplomacyCapabilities(
 /** A snapshot delivered to one viewer. Offers are always filtered to that viewer. */
 data class DiplomacySnapshot(
     val revision: Long,
+    val currentTick: Long = 0L,
     val rules: DiplomacyRules,
     val players: List<Int> = emptyList(),
     val pacts: List<PactChange>,
@@ -120,4 +160,9 @@ data class DiplomacySnapshot(
     val vassalages: List<Vassalage>,
     val frozenTeams: Set<Int>,
     val capabilities: DiplomacyCapabilities,
+    val warNotices: List<WarNotice> = emptyList(),
+    val focusTargets: List<AllianceFocus> = emptyList(),
+    val powerScores: List<PowerScore> = emptyList(),
+    val hegemonTeams: Set<Int> = emptySet(),
+    val chronicle: List<ChronicleEvent> = emptyList(),
 )

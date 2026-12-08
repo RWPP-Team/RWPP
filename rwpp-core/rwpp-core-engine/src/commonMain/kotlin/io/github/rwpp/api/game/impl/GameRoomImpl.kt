@@ -2,7 +2,7 @@
  * Copyright 2023-2026 RWPP contributors
  * 此源代码的使用受 RWPP-Team Shield 许可证的约束, 可以在以下链接找到该许可证.
  * Use of this source code is governed by the RWPP-Team Shield license that can be found through the following link.
- * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ * https://github.com/RWPP-Team/RWPP/blob/main/rwpp-core/LICENSE.md
  */
 
 @file:Suppress("UNUSED_PARAMETER", "unused")
@@ -182,8 +182,12 @@ class GameRoomImpl : GameRoom, ModeCapableRoom {
     override val rwppOptions = roomOptions.asStateFlow()
 
     internal fun setSessionRwppOptions(options: RwppRoomOptions) {
+        val wasExclusive = roomOptions.value.exclusive
         roomOptions.value = options
         NativeMapEdges.edges = options.mapEdges
+        if (!wasExclusive && options.exclusive && network.isServer && !network.gameStarted) {
+            gameModes.applyDefaultModes()
+        }
     }
 
     override fun onActiveModesChanged(modes: List<GameMode>) = updateSpecialRoomRules(modes)

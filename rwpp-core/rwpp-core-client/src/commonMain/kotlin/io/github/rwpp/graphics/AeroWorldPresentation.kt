@@ -2,7 +2,7 @@
  * Copyright 2023-2026 RWPP contributors
  * 此源代码的使用受 RWPP-Team Shield 许可证的约束, 可以在以下链接找到该许可证.
  * Use of this source code is governed by the RWPP-Team Shield license that can be found through the following link.
- * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ * https://github.com/RWPP-Team/RWPP/blob/main/rwpp-core/LICENSE.md
  */
 
 package io.github.rwpp.graphics
@@ -315,6 +315,8 @@ internal class AeroWorldPresentation {
         if (GameEngine.getInstance() !== engine) {
             clear(); return
         }
+        // Fast lock-free exit when no world effects are active, avoiding 300Hz gameUpdateLock contention.
+        if (samples == null && !resetCapturedCache && frame.value == null) return
         synchronized(engine.gameUpdateLock) {
             resetCapturedStateIfRequested()
             val world = nativeWorldFrame(engine)
@@ -339,18 +341,45 @@ internal class AeroWorldPresentation {
             val ranges = captureRanges(source.ranges, world)
             val periods = connectedMapPeriods(engine)
             val selectionMarks = captureSelection(world, source, periods, view?.center ?: camera)
-            frame.value = source.frame.copy(
-                selected = selected, ranges = ranges,
-                unitGroups = captureGroups(world, view, source.frame.trackUnitGroups),
-                selectionMarks = selectionMarks,
-                denseSelection = captureDenseSelection(world, selectionMarks, source.frame.selectionStyle),
-                hoveredSelectionIndex = hoveredSelectionIndex,
-                camera = camera, zoom = zoom, width = width, height = height,
-                mapPeriods = periods,
-                phase = if (source.frame.orders.isNotEmpty()) {
-                    (System.nanoTime() % 2_000_000_000L) / 2_000_000_000f
-                } else 0f
-            )
+            val nextUnitGroups = captureGroups(world, view, source.frame.trackUnitGroups)
+            val nextDenseSelection = captureDenseSelection(world, selectionMarks, source.frame.selectionStyle)
+            val nextPhase = if (source.frame.orders.isNotEmpty()) {
+                (System.nanoTime() % 2_000_000_000L) / 2_000_000_000f
+            } else 0f
+            val previous = frame.value
+            val unchanged = previous != null &&
+                previous.selected === selected &&
+                previous.ranges === ranges &&
+                previous.unitGroups == nextUnitGroups &&
+                previous.selectionMarks === selectionMarks &&
+                previous.denseSelection === nextDenseSelection &&
+                previous.hoveredSelectionIndex == hoveredSelectionIndex &&
+                previous.camera == camera &&
+                previous.zoom == zoom &&
+                previous.width == width &&
+                previous.height == height &&
+                previous.mapPeriods == periods &&
+                previous.phase == nextPhase &&
+                previous.orders === source.frame.orders &&
+                previous.damageNumbers === source.frame.damageNumbers &&
+                previous.production === source.frame.production &&
+                previous.collisionBounds === source.frame.collisionBounds &&
+                previous.targetLines === source.frame.targetLines &&
+                previous.selectionStyle == source.frame.selectionStyle &&
+                previous.detailedRangeStyle == source.frame.detailedRangeStyle &&
+                previous.trackUnitGroups == source.frame.trackUnitGroups
+            if (!unchanged) {
+                frame.value = source.frame.copy(
+                    selected = selected, ranges = ranges,
+                    unitGroups = nextUnitGroups,
+                    selectionMarks = selectionMarks,
+                    denseSelection = nextDenseSelection,
+                    hoveredSelectionIndex = hoveredSelectionIndex,
+                    camera = camera, zoom = zoom, width = width, height = height,
+                    mapPeriods = periods,
+                    phase = nextPhase,
+                )
+            }
             requestWorldPresentationFrame()
         }
     }

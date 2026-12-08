@@ -26,11 +26,21 @@ object AreaRestrictions {
         return owner?.own(registration) ?: registration
     }
 
-    fun blocksBuilding(team: Int, left: Float, top: Float, right: Float, bottom: Float): Boolean =
-        entries.any { it.policy.blocksBuilding(team, left, top, right, bottom) }
+    fun blocksBuilding(team: Int, left: Float, top: Float, right: Float, bottom: Float): Boolean {
+        val list = entries
+        for (i in list.indices) {
+            if (list[i].policy.blocksBuilding(team, left, top, right, bottom)) return true
+        }
+        return false
+    }
 
-    fun blocksMovement(team: Int, fromX: Float, fromY: Float, toX: Float, toY: Float): Boolean =
-        entries.any { it.policy.blocksMovement(team, fromX, fromY, toX, toY) }
+    fun blocksMovement(team: Int, fromX: Float, fromY: Float, toX: Float, toY: Float): Boolean {
+        val list = entries
+        for (i in list.indices) {
+            if (list[i].policy.blocksMovement(team, fromX, fromY, toX, toY)) return true
+        }
+        return false
+    }
 
     fun blocksNativePlacement(unit: OrderableUnit, team: Int): Boolean {
         if (entries.isEmpty()) return false
@@ -69,8 +79,13 @@ object AreaRestrictions {
             val x = positions[2 * i]
             val y = positions[2 * i + 1]
             if ((x != unit.x || y != unit.y) && blocksMovement(team, x, y, unit.x, unit.y)) {
-                unit.setPosition(x, y)
-                unit.clearWaypoints()
+                val canSlideX = !blocksMovement(team, x, y, unit.x, y)
+                val canSlideY = !blocksMovement(team, x, y, x, unit.y)
+                when {
+                    canSlideX -> unit.setPosition(unit.x, y)
+                    canSlideY -> unit.setPosition(x, unit.y)
+                    else -> unit.setPosition(x, y)
+                }
             }
         }
         units.clear()

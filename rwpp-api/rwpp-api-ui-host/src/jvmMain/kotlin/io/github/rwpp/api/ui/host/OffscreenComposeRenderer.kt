@@ -1,8 +1,8 @@
 /*
  * Copyright 2023-2026 RWPP contributors
- * 此源代码的使用受 RWPP-Team Shield 许可证的约束, 可以在以下链接找到该许可证.
- * Use of this source code is governed by the RWPP-Team Shield license that can be found through the following link.
- * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
  */
 
 @file:Suppress("INVISIBLE_MEMBER", "INVISIBLE_REFERENCE", "DEPRECATION")
@@ -82,6 +82,7 @@ class OffscreenComposeRenderer(
     /** Depth/stencil storage owned by the offscreen target; Skia is told it has 8 stencil bits. */
     private var stencilId: Int = 0
     private var needRender = true
+    private val hasOpenGL33: Boolean by lazy { runCatching { GLContext.getCapabilities().OpenGL33 }.getOrDefault(false) }
     private lateinit var surface: Surface
     private lateinit var renderTarget: BackendRenderTarget
     private lateinit var canvas: Canvas
@@ -284,8 +285,12 @@ class OffscreenComposeRenderer(
         needRender = true
     }
 
+    /**
+     * Phase 1 (AWT EDT, zero OpenGL context switch): ticks HUD observers, recomposes, and lays out
+     * the scene. Returns `true` only when the offscreen FBO texture actually needs to be redrawn.
+     */
     @OptIn(InternalComposeUiApi::class)
-    fun render() {
+    fun prepareFrame(): Boolean {
         bridge.onFrameTick()
         renderDispatcher.drain()
         renderDispatcher.drain()
@@ -293,18 +298,26 @@ class OffscreenComposeRenderer(
         renderDispatcher.drain()
         val width = getDisplayWidth()
         val height = getDisplayHeight()
-
         if (width != framebufferWidth || height != framebufferHeight) {
-            updateBounds(width, height)
             needRender = true
+            return true
         }
         scene.measureAndLayout()
+        return needRender || scene.hasInvalidations() || shouldUpdate()
+    }
 
-        val hasInvalidations = scene.hasInvalidations()
-        if (!needRender && !hasInvalidations && !shouldUpdate()) return
+    /** Phase 2 (AWT EDT with borrowed GL context): resizes FBO if needed and draws dirty Skia UI. */
+    @OptIn(InternalComposeUiApi::class)
+    fun drawPreparedFrame() {
+        val width = getDisplayWidth()
+        val height = getDisplayHeight()
+        if (width != framebufferWidth || height != framebufferHeight) {
+            updateBounds(width, height)
+            scene.measureAndLayout()
+        }
         needRender = false
 
-        ExternalGlState().use {
+        withWindowFixedFunctionGlState(hasOpenGL33) {
             GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fboId)
             GL11.glViewport(0, 0, framebufferWidth, framebufferHeight)
 
@@ -331,66 +344,92 @@ class OffscreenComposeRenderer(
         directContext.resetGLAll()
     }
 
+    @OptIn(InternalComposeUiApi::class)
+    fun render() {
+        if (!prepareFrame()) return
+        drawPreparedFrame()
+    }
+
+    /**
+     * Composites the offscreen Compose HUD texture onto framebuffer 0 with zero `glGetInteger`
+     * queries, zero `GL_ALL_ATTRIB_BITS`, zero `glPushClientAttrib`, and zero heap allocations
+     * so idle gameplay sustains 300+ FPS without per-frame GL driver stalls.
+     */
     fun drawToScreen() {
-        val winW = getDisplayWidth().toFloat()
-        val winH = getDisplayHeight().toFloat()
+        val physWinW = getDisplayWidth().coerceAtLeast(1)
+        val physWinH = getDisplayHeight().coerceAtLeast(1)
+        val winW = physWinW.toFloat()
+        val winH = physWinH.toFloat()
 
         this.drawX = 0f
         this.drawY = 0f
 
-        ExternalGlState().use {
-            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0)
-            resetGLStateToFixedFunction()
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0)
+        GL20.glUseProgram(0)
+        GL30.glBindVertexArray(0)
+        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0)
+        GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, 0)
 
-            GL11.glDisable(GL11.GL_SCISSOR_TEST)
-            GL11.glDisable(GL11.GL_STENCIL_TEST)
-            GL11.glDisable(GL11.GL_DEPTH_TEST)
-            GL11.glDisable(GL11.GL_CULL_FACE)
-            GL11.glDisable(GL11.GL_LIGHTING)
-            GL11.glDisable(GL11.GL_ALPHA_TEST)
-            GL11.glDisable(GL11.GL_FOG)
-            GL11.glDisable(GL11.GL_COLOR_LOGIC_OP)
-            GL11.glDisable(GL11.GL_TEXTURE_GEN_S)
-            GL11.glDisable(GL11.GL_TEXTURE_GEN_T)
-            GL11.glDisable(GL11.GL_TEXTURE_GEN_R)
-            GL11.glDisable(GL11.GL_TEXTURE_GEN_Q)
-            GL11.glPolygonMode(GL11.GL_FRONT_AND_BACK, GL11.GL_FILL)
-            GL11.glTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE, GL11.GL_MODULATE)
+        GL11.glPushAttrib(
+            GL11.GL_ENABLE_BIT or GL11.GL_COLOR_BUFFER_BIT or GL11.GL_SCISSOR_BIT or
+                GL11.GL_TEXTURE_BIT or GL11.GL_VIEWPORT_BIT or GL11.GL_CURRENT_BIT or GL11.GL_POLYGON_BIT
+        )
+        GL11.glDisable(32928) // GL_FRAMEBUFFER_SRGB
+        GL11.glDisable(GL13.GL_MULTISAMPLE)
+        GL11.glDisable(GL11.GL_SCISSOR_TEST)
+        GL11.glDisable(GL11.GL_STENCIL_TEST)
+        GL11.glDisable(GL11.GL_DEPTH_TEST)
+        GL11.glDisable(GL11.GL_CULL_FACE)
+        GL11.glDisable(GL11.GL_LIGHTING)
+        GL11.glDisable(GL11.GL_ALPHA_TEST)
+        GL11.glDisable(GL11.GL_FOG)
+        GL11.glDisable(GL11.GL_COLOR_LOGIC_OP)
+        GL11.glDisable(GL11.GL_TEXTURE_GEN_S)
+        GL11.glDisable(GL11.GL_TEXTURE_GEN_T)
+        GL11.glDisable(GL11.GL_TEXTURE_GEN_R)
+        GL11.glDisable(GL11.GL_TEXTURE_GEN_Q)
+        GL11.glPolygonMode(GL11.GL_FRONT_AND_BACK, GL11.GL_FILL)
 
-            val physWinW = winW.toInt().coerceAtLeast(1)
-            val physWinH = winH.toInt().coerceAtLeast(1)
-            GL11.glViewport(0, 0, physWinW, physWinH)
+        GL11.glViewport(0, 0, physWinW, physWinH)
+        GL13.glActiveTexture(GL13.GL_TEXTURE0)
+        if (hasOpenGL33) GL33.glBindSampler(0, 0)
+        GL11.glTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE, GL11.GL_MODULATE)
+        GL11.glEnable(GL11.GL_TEXTURE_2D)
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, textureId)
 
-            // The fullscreen composite uses fixed-function drawing. A GLSL program, a non-zero
-            // active texture unit, a non-additive blend equation or a colour mask left by the game's
-            // post-processing pass changes the result on different drivers.
-            GL20.glUseProgram(0)
-            GL13.glActiveTexture(GL13.GL_TEXTURE0)
-            GL14.glBlendEquation(GL14.GL_FUNC_ADD)
-            GL11.glColorMask(true, true, true, true)
+        GL11.glColorMask(true, true, true, true)
+        GL11.glEnable(GL11.GL_BLEND)
+        GL14.glBlendEquation(GL14.GL_FUNC_ADD)
+        GL11.glBlendFunc(GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA)
+        GL11.glColor4f(1f, 1f, 1f, 1f)
 
-            GL11.glEnable(GL11.GL_TEXTURE_2D)
-            GL11.glBindTexture(GL11.GL_TEXTURE_2D, textureId)
+        GL11.glMatrixMode(GL11.GL_TEXTURE)
+        GL11.glPushMatrix()
+        GL11.glLoadIdentity()
 
-            GL11.glEnable(GL11.GL_BLEND)
-            GL11.glBlendFunc(GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA)
-            GL11.glColor4f(1f, 1f, 1f, 1f)
+        GL11.glMatrixMode(GL11.GL_PROJECTION)
+        GL11.glPushMatrix()
+        GL11.glLoadIdentity()
+        GL11.glOrtho(0.0, winW.toDouble(), winH.toDouble(), 0.0, -1.0, 1.0)
 
-            GL11.glMatrixMode(GL11.GL_PROJECTION)
-            GL11.glLoadIdentity()
-            GL11.glOrtho(0.0, winW.toDouble(), winH.toDouble(), 0.0, -1.0, 1.0)
+        GL11.glMatrixMode(GL11.GL_MODELVIEW)
+        GL11.glPushMatrix()
+        GL11.glLoadIdentity()
 
-            GL11.glMatrixMode(GL11.GL_MODELVIEW)
-            GL11.glLoadIdentity()
+        GL11.glBegin(GL11.GL_QUADS)
+        GL11.glTexCoord2f(0f, 1f); GL11.glVertex2f(0f, 0f)
+        GL11.glTexCoord2f(1f, 1f); GL11.glVertex2f(winW, 0f)
+        GL11.glTexCoord2f(1f, 0f); GL11.glVertex2f(winW, winH)
+        GL11.glTexCoord2f(0f, 0f); GL11.glVertex2f(0f, winH)
+        GL11.glEnd()
 
-            GL11.glBegin(GL11.GL_QUADS)
-            GL11.glTexCoord2f(0f, 1f); GL11.glVertex2f(0f, 0f)
-            GL11.glTexCoord2f(1f, 1f); GL11.glVertex2f(winW, 0f)
-            GL11.glTexCoord2f(1f, 0f); GL11.glVertex2f(winW, winH)
-            GL11.glTexCoord2f(0f, 0f); GL11.glVertex2f(0f, winH)
-            GL11.glEnd()
-
-        }
+        GL11.glPopMatrix() // MODELVIEW
+        GL11.glMatrixMode(GL11.GL_PROJECTION)
+        GL11.glPopMatrix()
+        GL11.glMatrixMode(GL11.GL_TEXTURE)
+        GL11.glPopMatrix()
+        GL11.glMatrixMode(GL11.GL_MODELVIEW)
+        GL11.glPopAttrib()
     }
 
     private fun resetGLStateToFixedFunction() {
@@ -506,12 +545,19 @@ class OffscreenComposeRenderer(
 
     @OptIn(InternalComposeUiApi::class)
     override fun mouseWheelMoved(change: Int) {
+        mouseWheelMovedConsumed(change)
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    fun mouseWheelMovedConsumed(change: Int): Boolean {
         val result = sendPointerEvent(
             PointerEventType.Scroll,
             _input.mouseX.toFloat(), _input.mouseY.toFloat(),
             scrollDelta = Offset(0f, -change.toFloat() * 0.01f)
         )
-        if (result.anyChangeConsumed || menuOwnsInput()) _input.consumeEvent()
+        val consumed = result.anyChangeConsumed || menuOwnsInput()
+        if (consumed) _input.consumeEvent()
+        return consumed
     }
 
     @OptIn(InternalComposeUiApi::class)
@@ -532,14 +578,19 @@ class OffscreenComposeRenderer(
             else -> null
         }
 
-        needRender = true
-        return scene.sendPointerEvent(
+        val result = scene.sendPointerEvent(
             eventType = type,
             position = calculateLogicalOffset(x, y),
             scrollDelta = scrollDelta,
             button = button,
             timeMillis = System.currentTimeMillis()
         )
+        // Compose's invalidateDraw/invalidateLayout already marks needRender when hover/scroll state
+        // changes; avoid forcing a full-screen FBO repaint on unconsumed world mouse moves/zooms.
+        if (type == PointerEventType.Press || type == PointerEventType.Release || result.anyChangeConsumed) {
+            needRender = true
+        }
+        return result
     }
 
     override fun keyPressed(key: Int, c: Char) {

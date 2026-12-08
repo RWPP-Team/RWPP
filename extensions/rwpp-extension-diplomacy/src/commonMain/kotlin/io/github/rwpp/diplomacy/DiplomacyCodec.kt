@@ -1,8 +1,8 @@
 /*
  * Copyright 2023-2026 RWPP contributors
- * 此源代码的使用受 RWPP-Team Shield 许可证的约束, 可以在以下链接找到该许可证.
- * Use of this source code is governed by the RWPP-Team Shield license that can be found through the following link.
- * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
  */
 
 package io.github.rwpp.diplomacy
@@ -12,6 +12,8 @@ internal object DiplomacyCodec {
     private const val MAX_OFFERS = 256
     private const val MAX_PACTS = 1_024
     private const val MAX_VASSALS = 64
+    private const val MAX_NOTICES = 256
+    private const val MAX_CHRONICLE = 64
 
     fun encodeRules(rules: DiplomacyRules): ByteArray = Writer().apply {
         writeBoolean(rules.alliancesEnabled)
@@ -22,6 +24,8 @@ internal object DiplomacyCodec {
         writeShort(rules.teamCap.incomeDenominator)
         writeShort(rules.vassalEconomyGapPercent)
         writeLong(rules.offerTtlTicks)
+        writeBoolean(rules.blockPassage)
+        writeByte(rules.warNoticeSeconds)
     }.bytes()
 
     fun decodeRules(bytes: ByteArray): DiplomacyRules = Reader(bytes).run {
@@ -29,18 +33,21 @@ internal object DiplomacyCodec {
             alliancesEnabled = readBoolean(),
             allianceDissolveEnabled = readBoolean(),
             teamCap = TeamCapRule(
-                mode = requireNotNull(TeamCapMode.entries.getOrNull(readUnsignedByte().toInt())) { "Unknown team cap mode" },
-                teamCount = readUnsignedByte().toInt(),
-                incomeNumerator = readUnsignedShort().toInt(),
-                incomeDenominator = readUnsignedShort().toInt(),
+                mode = requireNotNull(TeamCapMode.entries.getOrNull(readUnsignedByte())) { "Unknown team cap mode" },
+                teamCount = readUnsignedByte(),
+                incomeNumerator = readUnsignedShort(),
+                incomeDenominator = readUnsignedShort(),
             ),
-            vassalEconomyGapPercent = readUnsignedShort().toInt(),
+            vassalEconomyGapPercent = readUnsignedShort(),
             offerTtlTicks = readLong(),
+            blockPassage = readBoolean(),
+            warNoticeSeconds = readUnsignedByte(),
         ).also { require(remaining() == 0) { "Trailing rule bytes" } }
     }
 
     fun encodeSnapshot(snapshot: DiplomacySnapshot): ByteArray = Writer().apply {
         writeLong(snapshot.revision)
+        writeLong(snapshot.currentTick)
         writeBytes(encodeRules(snapshot.rules))
         writeShort(snapshot.players.size)
         for (team in snapshot.players) writeShort(team)
@@ -65,29 +72,79 @@ internal object DiplomacyCodec {
         writeBoolean(snapshot.capabilities.canDeclareWar)
         writeBoolean(snapshot.capabilities.canTransferEconomy)
         writeBoolean(snapshot.capabilities.canRequestVassal)
+        writeShort(snapshot.warNotices.size)
+        for (notice in snapshot.warNotices) {
+            writeShort(notice.left)
+            writeShort(notice.right)
+            writeShort(notice.initiator)
+            writeLong(notice.expiresAtTick)
+        }
+        writeShort(snapshot.focusTargets.size)
+        for (focus in snapshot.focusTargets) {
+            writeShort(focus.groupId)
+            writeShort(focus.targetTeam)
+            writeShort(focus.setter)
+        }
+        writeShort(snapshot.powerScores.size)
+        for (score in snapshot.powerScores) {
+            writeShort(score.teamId)
+            writeInt(score.score)
+        }
+        writeShort(snapshot.hegemonTeams.size)
+        for (team in snapshot.hegemonTeams) writeShort(team)
+        writeShort(snapshot.chronicle.size)
+        for (event in snapshot.chronicle) {
+            writeLong(event.id)
+            writeLong(event.tick)
+            writeString(event.key)
+            writeShort(event.actor)
+            writeShort(event.target)
+            writeInt(event.value)
+        }
     }.bytes()
 
     fun decodeSnapshot(bytes: ByteArray): DiplomacySnapshot = Reader(bytes).run {
         val revision = readLong()
+        val currentTick = readLong()
         val rules = decodeRules(readBytes())
-        val players = List(readUnsignedShort().toInt().also { require(it <= 64) }) { readShort().toInt() }
-        val pacts = List(readUnsignedShort().toInt().also { require(it <= MAX_PACTS) }) {
-            PactChange(readShort().toInt(), readShort().toInt(), requireNotNull(PactLevel.entries.getOrNull(readUnsignedByte().toInt())))
+        val players = List(readUnsignedShort().also { require(it <= 64) }) { readShort().toInt() }
+        val pacts = List(readUnsignedShort().also { require(it <= MAX_PACTS) }) {
+            PactChange(readShort().toInt(), readShort().toInt(), requireNotNull(PactLevel.entries.getOrNull(readUnsignedByte())))
         }
-        val offers = List(readUnsignedShort().toInt().also { require(it <= MAX_OFFERS) }) { readOffer() }
-        val vassalages = List(readUnsignedShort().toInt().also { require(it <= MAX_VASSALS) }) {
-            Vassalage(readShort().toInt(), readShort().toInt(), readUnsignedByte().toInt(), readBoolean())
+        val offers = List(readUnsignedShort().also { require(it <= MAX_OFFERS) }) { readOffer() }
+        val vassalages = List(readUnsignedShort().also { require(it <= MAX_VASSALS) }) {
+            Vassalage(readShort().toInt(), readShort().toInt(), readUnsignedByte(), readBoolean())
         }
-        val frozen = List(readUnsignedShort().toInt()) { readShort().toInt() }.toSet()
+        val frozen = List(readUnsignedShort().also { require(it <= 64) }) { readShort().toInt() }.toSet()
+        val capabilities = DiplomacyCapabilities(readBoolean(), readBoolean(), readBoolean(), readBoolean())
+        val warNotices = List(readUnsignedShort().also { require(it <= MAX_NOTICES) }) {
+            WarNotice(readShort().toInt(), readShort().toInt(), readShort().toInt(), readLong())
+        }
+        val focusTargets = List(readUnsignedShort().also { require(it <= 64) }) {
+            AllianceFocus(readShort().toInt(), readShort().toInt(), readShort().toInt())
+        }
+        val powerScores = List(readUnsignedShort().also { require(it <= 64) }) {
+            PowerScore(readShort().toInt(), readInt())
+        }
+        val hegemonTeams = List(readUnsignedShort().also { require(it <= 64) }) { readShort().toInt() }.toSet()
+        val chronicle = List(readUnsignedShort().also { require(it <= MAX_CHRONICLE) }) {
+            ChronicleEvent(readLong(), readLong(), readString(), readShort().toInt(), readShort().toInt(), readInt())
+        }
         DiplomacySnapshot(
             revision = revision,
+            currentTick = currentTick,
             rules = rules,
             players = players,
             pacts = pacts,
             offers = offers,
             vassalages = vassalages,
             frozenTeams = frozen,
-            capabilities = DiplomacyCapabilities(readBoolean(), readBoolean(), readBoolean(), readBoolean()),
+            capabilities = capabilities,
+            warNotices = warNotices,
+            focusTargets = focusTargets,
+            powerScores = powerScores,
+            hegemonTeams = hegemonTeams,
+            chronicle = chronicle,
         ).also { require(remaining() == 0) { "Trailing snapshot bytes" } }
     }
 
@@ -106,7 +163,7 @@ internal object DiplomacyCodec {
     }.bytes()
 
     fun decodeRequest(bytes: ByteArray): DiplomacyRequest = Reader(bytes).run {
-        val op = requireNotNull(DiplomacyOp.entries.getOrNull(readUnsignedByte().toInt())) { "Unknown diplomacy op" }
+        val op = requireNotNull(DiplomacyOp.entries.getOrNull(readUnsignedByte())) { "Unknown diplomacy op" }
         val actor = readShort().toInt()
         val target = readShort().toInt()
         val amount = readInt()
@@ -135,7 +192,7 @@ internal object DiplomacyCodec {
         val id = readLong()
         val from = readShort().toInt()
         val to = readShort().toInt()
-        val kind = requireNotNull(OfferKind.entries.getOrNull(readUnsignedByte().toInt())) { "Unknown offer kind" }
+        val kind = requireNotNull(OfferKind.entries.getOrNull(readUnsignedByte())) { "Unknown offer kind" }
         val amount = readInt()
         val created = readLong()
         val expires = readLong()
@@ -185,6 +242,8 @@ internal object DiplomacyCodec {
             size += value.size
         }
 
+        fun writeString(value: String) = writeBytes(value.encodeToByteArray())
+
         fun bytes(): ByteArray = buffer.copyOf(size)
     }
 
@@ -229,6 +288,8 @@ internal object DiplomacyCodec {
             need(count)
             return bytes.copyOfRange(position, position + count).also { position += count }
         }
+
+        fun readString(): String = readBytes().decodeToString()
     }
 }
 
@@ -250,6 +311,10 @@ internal enum class DiplomacyOp {
     /** Client asks for a fresh snapshot and territory grid after it attaches. */
     REQUEST_SYNC,
     SELECT_UNIT,
+    SEND_CREDITS_PERCENT,
+    SET_FOCUS_TARGET,
+    TRANSFER_AREA_DIRECT,
+    HANDOVER_NEW_AI,
 }
 
 internal data class DiplomacyRequest(

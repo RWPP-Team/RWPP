@@ -2,7 +2,7 @@
  * Copyright 2023-2026 RWPP contributors
  * 此源代码的使用受 RWPP-Team Shield 许可证的约束, 可以在以下链接找到该许可证.
  * Use of this source code is governed by the RWPP-Team Shield license that can be found through the following link.
- * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ * https://github.com/RWPP-Team/RWPP/blob/main/rwpp-core/LICENSE.md
  */
 
 package io.github.rwpp.ui
@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PointMode
 import androidx.compose.ui.graphics.StrokeCap
@@ -37,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.gui.MinimapHandlerNotificationType
 import io.github.rwpp.api.coroutines.GameScope
+import io.github.rwpp.api.extension.MapOverlays
 import io.github.rwpp.api.game.Game
 import io.github.rwpp.config.Settings
 import io.github.rwpp.game.camera.mapViewSpans
@@ -177,6 +179,26 @@ internal fun GameScreen.AeroMinimap(reservedControlsHeight: Dp, compactAndroid: 
         }
     }
     val accent = MaterialTheme.colorScheme.primary
+    // Cache baked minimap overlay bitmaps by identity without subscribing at AeroMinimap's composable
+    // root, so territory updates never recompose AeroMinimap and unused matches pay zero cost.
+    val overlayBitmapCache = remember {
+        object {
+            var sourceMap: Map<String, io.github.rwpp.api.extension.MapOverlayLayer>? = null
+            var entries: List<Triple<ImageBitmap, Float, Float>> = emptyList()
+            fun resolve(): List<Triple<ImageBitmap, Float, Float>> {
+                val current = MapOverlays.layers.value
+                if (current === sourceMap) return entries
+                sourceMap = current
+                entries = if (current.isEmpty()) emptyList() else current.values.mapNotNull { layer ->
+                    val grid = layer.minimapGrid ?: return@mapNotNull null
+                    val bitmap = runCatching { hudImageFromPixels(grid.cellColorsArgb, grid.columns, grid.rows) }.getOrNull()
+                        ?: return@mapNotNull null
+                    Triple(bitmap, grid.columns * grid.cellSize, grid.rows * grid.cellSize)
+                }
+                return entries
+            }
+        }
+    }
     val terrain = frame?.let { Size(it.worldWidth, it.worldHeight) } ?: Size(1f, 1f)
     AeroMinimapPanel(terrain, reservedControlsHeight, compactAndroid, Modifier.pointerInput(isEditMode) {
                     if (!isEditMode) {
@@ -253,6 +275,18 @@ internal fun GameScreen.AeroMinimap(reservedControlsHeight: Dp, compactAndroid: 
                     )
                 )
                 clipRect(origin.x, origin.y, origin.x + extent.width, origin.y + extent.height) {
+                    val minimapOverlays = overlayBitmapCache.resolve()
+                    for (i in minimapOverlays.indices) {
+                        val (overlayBitmap, gridWorldW, gridWorldH) = minimapOverlays[i]
+                        val dstW = (gridWorldW * projection.scale).roundToInt().coerceAtLeast(1)
+                        val dstH = (gridWorldH * projection.scale).roundToInt().coerceAtLeast(1)
+                        drawImage(
+                            image = overlayBitmap,
+                            dstOffset = IntOffset(origin.x.roundToInt(), origin.y.roundToInt()),
+                            dstSize = IntSize(dstW, dstH),
+                            filterQuality = FilterQuality.None,
+                        )
+                    }
                     if (snapshot.dots.size >= 64) {
                         val batches = dotBatches.resolve(snapshot.dots, projection)
                         for ((style, positions) in batches) if (style.selected) {

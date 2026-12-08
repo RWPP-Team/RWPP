@@ -51,8 +51,9 @@ publishing.publications.withType<MavenPublication>().configureEach {
         url.set("https://github.com/RWPP-Team/RWPP")
         licenses {
             license {
-                name.set("RWPP-Team Shield License 1.0.0")
-                url.set("https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md")
+                name.set("The Apache License, Version 2.0")
+                url.set("https://www.apache.org/licenses/LICENSE-2.0.txt")
+                distribution.set("repo")
             }
         }
         developers {

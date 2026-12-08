@@ -1,8 +1,8 @@
 /*
  * Copyright 2023-2026 RWPP contributors
- * 此源代码的使用受 RWPP-Team Shield 许可证的约束, 可以在以下链接找到该许可证.
- * Use of this source code is governed by the RWPP-Team Shield license that can be found through the following link.
- * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
  */
 
 package io.github.rwpp.diplomacy
@@ -314,5 +314,57 @@ class DiplomacySessionTest {
         assertEquals(1, fixture.session.snapshot(1).offers.size)
         assertEquals(2, fixture.session.snapshot(2).offers.size)
         assertEquals(0, fixture.session.snapshot(3).offers.count { it.from == 1 })
+    }
+
+    @Test
+    fun defaultRulesAllowPassageAndUseWarNoticeCountdown() {
+        val fixture = Fixture(players = setOf(1, 2, 3))
+        assertFalse(fixture.session.rules.blockPassage)
+        assertEquals(15, fixture.session.rules.warNoticeSeconds)
+        val nap = fixture.session.propose(1, 2, OfferKind.NON_AGGRESSION).getOrThrow()
+        fixture.session.accept(nap.id, 2).getOrThrow()
+        assertEquals(PactLevel.NON_AGGRESSION, fixture.session.pactOf(1, 2))
+        // Declaring war schedules a countdown notice first instead of instant ambush.
+        assertFalse(fixture.session.declareWar(1, 2).getOrThrow())
+        assertEquals(PactLevel.NON_AGGRESSION, fixture.session.pactOf(1, 2))
+        assertTrue(fixture.session.warNoticeBetween(1, 2) != null)
+        // Before expiry, still in non-aggression.
+        fixture.now = 60L * 10L
+        assertTrue(fixture.session.tickTimers().isEmpty())
+        assertEquals(PactLevel.NON_AGGRESSION, fixture.session.pactOf(1, 2))
+        // At expiry, war begins automatically.
+        fixture.now = 60L * 15L
+        assertEquals(listOf(1 to 2), fixture.session.tickTimers())
+        assertEquals(PactLevel.WAR, fixture.session.pactOf(1, 2))
+    }
+
+    @Test
+    fun allianceFocusAndQuickAidWork() {
+        val fixture = Fixture(players = setOf(1, 2, 3))
+        val alliance = fixture.session.propose(1, 2, OfferKind.ALLIANCE).getOrThrow()
+        fixture.session.accept(alliance.id, 2).getOrThrow()
+        // Quick 25% credit aid
+        val sent = fixture.session.sendCredits(1, 2, 25).getOrThrow()
+        assertEquals(250, sent)
+        assertEquals(750.0, fixture.wallets.getValue(1))
+        assertEquals(1_250.0, fixture.wallets.getValue(2))
+        // Alliance focus target
+        fixture.session.setFocusTarget(1, 3).getOrThrow()
+        assertEquals(3, fixture.session.snapshot(2).focusTargets.single().targetTeam)
+    }
+
+    @Test
+    fun dominantHegemonPromptsUnderdogAiToFormCounterAlliance() {
+        val fixture = Fixture(
+            players = setOf(1, 2, 3, 4),
+            incomes = mapOf(1 to 1_000.0, 2 to 150.0, 3 to 150.0, 4 to 150.0),
+            aiTeams = setOf(2, 3),
+        )
+        fixture.session.refreshPowerScores()
+        val snapshot = fixture.session.snapshot(4)
+        assertEquals(setOf(1), snapshot.hegemonTeams)
+        val created = fixture.session.tickAiDiplomacy()
+        assertTrue(created.isNotEmpty())
+        assertEquals(PactLevel.ALLIANCE, fixture.session.pactOf(2, 3))
     }
 }

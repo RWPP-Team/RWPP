@@ -2,7 +2,7 @@
  * Copyright 2023-2026 RWPP contributors
  * 此源代码的使用受 RWPP-Team Shield 许可证的约束, 可以在以下链接找到该许可证.
  * Use of this source code is governed by the RWPP-Team Shield license that can be found through the following link.
- * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ * https://github.com/RWPP-Team/RWPP/blob/main/rwpp-core/LICENSE.md
  */
 
 package io.github.rwpp.ui
@@ -53,6 +53,17 @@ internal object DesktopComposeRuntime {
     /** Screen changes must repaint the offscreen texture, otherwise the menu wallpaper lingers. */
     @Volatile
     private var lastGameplayOwnership = false
+    private val perfLogEnabled = java.lang.Boolean.getBoolean("rwpp.perfLog")
+    private var perfWindowStart = 0L
+    private var perfFrames = 0
+    private var perfPrepareCount = 0
+    private var perfDrawCount = 0
+    private var perfPrepareNs = 0L
+    private var perfDrawNs = 0L
+    private var perfWorldCanvasNs = 0L
+    private var perfBlitNs = 0L
+    private var perfMaxFrameNs = 0L
+    private var perfLastFrameNs = 0L
 
     fun requestFrame() {
         framePacer.request()
@@ -186,16 +197,79 @@ internal object DesktopComposeRuntime {
             lastGameplayOwnership = gameplay
             framePacer.request()
         }
+        val perfFrameStart = if (perfLogEnabled) System.nanoTime() else 0L
         if (wallpaperChanged || framePacer.shouldRender(System.nanoTime(), settings.hudRefreshRate)) {
-            bridge.call {
-                if (wallpaperChanged || gameplayChanged) scene.forceFrame()
-                DesktopScopeTreeMetrics.render(scene)
+            if (DesktopScopeTreeMetrics.isActive) {
+                bridge.call {
+                    if (wallpaperChanged || gameplayChanged) scene.forceFrame()
+                    DesktopScopeTreeMetrics.render(scene)
+                }
+            } else {
+                // Phase 1 on AWT without borrowing the GL context avoids 60Hz wglMakeCurrent GPU stalls
+                // on idle frames where Compose has no visual invalidations.
+                val prepStart = if (perfLogEnabled) System.nanoTime() else 0L
+                val needsDraw = bridge.callOnAwt {
+                    if (wallpaperChanged || gameplayChanged) scene.forceFrame()
+                    scene.prepareFrame()
+                }
+                if (perfLogEnabled) {
+                    perfPrepareCount++
+                    perfPrepareNs += System.nanoTime() - prepStart
+                }
+                if (needsDraw) {
+                    val drawStart = if (perfLogEnabled) System.nanoTime() else 0L
+                    bridge.call { scene.drawPreparedFrame() }
+                    if (perfLogEnabled) {
+                        perfDrawCount++
+                        perfDrawNs += System.nanoTime() - drawStart
+                    }
+                }
             }
         }
+        val wcStart = if (perfLogEnabled) System.nanoTime() else 0L
         engine?.let { DesktopWorldCanvases.draw(it) }
+        val blitStart = if (perfLogEnabled) System.nanoTime() else 0L
+        if (perfLogEnabled) perfWorldCanvasNs += blitStart - wcStart
         // This method only composites an existing GL texture. Keep it on Slick's
         // current context instead of transferring that context to AWT every game frame.
         scene.drawToScreen()
+        if (perfLogEnabled) {
+            val now = System.nanoTime()
+            perfBlitNs += now - blitStart
+            perfFrames++
+            if (perfLastFrameNs != 0L) {
+                val dt = now - perfLastFrameNs
+                if (dt > perfMaxFrameNs) perfMaxFrameNs = dt
+            }
+            perfLastFrameNs = now
+            if (perfWindowStart == 0L) perfWindowStart = perfFrameStart
+            val elapsedNs = now - perfWindowStart
+            if (elapsedNs >= 2_000_000_000L) {
+                val secs = elapsedNs / 1_000_000_000.0
+                logger().info(
+                    String.format(
+                        "RWPP_PERF fps=%.1f maxFrameMs=%.2f prep=%d(avg=%.3fms) draw=%d(avg=%.3fms) worldCanvasAvg=%.3fms blitAvg=%.3fms",
+                        perfFrames / secs,
+                        perfMaxFrameNs / 1_000_000.0,
+                        perfPrepareCount,
+                        if (perfPrepareCount > 0) perfPrepareNs / 1_000_000.0 / perfPrepareCount else 0.0,
+                        perfDrawCount,
+                        if (perfDrawCount > 0) perfDrawNs / 1_000_000.0 / perfDrawCount else 0.0,
+                        if (perfFrames > 0) perfWorldCanvasNs / 1_000_000.0 / perfFrames else 0.0,
+                        if (perfFrames > 0) perfBlitNs / 1_000_000.0 / perfFrames else 0.0,
+                    )
+                )
+                perfWindowStart = now
+                perfFrames = 0
+                perfPrepareCount = 0
+                perfDrawCount = 0
+                perfPrepareNs = 0L
+                perfDrawNs = 0L
+                perfWorldCanvasNs = 0L
+                perfBlitNs = 0L
+                perfMaxFrameNs = 0L
+            }
+        }
         // Fixed-function Compose compositing invalidates Slick's cached shader/texture bindings.
         // Match the native cache reset below: the scoped renderer restored the incoming program,
         // which may be nonzero, while currentShader=null means the native path assumes program 0.

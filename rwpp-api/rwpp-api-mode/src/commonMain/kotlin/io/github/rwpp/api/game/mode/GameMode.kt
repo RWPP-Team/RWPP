@@ -1,8 +1,8 @@
 /*
  * Copyright 2023-2026 RWPP contributors
- * 此源代码的使用受 RWPP-Team Shield 许可证的约束, 可以在以下链接找到该许可证.
- * Use of this source code is governed by the RWPP-Team Shield license that can be found through the following link.
- * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
  */
 
 @file:Suppress("UNUSED_PARAMETER", "unused")
@@ -17,6 +17,7 @@ import io.github.rwpp.api.game.Game
 import io.github.rwpp.api.game.GameRoom
 import io.github.rwpp.api.map.XMLMap
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.StateFlow
 import org.koin.core.Koin
 import org.koin.core.component.KoinComponent
 
@@ -58,6 +59,9 @@ interface GameMode : KoinComponent {
 
     val requiresRwppRoom: Boolean get() = false
 
+    /** True when this mode should be activated automatically on newly created compatible rooms. */
+    val enabledByDefault: Boolean get() = false
+
     /** Native `map_info.type` identified by a base mode, if it has one. */
     val nativeMapInfoType: String? get() = null
 
@@ -75,6 +79,12 @@ interface GameMode : KoinComponent {
 
     /** Apply this mode's map change. The session calls this only on the authoritative host. */
     fun transformMap(map: XMLMap, context: GameModeContext) = Unit
+
+    /** Optional host-editable lobby settings declared by this mode. */
+    fun lobbySettings(room: GameRoom): List<ModeLobbySetting<*>> = emptyList()
+
+    /** Optional revision flow signaling the lobby UI to re-read [lobbySettings]. */
+    val lobbySettingsRevision: StateFlow<Long>? get() = null
 }
 
 /** Resources registered by a mode are closed in reverse order when it is disabled. */

@@ -1,8 +1,8 @@
 /*
  * Copyright 2023-2026 RWPP contributors
- * 此源代码的使用受 RWPP-Team Shield 许可证的约束, 可以在以下链接找到该许可证.
- * Use of this source code is governed by the RWPP-Team Shield license that can be found through the following link.
- * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
  */
 
 package io.github.rwpp.diplomacy
@@ -75,5 +75,30 @@ class TerritoryGridTest {
         assertTrue(grid.blocksPlacement(WorldRect(90f, 25f, 110f, 75f)) { it == 0 })
         assertTrue(grid.blocksMovement(50f, 50f, 250f, 50f) { it == 0 })
         assertFalse(grid.blocksMovement(50f, 110f, 250f, 110f) { it == 0 })
+    }
+
+    @Test
+    fun alliedBorderExtractionMergesAdjacentAlliesWithUnifiedColor() {
+        // Team 1 occupies (0,0), Team 2 occupies (1,0) — adjacent horizontally.
+        grid.mark(WorldRect(0f, 0f, 100f, 100f), owner = 1)
+        grid.mark(WorldRect(100f, 0f, 200f, 100f), owner = 2)
+        val blocMap = DiplomacySurfaceBuilder.allianceBlocMap(
+            players = listOf(1, 2, 3),
+            pacts = listOf(PactChange(1, 2, PactLevel.ALLIANCE)),
+        )
+        assertEquals(1, blocMap[1])
+        assertEquals(1, blocMap[2])
+        val allianceColor = 0xff33cc99.toInt()
+        val borders = DiplomacyNative.extractBorderSegments(
+            grid = grid,
+            includeOwner = { it >= 0 },
+            colorForGroup = { if (it == 1) allianceColor else 0xffff0000.toInt() },
+            groupOf = { blocMap[it] ?: it },
+            onlyWhenPlacing = false,
+        )
+        // Outer rectangle (0..200, 0..100) has 4 merged edges and ZERO internal seam at x=100!
+        assertEquals(4, borders.size)
+        assertTrue(borders.all { it.colorArgb == allianceColor })
+        assertTrue(borders.none { it.x1 == 100f && it.x2 == 100f })
     }
 }

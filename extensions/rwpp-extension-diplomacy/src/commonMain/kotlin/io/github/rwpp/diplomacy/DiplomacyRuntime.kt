@@ -1,8 +1,8 @@
 /*
  * Copyright 2023-2026 RWPP contributors
- * 此源代码的使用受 RWPP-Team Shield 许可证的约束, 可以在以下链接找到该许可证.
- * Use of this source code is governed by the RWPP-Team Shield license that can be found through the following link.
- * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
  */
 
 package io.github.rwpp.diplomacy
@@ -11,168 +11,128 @@ import com.corrodinggames.rts.game.Team
 import com.corrodinggames.rts.game.units.Unit as NativeUnit
 import com.corrodinggames.rts.gameFramework.CommandControllerCommand
 import com.corrodinggames.rts.gameFramework.GameEngine
-import com.corrodinggames.rts.gameFramework.network.Connection
+import com.corrodinggames.rts.gameFramework.GameObject
+import io.github.rwml.api.Rwml
+import io.github.rwpp.api.coroutines.GameScope
 import io.github.rwpp.api.event.EventOwner
 import io.github.rwpp.api.event.GlobalEventChannel
 import io.github.rwpp.api.event.events.CommandQueueEvent
-import io.github.rwpp.api.event.events.GameLoadedEvent
 import io.github.rwpp.api.event.events.SimulationBeforeTickEvent
 import io.github.rwpp.api.event.events.UnitConstructionCompletedEvent
 import io.github.rwpp.api.event.events.UnitDiedEvent
 import io.github.rwpp.api.event.events.UnitRemovedEvent
 import io.github.rwpp.api.event.events.UnitTeamChangedEvent
+import io.github.rwpp.api.extension.*
 import io.github.rwpp.api.game.Game
+import io.github.rwpp.api.game.mode.HostedRoomFeature
+import io.github.rwpp.api.game.mode.RoomFeatureAction
 import io.github.rwpp.api.game.mode.RoomFeatureBoard
-import io.github.rwpp.api.game.rules.NativeDiplomacyRules
 import io.github.rwpp.api.game.mode.RoomFeatureKey
 import io.github.rwpp.api.game.mode.RoomFeatureRow
-import io.github.rwpp.api.game.mode.RoomFeatureAction
+import io.github.rwpp.api.game.rules.SyncedAreaGrid
+import io.github.rwpp.api.game.rules.SyncedRoomRules
+import io.github.rwpp.api.game.rules.SyncedRoomRulesState
 import io.github.rwpp.api.logging.logger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import kotlin.math.max
 
 private val log = logger()
 
 /**
- * One match's diplomacy endpoint. The host owns [DiplomacyRuntime.Host]; every peer owns
- * [DiplomacyRuntime.Client] and the same read-only session snapshot. The client never trusts its
- * own role id: the host derives the actor from the connection that delivered the request.
+ * Pure host-authoritative diplomacy runtime.
+ *
+ * Only the host runs this runtime. Every connected RWPP client automatically receives per-player
+ * declarative UI surfaces ([ExtensionSurfaces]), alliance-merged world/minimap overlays
+ * ([MapOverlays]), placement/ceasefire hints ([SyncedRoomRules]), and native chat notifications
+ * without needing `rwpp-extension-diplomacy` installed on the guest side.
  */
 internal object DiplomacyRuntime {
     private val lock = Any()
+    @Volatile
     private var host: Host? = null
-    private var client: Client? = null
 
-    /** Latest snapshot displayed by the local UI. Empty until the host published one. */
     private val displayed = MutableStateFlow<DiplomacySnapshot?>(null)
     val snapshot: StateFlow<DiplomacySnapshot?> = displayed.asStateFlow()
 
-    /** Last territory grid received from the host; null outside a diplomacy match. */
     private val grid = MutableStateFlow<TerritoryGrid?>(null)
     val territory: StateFlow<TerritoryGrid?> = grid.asStateFlow()
 
     val boardKey = RoomFeatureKey("rwpp:diplomacy-panel")
+    val surfaceKey = ExtensionSurfaceKey("rwpp:diplomacy")
+    private const val OVERLAY_ID = "rwpp:diplomacy-territory"
 
-    fun publish(snapshot: DiplomacySnapshot?) {
-        displayed.value = snapshot
-        if (snapshot == null) DiplomacyRelations.clear()
-        else DiplomacyRelations.replace(snapshot.pacts)
-        if (snapshot != null) publishHighlights(viewer = null)
-        syncNativeRules()
-    }
+    private var surfaceHandle: HostedSurfaceHandle? = null
+    private var selectionRegistration: AutoCloseable? = null
+    private var feature: HostedRoomFeature? = null
 
-    private var areaRegistration: AutoCloseable? = null
-
-    /**
-     * Installs the native ceasefire/placement predicates only while a diplomacy match exists.
-     * The patches themselves live in the API archive; clearing the hooks restores vanilla rules.
-     */
-    private fun syncNativeRules() {
-        val active = hostOrNull() != null || clientOrNull() != null
-        if (!active) {
-            NativeDiplomacyRules.clear()
-            areaRegistration?.close()
-            areaRegistration = null
-            return
-        }
-        NativeDiplomacyRules.ceasefire = DiplomacyRelations::ceaseFire
-        if (areaRegistration == null) areaRegistration = io.github.rwpp.api.game.rules.AreaRestrictions.register(
-            object : io.github.rwpp.api.game.rules.AreaRestrictions.Policy {
-                override fun blocksBuilding(team: Int, left: Float, top: Float, right: Float, bottom: Float): Boolean =
-                    grid.value?.blocksPlacement(WorldRect(left, top, right, bottom), blocksFor(team)) == true
-
-                override fun blocksMovement(team: Int, fromX: Float, fromY: Float, toX: Float, toY: Float): Boolean =
-                    grid.value?.blocksMovement(fromX, fromY, toX, toY, blocksFor(team)) == true
-            },
-        )
-    }
-
-    fun publishTerritory(value: TerritoryGrid?) {
-        grid.value = value
-    }
-
-    private var feature: io.github.rwpp.api.game.mode.HostedRoomFeature? = null
-
-    fun setHost(value: Host?) = synchronized(lock) {
-        host = value
-        syncNativeRules()
-        io.github.rwpp.api.extension.DiplomacySelection.report = value?.let { endpoint -> { unit ->
-            io.github.rwpp.api.coroutines.GameScope.launch {
-                if (hostOrNull() === endpoint) endpoint.selectUnit(localTeamId(), unit?.id ?: 0L)
+    fun setHost(value: Host?) {
+        synchronized(lock) {
+            host = value
+            if (value == null) {
+                surfaceHandle?.close()
+                surfaceHandle = null
+                selectionRegistration?.close()
+                selectionRegistration = null
+            } else {
+                if (surfaceHandle == null) {
+                    surfaceHandle = ExtensionSurfaces.registerHost(surfaceKey) { teamId, actionId ->
+                        GameScope.launch {
+                            hostOrNull()?.onSurfaceAction(teamId, actionId)
+                        }
+                    }
+                }
+                if (selectionRegistration == null) {
+                    selectionRegistration = SelectionObserver.registerForTeam { teamId, _ ->
+                        GameScope.launch {
+                            hostOrNull()?.onTeamSelectionChanged(teamId)
+                        }
+                    }
+                }
             }
-        } }
+        }
     }
 
-    fun setFeature(actions: io.github.rwpp.api.game.mode.HostedRoomFeature?) = synchronized(lock) { feature = actions }
+    fun setFeature(actions: HostedRoomFeature?) = synchronized(lock) { feature = actions }
 
     fun endMatch() {
         val previous = synchronized(lock) {
             val old = host
             host = null
-            client = null
+            surfaceHandle?.close()
+            surfaceHandle = null
+            selectionRegistration?.close()
+            selectionRegistration = null
             old
         }
-        io.github.rwpp.api.extension.DiplomacySelection.report = null
-        publish(null)
-        publishTerritory(null)
-        io.github.rwpp.api.extension.TerritoryHighlights.clear()
+        displayed.value = null
+        grid.value = null
+        DiplomacyRelations.clear()
+        TerritoryHighlights.clear()
+        MapOverlays.clearHostLayer(OVERLAY_ID)
+        SyncedRoomRules.clearMatch()
         previous?.let { DiplomacyNative.restoreMatchState() }
     }
 
-    fun setClient(value: Client?) = synchronized(lock) {
-        client = value
-        syncNativeRules()
-        io.github.rwpp.api.extension.DiplomacySelection.report = value?.let { _ -> { unit ->
-            DiplomacyProtocol.request(DiplomacyCodec.encodeRequest(DiplomacyRequest(DiplomacyOp.SELECT_UNIT, 0, 0, 0, unit?.id ?: 0L, null)))
-        } }
-    }
+    fun hostOrNull(): Host? = host
 
-    fun hostOrNull(): Host? = synchronized(lock) { host }
+    fun isHost(): Boolean = host != null
 
-    fun clientOrNull(): Client? = synchronized(lock) { client }
-
-    fun isHost(): Boolean = synchronized(lock) { host != null }
-
-    /** Both endpoints expose the same map for UI checks. */
     fun hostGrid(): TerritoryGrid? = hostOrNull()?.grid
 
-    /** Ceasefire predicate used by build and movement checks on every peer. */
+    /** Ceasefire predicate used by build (and optional passage) checks. */
     fun blocksFor(viewer: Int): (Int) -> Boolean = { owner ->
         owner >= 0 && owner != viewer && DiplomacyRelations.ceaseFire(viewer, owner)
-    }
-
-    /** Publishes the host's own no-build rectangles; guests derive them from the decoded grid. */
-    private fun publishHighlights(viewer: Int?) {
-        val current = grid.value ?: return
-        val team = viewer ?: localTeamId()
-        val blocks = blocksFor(team)
-        val rectangles = ArrayList<io.github.rwpp.api.extension.WorldHighlight>()
-        for (row in 0 until current.rows) for (column in 0 until current.columns) {
-            if (!blocks(current.ownerAt(column, row))) continue
-            val left = column * current.cellSize
-            val top = row * current.cellSize
-            val right = left + current.cellSize
-            val bottom = top + current.cellSize
-            if (rectangles.size > 0 && rectangles.last().top == top && rectangles.last().right == left) {
-                val last = rectangles.removeAt(rectangles.size - 1)
-                rectangles += last.copy(right = right)
-            } else {
-                rectangles += io.github.rwpp.api.extension.WorldHighlight(left, top, right, bottom)
-            }
-        }
-        io.github.rwpp.api.extension.TerritoryHighlights.publish(rectangles.take(4_096))
     }
 
     internal class Host(
         val game: Game,
     ) {
-        private val selectedTarget = HashMap<Int, Pair<Long, Int>>()
+        private val mapLensByTeam = HashMap<Int, Boolean>()
         private val handoverOpen = HashSet<Int>()
-        private val sentSnapshot = java.util.WeakHashMap<Connection, Long>()
-        private val sentTerritory = java.util.WeakHashMap<Connection, Int>()
+        private val pageByTeam = HashMap<Int, Int>()
+
         val session = DiplomacySession(
             tick = { GameEngine.getInstance()?.simulationTick?.toLong() ?: 0L },
             players = DiplomacyNative::players,
@@ -190,104 +150,487 @@ internal object DiplomacyRuntime {
             isAi = DiplomacyNative::isAi,
             sandbox = { game.state.sandbox },
             hasUnitsInArea = DiplomacyNative::hasUnitsInArea,
+            powerEvaluator = DiplomacyNative::powerScore,
+            powerEvaluatorAll = DiplomacyNative::powerScoresAll,
         )
         val grid = DiplomacyNative.newGrid()
+
         private var lastRevision = Long.MIN_VALUE
         private var lastGridHash = 0
+        private var lastRulesPacts: List<PactChange>? = null
+        private var lastRulesBlockPassage: Boolean? = null
+        private var lastRulesGridHash = 0
+        @Volatile
+        private var territoryDirty = true
         private var nextPublishTick = 0L
+        private var nextFallbackTerritoryTick = 0L
         private var nextTributeTick = 0L
-        private var lastRules: io.github.rwpp.api.game.RwppRoomRules? = null
-        private val reportedSelection = HashMap<Int, WorldRect>()
-        private val pageByTeam = HashMap<Int, Int>()
+        private var nextPowerTick = 0L
+        private var nextAiTick = 0L
+        private var nextTimerTick = 0L
+
+        fun markTerritoryDirty() {
+            territoryDirty = true
+        }
+
+        private fun isMapLensEnabled(team: Int): Boolean = mapLensByTeam[team] ?: true
+
         fun forgetPlayer(team: Int) {
-            selectedTarget.remove(team)
+            mapLensByTeam.remove(team)
             handoverOpen.remove(team)
             pageByTeam.remove(team)
-            reportedSelection.remove(team)
         }
 
         fun rulesChanged() {
-            lastRules = DiplomacyNative.rulesOf(game.gameRoom)
-            session.updateRules(DiplomacyNative.diplomacyRules(lastRules!!))
+            session.updateRules(DiplomacyLobbyConfig.rules)
             publishNow(force = true)
         }
 
-        /** Picks up lobby rule edits made through the room UI while the host is attached. */
-        fun syncRules() {
-            val current = DiplomacyNative.rulesOf(game.gameRoom)
-            if (lastRules == null) {
-                rulesChanged()
-                return
-            }
-            if (current == lastRules) return
-            lastRules = current
-            session.updateRules(DiplomacyNative.diplomacyRules(current))
-            publishNow(force = true)
+        fun onTeamSelectionChanged(teamId: Int) {
+            val base = displayed.value ?: return
+            publishSurfaceFor(teamId, base)
+            publishBoards()
         }
+
+        private fun teamName(id: Int): String = Team.getTeam(id)?.name.orEmpty().ifBlank { "#$id" }.take(28)
 
         fun publishNow(force: Boolean = false) {
-            val snapshot = session.snapshot(localTeamId())
-            if (!force && snapshot.revision == lastRevision && lastRevision != Long.MIN_VALUE) return
-            lastRevision = snapshot.revision
-            DiplomacyRuntime.publish(snapshot)
-            publishBoards()
-            val network = GameEngine.getInstance()?.networkEngine ?: return
-            if (!network.isServer) return
-            for (peer in network.connections.filterIsInstance<Connection>()) {
-                if (!peer.connected || peer.player == null) continue
-                val viewer = peer.player?.teamId ?: continue
-                if (sentSnapshot[peer] == snapshot.revision) continue
-                val bytes = try {
-                    DiplomacyCodec.encodeSnapshot(session.snapshot(viewer))
-                } catch (failure: Throwable) {
-                    log.warn("Could not encode diplomacy snapshot for ${peer.player?.name}", failure)
-                    continue
-                }
-                if (DiplomacyProtocol.sendSnapshot(peer, bytes)) sentSnapshot[peer] = snapshot.revision
+            val baseSnapshot = session.snapshot(localTeamId())
+            val previousPacts = displayed.value?.pacts
+            if (!force && baseSnapshot.revision == lastRevision && lastRevision != Long.MIN_VALUE) return
+            lastRevision = baseSnapshot.revision
+            displayed.value = baseSnapshot
+            DiplomacyRelations.replace(baseSnapshot.pacts)
+            if (previousPacts != null && previousPacts != baseSnapshot.pacts) {
+                refreshTerritory(force = true)
             }
+            publishAllSurfaces(baseSnapshot)
+            val rulesDirty = lastRulesPacts != baseSnapshot.pacts ||
+                lastRulesBlockPassage != baseSnapshot.rules.blockPassage ||
+                lastRulesGridHash != lastGridHash
+            if (rulesDirty) {
+                lastRulesPacts = baseSnapshot.pacts
+                lastRulesBlockPassage = baseSnapshot.rules.blockPassage
+                lastRulesGridHash = lastGridHash
+                publishAllOverlays(baseSnapshot)
+                publishAllSyncedRules(baseSnapshot)
+            }
+            publishBoards()
+        }
+
+        private fun humanRecipients(): List<Int> {
+            val ids = LinkedHashSet<Int>()
+            val local = localTeamId()
+            if (local >= 0) ids += local
+            for (player in game.gameRoom.getPlayers()) {
+                if (!DiplomacyNative.isAi(player.teamId)) ids += player.teamId
+            }
+            return ids.toList()
+        }
+
+        private fun publishAllSurfaces(baseSnapshot: DiplomacySnapshot) {
+            val handle = synchronized(lock) { surfaceHandle } ?: return
+            val recipients = humanRecipients()
+            if (recipients.isEmpty()) return
+            val snapshotsByViewer = session.snapshotsForViewers(recipients)
+            val names = HashMap<Int, String>(baseSnapshot.players.size * 2)
+            val colors = HashMap<Int, Int>(baseSnapshot.players.size * 2)
+            for (id in baseSnapshot.players) {
+                val team = DiplomacyNative.team(id)
+                names[id] = team?.name?.takeIf { it.isNotBlank() } ?: "#$id"
+                colors[id] = DiplomacyNative.teamColorArgb(id)
+            }
+            val sharedCtx = DiplomacySurfaceBuilder.prepareSharedContext(
+                snapshot = baseSnapshot,
+                names = names,
+                colors = colors,
+                defeated = DiplomacyNative::defeated,
+                isAi = DiplomacyNative::isAi,
+            )
+            for (viewer in recipients) {
+                val viewerSnap = snapshotsByViewer[viewer] ?: continue
+                val sel = SelectionObserver.forTeam(viewer)
+                val extUnitId = sel.primaryExternalUnitId.takeIf { it > 0L }
+                val extTeam = extUnitId?.let { targetTeam(viewer, it) }
+                val state = DiplomacySurfaceBuilder.buildWithContext(
+                    ctx = sharedCtx,
+                    snapshot = viewerSnap,
+                    viewer = viewer,
+                    selectedExternalUnitId = if (extTeam != null) extUnitId else null,
+                    selectedExternalTeam = extTeam,
+                    ownedSelectedCount = sel.ownedUnitCount,
+                    hasHandoverAi = session.hasHandoverAi(viewer),
+                    mapLensEnabled = isMapLensEnabled(viewer),
+                )
+                handle.publish(state, viewer)
+            }
+        }
+
+        private fun publishSurfaceFor(viewer: Int, baseSnapshot: DiplomacySnapshot) {
+            val handle = synchronized(lock) { surfaceHandle } ?: return
+            val viewerSnapshot = session.snapshot(viewer)
+            val names = HashMap<Int, String>(baseSnapshot.players.size)
+            val colors = HashMap<Int, Int>(baseSnapshot.players.size)
+            for (id in viewerSnapshot.players) {
+                val team = DiplomacyNative.team(id)
+                names[id] = team?.name?.takeIf { it.isNotBlank() } ?: "#$id"
+                colors[id] = DiplomacyNative.teamColorArgb(id)
+            }
+            val sel = SelectionObserver.forTeam(viewer)
+            val extUnitId = sel.primaryExternalUnitId.takeIf { it > 0L }
+            val extTeam = extUnitId?.let { targetTeam(viewer, it) }
+            val state = DiplomacySurfaceBuilder.build(
+                snapshot = viewerSnapshot,
+                viewer = viewer,
+                names = names,
+                colors = colors,
+                defeated = DiplomacyNative::defeated,
+                isAi = DiplomacyNative::isAi,
+                selectedExternalUnitId = if (extTeam != null) extUnitId else null,
+                selectedExternalTeam = extTeam,
+                ownedSelectedCount = sel.ownedUnitCount,
+                hasHandoverAi = session.hasHandoverAi(viewer),
+                mapLensEnabled = isMapLensEnabled(viewer),
+            )
+            handle.publish(state, viewer)
+        }
+
+        private fun publishAllOverlays(baseSnapshot: DiplomacySnapshot) {
+            val current = DiplomacyRuntime.grid.value ?: return
+            TerritoryHighlights.publish(emptyList())
+            val blocByTeam = DiplomacySurfaceBuilder.allianceBlocMap(baseSnapshot.players, baseSnapshot.pacts)
+            val sharedLensCache = buildSharedLensOverlay(current, blocByTeam)
+            val sharedPublicLayer = MapOverlayLayer(
+                areas = sharedLensCache.tintAreas.take(4_096),
+                borders = sharedLensCache.borders,
+                minimapGrid = sharedLensCache.minimapGrid,
+            )
+            // Publish the shared alliance-lens layer once as public; players with lens ON and no
+            // personal ceasefire no-build areas reuse this shared layer with zero per-viewer work!
+            MapOverlays.publishForTeam(OVERLAY_ID, sharedPublicLayer, teamId = null)
+
+            val ceasefireTeams = HashSet<Int>(baseSnapshot.pacts.size * 2)
+            for (p in baseSnapshot.pacts) {
+                if (p.level == PactLevel.NON_AGGRESSION) {
+                    ceasefireTeams += p.left
+                    ceasefireTeams += p.right
+                }
+            }
+            for (viewer in humanRecipients()) {
+                if (isMapLensEnabled(viewer) && viewer !in ceasefireTeams) {
+                    MapOverlays.publishForTeam(OVERLAY_ID, null, viewer)
+                } else {
+                    publishOverlayFor(viewer, baseSnapshot, current, blocByTeam, sharedLensCache)
+                }
+            }
+        }
+
+        private class SharedLensData(
+            val tintAreas: List<WorldAreaOverlay>,
+            val borders: List<WorldBorderSegment>,
+            val minimapGrid: MinimapGridOverlay,
+        )
+
+        private fun buildSharedLensOverlay(
+            current: TerritoryGrid,
+            blocByTeam: Map<Int, Int>,
+        ): SharedLensData {
+            val cols = current.columns
+            val rows = current.rows
+            val owners = current.backingOwners
+            val cellSize = current.cellSize
+
+            val ownerToBloc = IntArray(256) { -1 }
+            val ownerToRgb = IntArray(256)
+            val ownerToMinimapArgb = IntArray(256)
+            for (encoded in 1..255) {
+                val owner = encoded - 1
+                val bloc = blocByTeam[owner] ?: owner
+                val rgb = DiplomacyNative.teamColorArgb(bloc)
+                ownerToBloc[encoded] = bloc
+                ownerToRgb[encoded] = rgb
+                ownerToMinimapArgb[encoded] = (rgb and 0x00FFFFFF) or 0x58000000
+            }
+
+            // Build minimap pixel array + 2D-merged world tint rectangles (collapses ~3,000 row strips into ~150-300 rects).
+            class ActiveStrip(val startCol: Int, val endCol: Int, val bloc: Int, val colorRgb: Int, val topRow: Int, var bottomRow: Int)
+            val colors = IntArray(cols * rows)
+            val completed = ArrayList<WorldAreaOverlay>(256)
+            var prevActive = HashMap<Long, ActiveStrip>(64)
+            var nextActive = HashMap<Long, ActiveStrip>(64)
+            fun stripKey(startCol: Int, endCol: Int, bloc: Int): Long =
+                ((bloc.toLong() and 0xFFFFFL) shl 40) or ((startCol.toLong() and 0xFFFFFL) shl 20) or (endCol.toLong() and 0xFFFFFL)
+
+            for (row in 0 until rows) {
+                val rowBase = row * cols
+                nextActive.clear()
+                var col = 0
+                while (col < cols) {
+                    val enc = owners[rowBase + col].toInt() and 0xFF
+                    val bloc = ownerToBloc[enc]
+                    if (bloc < 0) {
+                        col++
+                        continue
+                    }
+                    val rgb = ownerToRgb[enc]
+                    val mmArgb = ownerToMinimapArgb[enc]
+                    val startCol = col
+                    colors[rowBase + col] = mmArgb
+                    col++
+                    while (col < cols) {
+                        val nextEnc = owners[rowBase + col].toInt() and 0xFF
+                        if (ownerToBloc[nextEnc] != bloc) break
+                        colors[rowBase + col] = mmArgb
+                        col++
+                    }
+                    val key = stripKey(startCol, col, bloc)
+                    val existing = prevActive.remove(key)
+                    if (existing != null) {
+                        existing.bottomRow = row + 1
+                        nextActive[key] = existing
+                    } else {
+                        nextActive[key] = ActiveStrip(startCol, col, bloc, rgb, row, row + 1)
+                    }
+                }
+                for (finished in prevActive.values) {
+                    if (completed.size < 2_048) {
+                        completed += WorldAreaOverlay(
+                            finished.startCol * cellSize,
+                            finished.topRow * cellSize,
+                            finished.endCol * cellSize,
+                            finished.bottomRow * cellSize,
+                            finished.colorRgb,
+                            alpha = 0.08f,
+                            onlyWhenPlacing = false,
+                        )
+                    }
+                }
+                val swap = prevActive
+                prevActive = nextActive
+                nextActive = swap
+            }
+            for (finished in prevActive.values) {
+                if (completed.size < 2_048) {
+                    completed += WorldAreaOverlay(
+                        finished.startCol * cellSize,
+                        finished.topRow * cellSize,
+                        finished.endCol * cellSize,
+                        finished.bottomRow * cellSize,
+                        finished.colorRgb,
+                        alpha = 0.08f,
+                        onlyWhenPlacing = false,
+                    )
+                }
+            }
+
+            fun blocOf(owner: Int): Int = if (owner < 0) -1 else (blocByTeam[owner] ?: owner)
+            val borders = DiplomacyNative.extractBorderSegments(
+                grid = current,
+                includeOwner = { it >= 0 },
+                colorForGroup = { bloc -> (DiplomacyNative.teamColorArgb(bloc) and 0x00FFFFFF) or 0xDD000000.toInt() },
+                groupOf = ::blocOf,
+                onlyWhenPlacing = false,
+            )
+
+            val minimapGrid = MinimapGridOverlay(cellSize, cols, rows, colors, worldAlpha = 0f)
+            return SharedLensData(completed, borders, minimapGrid)
+        }
+
+        private fun publishOverlayFor(
+            viewer: Int,
+            baseSnapshot: DiplomacySnapshot,
+            current: TerritoryGrid,
+            blocByTeam: Map<Int, Int>,
+            sharedLens: SharedLensData?,
+        ) {
+            val cols = current.columns
+            val rows = current.rows
+            val owners = current.backingOwners
+            val cellSize = current.cellSize
+            val blockedOwner = BooleanArray(256)
+            var anyBlocked = false
+            for (encoded in 1..255) {
+                val owner = encoded - 1
+                if (owner != viewer && DiplomacyRelations.ceaseFire(viewer, owner)) {
+                    blockedOwner[encoded] = true
+                    anyBlocked = true
+                }
+            }
+
+            val areas = ArrayList<WorldAreaOverlay>(64)
+            if (anyBlocked) {
+                for (row in 0 until rows) {
+                    val rowBase = row * cols
+                    val top = row * cellSize
+                    val bottom = top + cellSize
+                    var col = 0
+                    while (col < cols) {
+                        if (!blockedOwner[owners[rowBase + col].toInt() and 0xFF]) {
+                            col++
+                            continue
+                        }
+                        val startCol = col
+                        col++
+                        while (col < cols && blockedOwner[owners[rowBase + col].toInt() and 0xFF]) col++
+                        areas += WorldAreaOverlay(startCol * cellSize, top, col * cellSize, bottom, 0xffffd400.toInt(), alpha = 0.22f, onlyWhenPlacing = true)
+                    }
+                }
+            }
+
+            val lensOn = isMapLensEnabled(viewer)
+            if (lensOn && areas.isEmpty()) {
+                // Identical to the public shared alliance-lens layer; clear private override.
+                MapOverlays.publishForTeam(OVERLAY_ID, null, viewer)
+                return
+            }
+
+            val lens = if (lensOn) sharedLens ?: buildSharedLensOverlay(current, blocByTeam) else null
+            if (lens != null) {
+                val remaining = (4_096 - areas.size).coerceAtLeast(0)
+                if (remaining > 0) areas.addAll(lens.tintAreas.take(remaining))
+            }
+
+            fun blocOf(owner: Int): Int = if (owner < 0) -1 else (blocByTeam[owner] ?: owner)
+            val borders = if (lens != null) {
+                lens.borders
+            } else if (!anyBlocked) {
+                emptyList()
+            } else {
+                DiplomacyNative.extractBorderSegments(
+                    grid = current,
+                    includeOwner = { it in 0..254 && blockedOwner[it + 1] },
+                    colorForGroup = { bloc -> (DiplomacyNative.teamColorArgb(bloc) and 0x00FFFFFF) or 0xDD000000.toInt() },
+                    groupOf = ::blocOf,
+                    onlyWhenPlacing = !baseSnapshot.rules.blockPassage,
+                )
+            }
+
+            MapOverlays.publishForTeam(
+                OVERLAY_ID,
+                MapOverlayLayer(
+                    areas = areas.take(4_096),
+                    borders = borders,
+                    minimapGrid = lens?.minimapGrid,
+                ),
+                viewer,
+            )
+        }
+
+        private fun publishAllSyncedRules(baseSnapshot: DiplomacySnapshot) {
+            val ceasefirePairs = ArrayList<Pair<Int, Int>>()
+            val teamsWithCeasefire = HashSet<Int>()
+            for (p in baseSnapshot.pacts) {
+                if (p.level == PactLevel.NON_AGGRESSION) {
+                    ceasefirePairs += p.left to p.right
+                    teamsWithCeasefire += p.left
+                    teamsWithCeasefire += p.right
+                }
+            }
+            val current = DiplomacyRuntime.grid.value
+            val blockPassage = baseSnapshot.rules.blockPassage
+            val gridsByTeam = HashMap<Int, SyncedAreaGrid?>(teamsWithCeasefire.size * 2)
+            if (current != null && teamsWithCeasefire.isNotEmpty()) {
+                val owners = current.backingOwners
+                val total = owners.size
+                val blockedOwner = BooleanArray(256)
+                for (teamId in teamsWithCeasefire) {
+                    blockedOwner.fill(false)
+                    for (encoded in 1..255) {
+                        val owner = encoded - 1
+                        if (owner != teamId && DiplomacyRelations.ceaseFire(teamId, owner)) {
+                            blockedOwner[encoded] = true
+                        }
+                    }
+                    val mask = ByteArray(total)
+                    var anyBlocked = false
+                    for (i in 0 until total) {
+                        if (blockedOwner[owners[i].toInt() and 0xFF]) {
+                            mask[i] = 1
+                            anyBlocked = true
+                        }
+                    }
+                    if (anyBlocked) {
+                        gridsByTeam[teamId] = SyncedAreaGrid(current.cellSize, current.columns, current.rows, mask, blockPassage)
+                    }
+                }
+            }
+            SyncedRoomRules.publishBatch(ceasefirePairs, gridsByTeam)
         }
 
         private fun publishBoards() {
             val actions = synchronized(lock) { feature } ?: return
             val players = game.gameRoom.getPlayers()
             val names = players.associate { it.teamId to (it.name ?: "#${it.teamId}") }
-            val ids = names.keys.toList()
+            val snapshotsByViewer = session.snapshotsForViewers(players.map { it.teamId })
             for (player in players) {
                 val id = player.teamId
-                val snapshot = session.snapshot(id)
-                val target = currentTarget(id)
-                actions.publish(diplomacyBoard(snapshot, id, names, target?.second, diplomacyOffers(id, ids),
-                    pageByTeam[id] ?: 0, id in handoverOpen, DiplomacyNative::defeated, session.hasHandoverAi(id), target?.first), player)
+                val snapshot = snapshotsByViewer[id] ?: continue
+                val sel = SelectionObserver.forTeam(id)
+                val extUnitId = sel.primaryExternalUnitId.takeIf { it > 0L }
+                val extTeam = extUnitId?.let { targetTeam(id, it) }
+                val allowed = if (extTeam != null) diplomacyOffers(id, listOf(extTeam)) else emptyMap()
+                actions.publish(
+                    diplomacyBoard(
+                        snapshot, id, names, extTeam, allowed,
+                        pageByTeam[id] ?: 0, id in handoverOpen, DiplomacyNative::defeated,
+                        session.hasHandoverAi(id), if (extTeam != null) extUnitId else null,
+                    ),
+                    player,
+                )
             }
         }
 
         private fun targetTeam(actor: Int, id: Long): Int? {
-            if (id <= 0) return null
+            if (id <= 0L) return null
             val viewer = Team.getTeam(actor) ?: return null
-            val unit = com.corrodinggames.rts.gameFramework.GameObject.getUnitFromId(id, true) ?: return null
+            val unit = GameObject.getUnitFromId(id, true) ?: return null
             val team = unit.team ?: return null
             return team.teamId.takeIf { !unit.dead && team !== viewer && it >= 0 && !team.isSpectator() && unit.isVisibleToTeam(viewer) }
         }
 
-        private fun currentTarget(actor: Int): Pair<Long, Int>? = selectedTarget[actor]?.takeIf { targetTeam(actor, it.first) == it.second }
-
-        fun selectUnit(actor: Int, id: Long) {
-            val target = targetTeam(actor, id)
-            if (target == null) selectedTarget.remove(actor) else {
-                selectedTarget[actor] = id to target
-                handoverOpen.remove(actor)
-                pageByTeam.remove(actor)
-            }
-            publishBoards()
+        private fun formatChatMessage(key: String, status: String, peer: String): Triple<String, String, Int> {
+            val messages = Rwml.get().ui().messages()
+            val title = messages.text("rwpp.diplomacy.hud.actions")
+            val subject = messages.text(key)
+            val state = messages.text("rwpp.diplomacy.status.$status")
+            val color = when (status) {
+                "failed", "declined" -> 0xffff8994
+                "pending", "incoming" -> 0xffffd76f
+                "accepted" -> 0xff90f0a6
+                else -> when (key.substringAfterLast('.')) {
+                    "war", "warNotice" -> 0xffff8994
+                    "focus", "focusTarget" -> 0xffff9f68
+                    "freeze" -> 0xffa3d8ff
+                    "unfreeze" -> 0xffffcc88
+                    "transferArea", "handoverAi", "territory" -> 0xff8dbbff
+                    "sharedControl" -> 0xff82eaff
+                    "economy", "tribute" -> 0xffb9ee78
+                    else -> 0xffe3eefb
+                }
+            }.toInt()
+            val body = if (peer.isBlank()) "$subject: $state" else "$subject: $state · $peer"
+            return Triple(title, body, color)
         }
 
         private fun record(team: Int, other: Int, key: String, status: String) {
             val recipient = Team.getTeam(team)?.takeUnless { DiplomacyNative.isAi(team) } ?: return
             val peer = Team.getTeam(other)?.name.orEmpty().take(48)
-            val gameRoom = game.gameRoom
-            if (recipient === gameRoom.localPlayer) DiplomacyProtocol.showChat(game, key, status, peer)
-            else GameEngine.getInstance().networkEngine.getConnectionForTeam(recipient)?.let {
-                DiplomacyProtocol.sendChat(it, key, status, peer)
+            val (title, body, color) = formatChatMessage(key, status, peer)
+            game.gameRoom.sendMessageToPlayer(recipient, title, body, color)
+        }
+
+        private fun broadcastChat(key: String, status: String, label: String) {
+            val (title, body, color) = formatChatMessage(key, status, label)
+            val room = game.gameRoom
+            val delivered = HashSet<Int>()
+            for (player in room.getPlayers()) {
+                if (DiplomacyNative.isAi(player.teamId)) continue
+                room.sendMessageToPlayer(player, title, body, color)
+                delivered += player.teamId
+            }
+            val local = room.localPlayer
+            if (local == null || local.teamId !in delivered) {
+                room.sendMessageToPlayer(null, title, body, color)
             }
         }
 
@@ -317,75 +660,105 @@ internal object DiplomacyRuntime {
             if (target >= 0 && !DiplomacyNative.isAi(target)) record(target, actor, "rwpp.diplomacy.action.$key", "completed")
         }
 
-        /** Applies one board action sent by [player] through the room feature channel. */
+        private fun declareWarWithNotice(actor: Int, target: Int): Result<Unit> = session.declareWar(actor, target).map { immediate ->
+            if (immediate) {
+                broadcastChat("rwpp.diplomacy.action.war", "completed", "${teamName(actor)} → ${teamName(target)}")
+            } else {
+                broadcastChat(
+                    "rwpp.diplomacy.action.warNotice",
+                    "pending",
+                    "${teamName(actor)} → ${teamName(target)} (${session.rules.warNoticeSeconds}s)",
+                )
+            }
+        }
+
+        /** Handles actions originating from local host UI or remote guests via [ExtensionSurfaces]. */
+        fun onSurfaceAction(actor: Int, action: String) {
+            if (action == "toggle_lens") {
+                mapLensByTeam[actor] = !isMapLensEnabled(actor)
+                val base = displayed.value ?: return
+                val current = DiplomacyRuntime.grid.value
+                if (current != null) {
+                    val blocByTeam = DiplomacySurfaceBuilder.allianceBlocMap(base.players, base.pacts)
+                    publishOverlayFor(actor, base, current, blocByTeam, sharedLens = null)
+                }
+                publishSurfaceFor(actor, base)
+                return
+            }
+            val parts = action.split('_')
+            val head = parts.firstOrNull() ?: return
+            val target = parts.getOrNull(1)?.toIntOrNull() ?: -1
+            val offerId = parts.getOrNull(1)?.toLongOrNull() ?: 0L
+            val result = when (head) {
+                "accept", "reject" -> resolve(actor, offerId, head == "accept")
+                "ally" -> propose(actor, target, OfferKind.ALLIANCE)
+                "na" -> propose(actor, target, OfferKind.NON_AGGRESSION)
+                "vassal" -> propose(actor, target, OfferKind.VASSALAGE, 25)
+                "econ10" -> complete(actor, target, "economy", session.sendCredits(actor, target, 10))
+                "econ25" -> complete(actor, target, "economy", session.sendCredits(actor, target, 25))
+                "shared" -> propose(actor, target, OfferKind.SHARED_CONTROL)
+                "war" -> declareWarWithNotice(actor, target)
+                "freeze", "unfreeze" -> complete(actor, target, head, session.setFrozen(actor, target, head == "freeze"))
+                "focus" -> session.setFocusTarget(actor, target).map {
+                    broadcastChat("rwpp.diplomacy.action.focusTarget", "completed", "${teamName(actor)} → ${teamName(target)}")
+                }
+                "unfocus" -> session.setFocusTarget(actor, -1)
+                "transfer" -> {
+                    val area = boxedSelection(actor)
+                    when {
+                        area == null -> Result.failure(MissingSelection())
+                        DiplomacyNative.defeated(target) && session.lordOf(target) != actor ->
+                            propose(actor, target, OfferKind.TERRITORY_TRANSFER, 25, area)
+                        else -> complete(actor, target, "transferArea", session.transferArea(actor, target, area))
+                    }
+                }
+                "ai" -> {
+                    val area = boxedSelection(actor)
+                    if (area == null) Result.failure(MissingSelection())
+                    else session.transferAreaToNewAi(actor, area).map {
+                        record(actor, it, "rwpp.diplomacy.action.handoverAi", "completed")
+                    }
+                }
+                else -> return
+            }
+            result.onFailure {
+                record(actor, target, "rwpp.diplomacy.status.operation", if (it is MissingSelection) "selectUnits" else "failed")
+                log.info("Diplomacy surface action $action rejected for team $actor: ${it.message}")
+            }
+            publishNow(force = true)
+        }
+
+        /** Legacy board action handler retained for older RWPP clients. */
         fun onBoardAction(player: Team, action: String) {
             val actor = player.teamId
             val parts = action.split('_')
             val head = parts.firstOrNull()
             val target = parts.getOrNull(1)?.toIntOrNull() ?: -1
-            val offerId = if (head == "accept" || head == "reject") {
-                parts.getOrNull(1)?.toLongOrNull() ?: 0L
-            } else 0L
             if (head == "handover" || head == "diplomacy") {
-                selectedTarget.remove(actor)
                 pageByTeam.remove(actor)
                 if (head == "handover") handoverOpen += actor else handoverOpen -= actor
                 publishNow(force = true)
                 return
-            }
-            when (head) {
-                "ally", "na", "vassal", "econ", "shared", "war", "freeze", "unfreeze" -> {
-                    val selected = currentTarget(actor) ?: return
-                    if (selected.second != target || parts.getOrNull(2)?.toLongOrNull() != selected.first) return
-                }
             }
             if (head == "page") {
                 if (target >= 0) pageByTeam[actor] = target else pageByTeam.remove(actor)
                 publishNow(force = true)
                 return
             }
-            val result = when (head) {
-                "accept", "reject" -> resolve(actor, offerId, head == "accept")
-                "ally" -> propose(actor, target, OfferKind.ALLIANCE)
-                "na" -> propose(actor, target, OfferKind.NON_AGGRESSION)
-                "vassal" -> propose(actor, target, OfferKind.VASSALAGE, 25)
-                "econ" -> complete(actor, target, "economy", session.sendCredits(actor, target))
-                "shared" -> propose(actor, target, OfferKind.SHARED_CONTROL)
-                "transfer" -> {
-                    val area = boxedSelection(actor)
-                    when {
-                        area == null -> Result.failure(MissingSelection())
-                        DiplomacyNative.defeated(target) && session.lordOf(target) != actor -> propose(actor, target, OfferKind.TERRITORY_TRANSFER, 25, area)
-                        else -> complete(actor, target, "transferArea", session.transferArea(actor, target, area))
-                    }
-                }
-                "war" -> complete(actor, target, "war", session.declareWar(actor, target))
-                "freeze", "unfreeze" -> complete(actor, target, head, session.setFrozen(actor, target, head == "freeze"))
-                "ai" -> {
-                    val area = boxedSelection(actor)
-                    if (area == null) Result.failure(MissingSelection())
-                    else session.transferAreaToNewAi(actor, area).map { record(actor, it, "rwpp.diplomacy.action.handoverAi", "completed") }
-                }
-                else -> return
-            }
-            result.onFailure {
-                record(actor, target, "rwpp.diplomacy.status.operation", if (it is MissingSelection) "selectUnits" else "failed")
-                log.info("Diplomacy board action $action rejected for team $actor: ${it.message}")
-            }
-            publishNow(force = true)
+            val normalized = if (head == "econ") "econ10_$target" else "${head}_$target"
+            onSurfaceAction(actor, normalized)
         }
 
         private class MissingSelection : IllegalArgumentException("No selected units")
 
-        /**
-         * The area the acting player boxed: live selection for the host itself, or the rectangle
-         * its client reported. The host never reads the guest's local selection directly.
-         */
         private fun boxedSelection(actor: Int): WorldRect? {
-            val reported = reportedSelection[actor]
-            if (reported != null && actor != localTeamId()) return reported
-            val engine = GameEngine.getInstance() ?: return reported
-            val selected = engine.interfaceEngine?.selectedUnits ?: return reported
+            val sel = SelectionObserver.forTeam(actor)
+            if (sel.hasOwnedBounds) {
+                return WorldRect(sel.ownedLeft, sel.ownedTop, sel.ownedRight, sel.ownedBottom)
+            }
+            if (actor != localTeamId()) return null
+            val engine = GameEngine.getInstance() ?: return null
+            val selected = engine.interfaceEngine?.selectedUnits ?: return null
             var left = Float.MAX_VALUE
             var top = Float.MAX_VALUE
             var right = -Float.MAX_VALUE
@@ -398,12 +771,9 @@ internal object DiplomacyRuntime {
                 right = maxOf(right, unit.x)
                 bottom = maxOf(bottom, unit.y)
             }
-            if (left > right || top > bottom) return reported
-            // Expand to a usable area; a single point would be rejected as an empty rectangle.
+            if (left > right || top > bottom) return null
             return WorldRect(left - 32f, top - 32f, right + 32f, bottom + 32f)
         }
-
-        fun publishForFeature() = publishNow(force = true)
 
         private fun diplomacyOffers(viewer: Int, ids: List<Int>): Map<Int, Set<OfferKind>> =
             ids.associateWith { other ->
@@ -418,194 +788,64 @@ internal object DiplomacyRuntime {
         fun blocksCommand(command: CommandControllerCommand): Boolean =
             command.team?.let { isFrozen(it.teamId) } == true || command.player?.let { isFrozen(it.teamId) } == true
 
-        fun syncPeer(connection: Connection) {
-            val viewer = connection.player?.teamId ?: return
-            runCatching { DiplomacyCodec.encodeSnapshot(session.snapshot(viewer)) }
-                .onSuccess {
-                    if (DiplomacyProtocol.sendSnapshot(connection, it)) {
-                        sentSnapshot[connection] = session.snapshot(viewer).revision
-                    }
-                }
-                .onFailure { log.warn("Could not send the initial diplomacy snapshot", it) }
-            runCatching { enumerateTerritory() }.onSuccess { (bytes, hash) ->
-                lastGridHash = hash
-                if (DiplomacyProtocol.sendTerritory(connection, bytes)) sentTerritory[connection] = hash
-            }
-            publishBoards()
-        }
-
-        /** Retries snapshots and grids for peers whose capability negotiation finished late. */
-        fun resendPending() {
-            val network = GameEngine.getInstance()?.networkEngine ?: return
-            if (!network.isServer) return
-            val now = GameEngine.getInstance()?.simulationTick?.toLong() ?: 0L
-            if (now % 20L != 0L) return
-            val bytes = runCatching { encodeGrid(grid) }.getOrNull() ?: return
-            val hash = bytes.contentHashCode()
-            for (peer in network.connections.filterIsInstance<Connection>()) {
-                if (!peer.connected || peer.player == null) continue
-                val viewer = peer.player?.teamId ?: continue
-                val revision = session.snapshot(viewer).revision
-                if (sentSnapshot[peer] != revision) {
-                    runCatching { DiplomacyCodec.encodeSnapshot(session.snapshot(viewer)) }.onSuccess {
-                        if (DiplomacyProtocol.sendSnapshot(peer, it)) sentSnapshot[peer] = revision
-                    }
-                }
-                if (sentTerritory[peer] != hash) {
-                    if (DiplomacyProtocol.sendTerritory(peer, bytes)) sentTerritory[peer] = hash
-                }
-            }
-        }
-
-            /** Automatic tribute: a vassal hands its configured income share to the lord periodically. */
-        fun collectTributes() {
+        fun tickPeriodic() {
             val engine = GameEngine.getInstance() ?: return
             val tick = engine.simulationTick.toLong()
-            if (tick < nextTributeTick) return
-            nextTributeTick = tick + 600L
-            if (session.collectVassalTributes() > 0) publishNow(force = true)
-        }
-
-    fun onRequest(connection: Connection?, bytes: ByteArray) {
-            if (connection == null) return
-            val network = GameEngine.getInstance()?.networkEngine ?: return
-            if (!network.isServer) return
-            val peer = connection
-            if (!peer.connected || peer.player == null) return
-            val actor = peer.player?.teamId ?: return
-            val request = runCatching { DiplomacyCodec.decodeRequest(bytes) }
-                .onFailure { log.warn("Rejected malformed diplomacy request", it) }
-                .getOrNull() ?: return
-            if (request.op == DiplomacyOp.REQUEST_SYNC) {
-                runCatching { DiplomacyCodec.encodeSnapshot(session.snapshot(actor)) }.onSuccess {
-                    if (DiplomacyProtocol.sendSnapshot(connection, it)) {
-                        sentSnapshot[connection] = session.snapshot(actor).revision
+            if (tick >= nextTimerTick) {
+                nextTimerTick = tick + 20L
+                val startedWars = session.tickTimers()
+                for ((a, b) in startedWars) {
+                    broadcastChat("rwpp.diplomacy.action.war", "completed", "${teamName(a)} ↔ ${teamName(b)}")
+                }
+                if (startedWars.isNotEmpty() || session.snapshot(localTeamId()).warNotices.isNotEmpty()) {
+                    publishNow(force = true)
+                }
+            }
+            if (tick >= nextPowerTick) {
+                nextPowerTick = tick + 300L
+                if (session.refreshPowerScores()) publishNow(force = true)
+            }
+            if (tick >= nextTributeTick) {
+                nextTributeTick = tick + 600L
+                if (session.collectVassalTributes() > 0) publishNow(force = true)
+            }
+            if (tick >= nextAiTick) {
+                nextAiTick = tick + 600L
+                val aiOffers = session.tickAiDiplomacy()
+                for (offer in aiOffers) {
+                    if (!DiplomacyNative.isAi(offer.to)) {
+                        record(offer.to, offer.from, offer.kind.localizationKey(), "incoming")
                     }
                 }
-                runCatching { enumerateTerritory() }.onSuccess { (bytes, hash) ->
-                    if (DiplomacyProtocol.sendTerritory(connection, bytes)) sentTerritory[connection] = hash
-                }
-                publishBoards()
-                return
-            }
-            if (request.op == DiplomacyOp.SELECT_UNIT) {
-                selectUnit(actor, request.offerId)
-                return
-            }
-            if (request.op == DiplomacyOp.REPORT_SELECTION) {
-                val rect = request.rect ?: run { reportedSelection.remove(actor); return }
-                val map = GameEngine.getInstance()?.map
-                if (map != null) {
-                    val width = map.mapWidthInTiles * map.tileWidth
-                    val height = map.mapHeightInTiles * map.tileHeight
-                    if (rect.left < 0f || rect.top < 0f || rect.right > width || rect.bottom > height) return
-                }
-                reportedSelection[actor] = rect
-                return
-            }
-            handle(actor, request).onFailure {
-                record(actor, request.target, "rwpp.diplomacy.status.operation", "failed")
-                log.info("Diplomacy request ${request.op} rejected for team $actor: ${it.message}")
-            }
-            publishNow(force = true)
-        }
-
-        private fun handle(actor: Int, request: DiplomacyRequest): Result<Unit> {
-            val target = request.target
-            return when (request.op) {
-                DiplomacyOp.PROPOSE_ALLIANCE -> propose(actor, target, OfferKind.ALLIANCE)
-                DiplomacyOp.PROPOSE_NON_AGGRESSION -> propose(actor, target, OfferKind.NON_AGGRESSION)
-                DiplomacyOp.PROPOSE_VASSALAGE -> propose(actor, target, OfferKind.VASSALAGE, request.amount)
-                DiplomacyOp.PROPOSE_ECONOMY -> propose(actor, target, OfferKind.ECONOMY_TRANSFER, request.amount)
-                DiplomacyOp.PROPOSE_SHARED_CONTROL -> propose(actor, target, OfferKind.SHARED_CONTROL)
-                DiplomacyOp.PROPOSE_AREA_TRANSFER -> propose(actor, target, OfferKind.TERRITORY_TRANSFER, request.amount, request.rect)
-                DiplomacyOp.ACCEPT, DiplomacyOp.REJECT -> resolve(actor, request.offerId, request.op == DiplomacyOp.ACCEPT)
-                DiplomacyOp.DECLARE_WAR -> complete(actor, target, "war", session.declareWar(actor, target))
-                DiplomacyOp.SET_FROZEN -> complete(actor, target, if (request.amount != 0) "freeze" else "unfreeze",
-                    session.setFrozen(actor, target, request.amount != 0))
-                DiplomacyOp.PAY_VASSAL_SHARE -> complete(actor, session.lordOf(actor) ?: -1, "tribute", session.payVassalShare(actor))
-                else -> Result.failure(IllegalArgumentException("Unsupported diplomacy operation ${request.op}"))
+                if (aiOffers.isNotEmpty()) publishNow(force = true)
             }
         }
 
-        /** Rebuilds the grid from host-owned buildings and broadcasts only changed bytes. */
         fun refreshTerritory(force: Boolean = false) {
             val engine = GameEngine.getInstance() ?: return
             val tick = engine.simulationTick.toLong()
-            if (!force && tick < nextPublishTick) return
-            nextPublishTick = tick + 20
-            DiplomacyNative.rebuildTerritory(grid)
-            val bytes = encodeGrid(grid)
-            val hash = bytes.contentHashCode()
+            if (!force) {
+                if (tick < nextPublishTick) return
+                if (!territoryDirty && tick < nextFallbackTerritoryTick) return
+            }
+            territoryDirty = false
+            nextPublishTick = tick + 45L
+            nextFallbackTerritoryTick = tick + 600L
+            DiplomacyNative.rebuildTerritory(grid) { team -> session.groupIdOf(team) ?: team }
+            val hash = grid.backingOwners.contentHashCode()
             if (!force && hash == lastGridHash) return
             lastGridHash = hash
-            DiplomacyRuntime.publishTerritory(grid.copy())
-            publishHighlights(viewer = null)
-            val network = engine.networkEngine
-            if (!network.isServer) return
-            for (peer in network.connections.filterIsInstance<Connection>()) {
-                if (peer.connected && peer.player != null) {
-                    if (DiplomacyProtocol.sendTerritory(peer, bytes)) sentTerritory[peer] = hash
-                }
-            }
+            DiplomacyRuntime.grid.value = grid.copy()
+            val base = displayed.value ?: return
+            publishAllOverlays(base)
+            publishAllSyncedRules(base)
         }
-
-        private fun enumerateTerritory(): Pair<ByteArray, Int> {
-            DiplomacyNative.rebuildTerritory(grid)
-            val bytes = encodeGrid(grid)
-            return bytes to bytes.contentHashCode()
-        }
-
-    }
-
-    internal class Client(
-        val game: Game,
-    ) {
-        private var lastRevision = Long.MIN_VALUE
-
-        /** Asks the host for a fresh snapshot; join-time sends can precede this endpoint. */
-        fun requestSync() {
-            lastRevision = Long.MIN_VALUE
-            runCatching {
-                DiplomacyProtocol.request(
-                    DiplomacyCodec.encodeRequest(DiplomacyRequest(DiplomacyOp.REQUEST_SYNC, 0, 0, 0, 0, null)),
-                )
-            }
-        }
-
-        fun onSnapshot(connection: Connection?, bytes: ByteArray) {
-            if (connection == null) return
-            val network = GameEngine.getInstance()?.networkEngine ?: return
-            if (network.isServer || connection !== network.getClientConnection()) return
-            val snapshot = runCatching { DiplomacyCodec.decodeSnapshot(bytes) }
-                .onFailure { log.warn("Rejected malformed diplomacy snapshot", it) }
-                .getOrNull() ?: return
-            if (snapshot.revision < lastRevision) return
-            lastRevision = snapshot.revision
-            DiplomacyRuntime.publish(snapshot)
-        }
-
-        fun onTerritory(connection: Connection?, bytes: ByteArray) {
-            if (!isCurrentConnection(connection)) return
-            val grid = runCatching { decodeGrid(bytes) }
-                .onFailure { log.warn("Rejected malformed territory grid", it) }
-                .getOrNull() ?: return
-            DiplomacyRuntime.publishTerritory(grid)
-            publishHighlights(DiplomacyRuntime.localTeamId())
-        }
-
-        fun isCurrentConnection(connection: Connection?): Boolean {
-            val network = GameEngine.getInstance()?.networkEngine ?: return false
-            return connection != null && !network.isServer && connection === network.getClientConnection()
-        }
-
     }
 
     internal fun localTeamId(): Int = GameEngine.getInstance()?.playerTeam?.teamId ?: 0
-
 }
 
-/** Builds the feature board the host publishes so every client sees the same text. */
+/** Legacy board builder kept compatible for fallback clients and unit tests. */
 internal fun diplomacyBoard(
     snapshot: DiplomacySnapshot,
     viewer: Int,
@@ -618,7 +858,7 @@ internal fun diplomacyBoard(
     hasHandoverAi: Boolean = false,
     selectedUnit: Long? = null,
 ): RoomFeatureBoard {
-    fun name(id: Int) = (names[id] ?: "#$id").take(28)
+    fun name(id: Int) = (names[id]?.takeIf { it.isNotBlank() } ?: "#$id").take(28)
     fun action(id: String, fallback: String, key: String?) = RoomFeatureAction(id, fallback, key)
     fun levelOf(other: Int) = snapshot.pacts.firstOrNull {
         (it.left == viewer && it.right == other) || (it.left == other && it.right == viewer)
@@ -636,8 +876,10 @@ internal fun diplomacyBoard(
             }
             if (currentPage > 0) add(action("page_${currentPage - 1}", "◀", null))
             if (currentPage < lastPage) add(action("page_${currentPage + 1}", "▶", null))
-            add(if (hasHandoverAi) action("ai_0", "Hand over to assigned AI", "rwpp.diplomacy.action.handoverAi")
-                else action("ai_0", "Hand over to new AI", "rwpp.diplomacy.action.newAi"))
+            add(
+                if (hasHandoverAi) action("ai_0", "Hand over to assigned AI", "rwpp.diplomacy.action.handoverAi")
+                else action("ai_0", "Hand over to new AI", "rwpp.diplomacy.action.newAi"),
+            )
             add(action("diplomacy", "Back", "rwpp.diplomacy.action.back"))
         }
         return RoomFeatureBoard(
@@ -673,47 +915,50 @@ internal fun diplomacyBoard(
         val viewerIsVassal = snapshot.vassalages.any { it.vassal == viewer }
         val caps = snapshot.capabilities
         if (viewerIsVassal) {
-            return RoomFeatureBoard("DIPLOMACY // ${name(target)}", rows = listOf(RoomFeatureRow(selectedUnit.toString(), name(target), valueKey =
-                if (targetVassalage?.lord == target) "rwpp.diplomacy.row.lord" else level.localizationKey())), actions = actions.take(8))
+            return RoomFeatureBoard(
+                "DIPLOMACY // ${name(target)}",
+                rows = listOf(
+                    RoomFeatureRow(
+                        selectedUnit.toString(),
+                        name(target),
+                        valueKey = if (targetVassalage?.lord == target) "rwpp.diplomacy.row.lord" else level.localizationKey(),
+                    ),
+                ),
+                actions = actions.take(8),
+            )
         }
         when (level) {
             PactLevel.WAR -> {
-                if (OfferKind.NON_AGGRESSION in offers) {
-                    actions += action("na_$target", "Propose ceasefire", "rwpp.diplomacy.action.ceasefire")
-                }
-                if (OfferKind.VASSALAGE in offers) {
-                    actions += action("vassal_$target", "Request vassalage", "rwpp.diplomacy.action.vassalage")
-                }
+                if (OfferKind.NON_AGGRESSION in offers) actions += action("na_$target", "Propose ceasefire", "rwpp.diplomacy.action.ceasefire")
+                if (OfferKind.ALLIANCE in offers) actions += action("ally_$target", "Propose alliance", "rwpp.diplomacy.action.alliance")
+                if (OfferKind.VASSALAGE in offers) actions += action("vassal_$target", "Request vassalage", "rwpp.diplomacy.action.vassalage")
             }
             PactLevel.NON_AGGRESSION -> {
-                if (OfferKind.ALLIANCE in offers) {
-                    actions += action("ally_$target", "Propose alliance", "rwpp.diplomacy.action.alliance")
-                }
-                if (OfferKind.VASSALAGE in offers) {
-                    actions += action("vassal_$target", "Request vassalage", "rwpp.diplomacy.action.vassalage")
-                }
+                if (OfferKind.ALLIANCE in offers) actions += action("ally_$target", "Propose alliance", "rwpp.diplomacy.action.alliance")
+                if (OfferKind.VASSALAGE in offers) actions += action("vassal_$target", "Request vassalage", "rwpp.diplomacy.action.vassalage")
+                if (caps.canDeclareWar) actions += action("war_$target", "Declare war", "rwpp.diplomacy.action.war")
             }
             PactLevel.ALLIANCE -> {
-                if (caps.canTransferEconomy) {
-                    actions += action("econ_$target", "Send credits", "rwpp.diplomacy.action.economy")
-                }
-                if (!isVassalOfViewer) {
-                    actions += action("shared_$target", "Share control", "rwpp.diplomacy.action.sharedControl")
-                }
-                if (caps.canDeclareWar && snapshot.rules.allianceDissolveEnabled) {
-                    actions += action("war_$target", "Declare war", "rwpp.diplomacy.action.war")
-                }
+                if (caps.canTransferEconomy) actions += action("econ_$target", "Send credits", "rwpp.diplomacy.action.economy")
+                if (!isVassalOfViewer) actions += action("shared_$target", "Share control", "rwpp.diplomacy.action.sharedControl")
+                if (caps.canDeclareWar && snapshot.rules.allianceDissolveEnabled) actions += action("war_$target", "Declare war", "rwpp.diplomacy.action.war")
             }
         }
     }
     return RoomFeatureBoard(
         title = if (target == null) "DIPLOMACY" else "DIPLOMACY // ${name(target)}",
-        rows = if (target == null) emptyList() else listOf(RoomFeatureRow(selectedUnit.toString(), name(target), valueKey =
-            if (snapshot.vassalages.any { it.lord == viewer && it.vassal == target }) "rwpp.diplomacy.row.vassal" else levelOf(target).localizationKey())),
-        actions = actions.take(8).map { if (target != null && !it.id.startsWith("accept_") && !it.id.startsWith("reject_")) it.copy(id = "${it.id}_$selectedUnit") else it },
+        rows = if (target == null) emptyList() else listOf(
+            RoomFeatureRow(
+                selectedUnit.toString(),
+                name(target),
+                valueKey = if (snapshot.vassalages.any { it.lord == viewer && it.vassal == target }) "rwpp.diplomacy.row.vassal" else levelOf(target).localizationKey(),
+            ),
+        ),
+        actions = actions.take(8).map {
+            if (target != null && !it.id.startsWith("accept_") && !it.id.startsWith("reject_")) it.copy(id = "${it.id}_$selectedUnit") else it
+        },
     )
 }
-
 
 internal fun PactLevel.localizationKey(): String = when (this) {
     PactLevel.WAR -> "rwpp.diplomacy.pact.war"
@@ -764,7 +1009,7 @@ internal fun decodeGrid(bytes: ByteArray): TerritoryGrid {
     return TerritoryGrid.decode(cellSize, columns, rows, bytes.copyOfRange(12, bytes.size))
 }
 
-/** Hooks every peer installs while a diplomacy match is active. */
+/** Host-side simulation hooks active during a diplomacy match. */
 internal object DiplomacyHooks {
     fun install(owner: EventOwner) {
         GlobalEventChannel.filter(SimulationBeforeTickEvent::class).subscribeAlways(owner) { event ->
@@ -774,78 +1019,27 @@ internal object DiplomacyHooks {
             if (!engine.networkEngine.networked && host.session.hasFrozenTeams()) {
                 engine.commandController.localPendingCommands.removeAll { it is CommandControllerCommand && host.blocksCommand(it) }
             }
-            host.syncRules()
             host.refreshTerritory()
-            host.resendPending()
-            host.collectTributes()
+            host.tickPeriodic()
         }
-        for (type in listOf(UnitConstructionCompletedEvent::class, UnitDiedEvent::class,
-            UnitRemovedEvent::class, UnitTeamChangedEvent::class)) {
-            GlobalEventChannel.filter(type).subscribeAlways(owner) {
-                DiplomacyRuntime.hostOrNull()?.refreshTerritory(force = true)
-            }
+        GlobalEventChannel.filter(UnitDiedEvent::class).subscribeAlways(owner) { event ->
+            if (event.unit.isBuilding()) DiplomacyRuntime.hostOrNull()?.markTerritoryDirty()
         }
-        GlobalEventChannel.filter(SimulationBeforeTickEvent::class).subscribeAlways(owner) {
-            reportSelection()
+        GlobalEventChannel.filter(UnitConstructionCompletedEvent::class).subscribeAlways(owner) { event ->
+            if (event.unit.isBuilding()) DiplomacyRuntime.hostOrNull()?.markTerritoryDirty()
+        }
+        GlobalEventChannel.filter(UnitRemovedEvent::class).subscribeAlways(owner) { event ->
+            if (event.unit.isBuilding()) DiplomacyRuntime.hostOrNull()?.markTerritoryDirty()
+        }
+        GlobalEventChannel.filter(UnitTeamChangedEvent::class).subscribeAlways(owner) { event ->
+            if (event.unit.isBuilding()) DiplomacyRuntime.hostOrNull()?.markTerritoryDirty()
         }
         GlobalEventChannel.filter(CommandQueueEvent::class).subscribeAlways(owner) { event ->
             val host = DiplomacyRuntime.hostOrNull() ?: return@subscribeAlways
-            val command = event.command
-            if (host.blocksCommand(command)) {
+            if (host.blocksCommand(event.command)) {
                 event.cancel()
                 return@subscribeAlways
             }
         }
-        owner.own(AutoCloseable {
-            selectionClient = null
-            lastSelection = null
-            nextSelectionTick = 0L
-        })
-    }
-
-    private var selectionClient: DiplomacyRuntime.Client? = null
-    private var lastSelection: WorldRect? = null
-    private var nextSelectionTick = 0L
-
-    /** Guests cannot expose local units to the host, so report only their bounding box. */
-    private fun reportSelection() {
-        val client = DiplomacyRuntime.clientOrNull()
-        if (client !== selectionClient) {
-            selectionClient = client
-            lastSelection = null
-            nextSelectionTick = 0L
-        }
-        if (client == null) return
-        val engine = GameEngine.getInstance() ?: return
-        if (engine.networkEngine.isServer || !engine.networkEngine.networked) return
-        val tick = engine.simulationTick.toLong()
-        if (tick < nextSelectionTick) return
-        nextSelectionTick = tick + 10L
-        val selected = engine.interfaceEngine?.selectedUnits ?: return
-        var left = Float.MAX_VALUE
-        var top = Float.MAX_VALUE
-        var right = -Float.MAX_VALUE
-        var bottom = -Float.MAX_VALUE
-        for (index in 0 until selected.size) {
-            val unit = selected[index] as? NativeUnit ?: continue
-            if (unit.dead || unit.team?.teamId != engine.playerTeam.teamId) continue
-            left = minOf(left, unit.x)
-            top = minOf(top, unit.y)
-            right = maxOf(right, unit.x)
-            bottom = maxOf(bottom, unit.y)
-        }
-        val rect = if (left <= right && top <= bottom) WorldRect(left - 32f, top - 32f, right + 32f, bottom + 32f) else null
-        val previous = lastSelection
-        if (rect == null && previous == null) return
-        if (rect != null && previous != null &&
-            kotlin.math.abs(previous.left - rect.left) < 8f &&
-            kotlin.math.abs(previous.top - rect.top) < 8f &&
-            kotlin.math.abs(previous.right - rect.right) < 8f &&
-            kotlin.math.abs(previous.bottom - rect.bottom) < 8f
-        ) return
-        lastSelection = rect
-        DiplomacyProtocol.request(
-            DiplomacyCodec.encodeRequest(DiplomacyRequest(DiplomacyOp.REPORT_SELECTION, 0, 0, 0, 0, rect)),
-        )
     }
 }

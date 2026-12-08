@@ -2,7 +2,7 @@
  * Copyright 2023-2026 RWPP contributors
  * 此源代码的使用受 RWPP-Team Shield 许可证的约束, 可以在以下链接找到该许可证.
  * Use of this source code is governed by the RWPP-Team Shield license that can be found through the following link.
- * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ * https://github.com/RWPP-Team/RWPP/blob/main/rwpp-core/LICENSE.md
  */
 
 package io.github.rwpp.ui
@@ -1451,79 +1451,19 @@ class BattleRoomScreen : Screen {
                                 if (issue != null) {
                                     Text(gameModeFailureMessage(issue, modeCatalog), color = MaterialTheme.colorScheme.error)
                                 }
-                                if (canConfigureRwppRoom && draftPreview?.getOrNull()?.effective?.any { it.id == "rwpp:diplomacy" } == true) {
-                                    val diplomacyRules = rwppOptions.rules
-                                    fun updateDiplomacy(transform: (io.github.rwpp.api.game.RwppRoomRules) -> io.github.rwpp.api.game.RwppRoomRules) {
-                                        room.updateRwppRules(transform)
+                                if (canConfigureRwppRoom) {
+                                    val activeModes = draftPreview?.getOrNull()?.effective.orEmpty()
+                                    for (mode in activeModes) {
+                                        val revisionFlow = mode.lobbySettingsRevision
+                                        if (revisionFlow != null) revisionFlow.collectAsState().value
+                                        val modeSettings = mode.lobbySettings(room)
+                                        for (setting in modeSettings) {
+                                            if (!setting.visible()) continue
+                                            key("${mode.id}:${setting.id}") {
+                                                RenderModeLobbySetting(setting)
+                                            }
+                                        }
                                     }
-                                    AeroSettingRow(readI18n("rwpp.multiplayer.room.diplomacyAlliances")) {
-                                        val value = diplomacyRules.alliancesEnabled
-                                        AeroToggleTile(
-                                            label = "",
-                                            checked = value,
-                                            onCheckedChange = { on -> updateDiplomacy { it.copy(alliancesEnabled = on) } },
-                                        )
-                                    }
-                                    AeroSettingRow(readI18n("rwpp.multiplayer.room.diplomacyDissolve")) {
-                                        AeroToggleTile(
-                                            label = "",
-                                            checked = diplomacyRules.allianceDissolveEnabled,
-                                            onCheckedChange = { on -> updateDiplomacy { it.copy(allianceDissolveEnabled = on) } },
-                                        )
-                                    }
-                                    AeroSettingDropDown(
-                                        label = readI18n("rwpp.multiplayer.room.diplomacyTeamCap"),
-                                        items = listOf(
-                                            readI18n("rwpp.multiplayer.room.diplomacyCapAverage"),
-                                            readI18n("rwpp.multiplayer.room.diplomacyCapIncome"),
-                                            readI18n("rwpp.multiplayer.room.diplomacyCapUnlimited"),
-                                            readI18n("rwpp.multiplayer.room.diplomacyCapFixed"),
-                                        ),
-                                        selectedIndex = diplomacyRules.teamCapMode,
-                                        onItemSelected = { index, _ -> updateDiplomacy { it.copy(teamCapMode = index) } },
-                                    )
-                                    if (diplomacyRules.teamCapMode == 0 || diplomacyRules.teamCapMode == 3) {
-                                        val capLabel = if (diplomacyRules.teamCapMode == 3)
-                                            "rwpp.multiplayer.room.diplomacyPlayerCap" else "rwpp.multiplayer.room.diplomacyTeamCount"
-                                        AeroSettingSlider(
-                                            label = readI18n(capLabel),
-                                            value = diplomacyRules.teamCapTeams.toFloat(),
-                                            onValueChange = { value ->
-                                                updateDiplomacy { it.copy(teamCapTeams = value.roundToInt().coerceIn(1, 16)) }
-                                            },
-                                            valueRange = 1f..16f,
-                                            valueFormat = { it.roundToInt().toString() },
-                                        )
-                                    }
-                                    if (diplomacyRules.teamCapMode == 1) {
-                                        AeroSettingSlider(
-                                            label = readI18n("rwpp.multiplayer.room.diplomacyIncomeShare"),
-                                            value = diplomacyRules.teamIncomeNumerator.toFloat() /
-                                                diplomacyRules.teamIncomeDenominator,
-                                            onValueChange = { value ->
-                                                val denominator = 20
-                                                val numerator = (value * denominator).roundToInt()
-                                                    .coerceIn(1, denominator)
-                                                updateDiplomacy {
-                                                    it.copy(
-                                                        teamIncomeNumerator = numerator,
-                                                        teamIncomeDenominator = denominator,
-                                                    )
-                                                }
-                                            },
-                                            valueRange = 0.05f..1f,
-                                            valueFormat = { "${(it * 100).roundToInt()}%" },
-                                        )
-                                    }
-                                    AeroSettingSlider(
-                                        label = readI18n("rwpp.multiplayer.room.diplomacyEconomyGap"),
-                                        value = diplomacyRules.vassalEconomyGapPercent.toFloat(),
-                                        onValueChange = { value ->
-                                            updateDiplomacy { it.copy(vassalEconomyGapPercent = value.toInt()) }
-                                        },
-                                        valueRange = 0f..100f,
-                                        valueFormat = { "${it.toInt()}%" },
-                                    )
                                 }
                                 if (canConfigureRwppRoom) {
                                     AeroSettingRow(readI18n("rwpp.multiplayer.room.banUnits")) {

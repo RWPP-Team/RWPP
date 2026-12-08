@@ -2,7 +2,7 @@
  * Copyright 2023-2026 RWPP contributors
  * 此源代码的使用受 RWPP-Team Shield 许可证的约束, 可以在以下链接找到该许可证.
  * Use of this source code is governed by the RWPP-Team Shield license that can be found through the following link.
- * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ * https://github.com/RWPP-Team/RWPP/blob/main/rwpp-core/LICENSE.md
  */
 
 package io.github.rwpp.api.game.impl
@@ -128,8 +128,13 @@ object RwppRoomProtocol {
                 runCatching { net.sendPayloadToClient(connection, optionsKey, options) }
                     .onSuccess {
                         val first = sentOptions.put(connection, options) == null
-                        if (first) io.github.rwpp.api.game.mode.RoomFeatureProtocol.sendSnapshot(connection)
+                        if (first) {
+                            io.github.rwpp.api.game.mode.RoomFeatureProtocol.sendSnapshot(connection)
+                            ExtensionDataProtocol.sendSnapshot(connection)
+                        }
                     }
+            } else if (options.hybridSync && sentOptions[connection] != null) {
+                ExtensionDataProtocol.ensurePeerSynced(connection)
             }
             val modes = currentRoom.gameModes.advertisedModes.value
             if (sentModes[connection] != modes && net.supportsPayload(connection, modesKey)) {

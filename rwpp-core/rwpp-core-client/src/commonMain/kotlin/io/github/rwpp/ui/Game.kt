@@ -2,7 +2,7 @@
  * Copyright 2023-2026 RWPP contributors
  * 此源代码的使用受 RWPP-Team Shield 许可证的约束, 可以在以下链接找到该许可证.
  * Use of this source code is governed by the RWPP-Team Shield license that can be found through the following link.
- * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ * https://github.com/RWPP-Team/RWPP/blob/main/rwpp-core/LICENSE.md
  */
 
 package io.github.rwpp.ui
@@ -347,7 +347,85 @@ class GameScreen : Screen {
         }
         val inSurvival = survivalWave != null
         val featureSession = appKoin.get<Game>().gameRoom.features
-        val hasDiplomacy = featureSession?.boards?.collectAsState()?.value?.keys?.any { it.isDiplomacyBoard() } == true
+        // Collect ONLY active surface keys at GameScreen root so content refreshes (power balance,
+        // notifications, selection) NEVER recompose GameScreen or HudEditor. Normal matches stay empty.
+        val extensionSurfaceKeys by io.github.rwpp.api.extension.ExtensionSurfaces.surfaceKeys.collectAsState()
+        var openExtensionSurface by remember { mutableStateOf<io.github.rwpp.api.extension.ExtensionSurfaceKey?>(null) }
+        LaunchedEffect(extensionSurfaceKeys) {
+            val activeKey = openExtensionSurface
+            if (activeKey != null && activeKey !in extensionSurfaceKeys) {
+                openExtensionSurface = null
+            }
+        }
+        LaunchedEffect(selectedUnits, extensionSurfaceKeys) {
+            if (!io.github.rwpp.api.extension.SelectionObserver.hasObservers) return@LaunchedEffect
+            val viewer = GameEngine.getInstance()?.playerTeam
+            val viewerId = viewer?.teamId ?: -1
+            val external = selectedUnits.singleOrNull()?.takeIf {
+                !it.dead && viewer != null && it.team !== viewer &&
+                    it.team?.teamId?.let { id -> id >= 0 } == true && it.isVisibleToTeam(viewer)
+            }
+            var ownedCount = 0
+            var left = Float.MAX_VALUE
+            var top = Float.MAX_VALUE
+            var right = -Float.MAX_VALUE
+            var bottom = -Float.MAX_VALUE
+            for (unit in selectedUnits) {
+                if (unit.dead || unit.team?.teamId != viewerId) continue
+                ownedCount++
+                left = minOf(left, unit.x)
+                top = minOf(top, unit.y)
+                right = maxOf(right, unit.x)
+                bottom = maxOf(bottom, unit.y)
+            }
+            io.github.rwpp.api.extension.SelectionObserver.report(
+                io.github.rwpp.api.extension.LocalSelectionSnapshot(
+                    primaryExternalUnit = external,
+                    ownedUnitCount = ownedCount,
+                    ownedLeft = if (ownedCount > 0) left - 32f else 0f,
+                    ownedTop = if (ownedCount > 0) top - 32f else 0f,
+                    ownedRight = if (ownedCount > 0) right + 32f else 0f,
+                    ownedBottom = if (ownedCount > 0) bottom + 32f else 0f,
+                    primaryExternalUnitId = external?.id ?: 0L,
+                )
+            )
+        }
+        val surfaceTemplates = remember(extensionSurfaceKeys) {
+            extensionSurfaceKeys.associate { surfaceKey ->
+                val hudId = extensionSurfaceHudId(surfaceKey)
+                val initial = io.github.rwpp.api.extension.ExtensionSurfaces.surfaces.value[surfaceKey]
+                val label = initial?.let { resolveSurfaceText(it.hudLabelKey, it.hudLabel) } ?: surfaceKey.id
+                hudId to HudComponentTemplate(label, 250f, 340f, compactHeight = true) {
+                    val live = io.github.rwpp.api.extension.ExtensionSurfaces.surfaces.collectAsState().value[surfaceKey]
+                    if (live != null) {
+                        ExtensionSurfaceHudWidget(
+                            key = surfaceKey,
+                            surface = live,
+                            selectedUnit = selectedUnits.singleOrNull(),
+                            editing = isEditMode,
+                            visible = !showPauseMenu,
+                            onOpenDialog = { openExtensionSurface = surfaceKey },
+                        )
+                    }
+                }
+            }
+        }
+        val surfaceHudSeeded = remember { mutableStateListOf<String>() }
+        LaunchedEffect(extensionSurfaceKeys) {
+            var offsetIndex = 0
+            for (surfaceKey in extensionSurfaceKeys) {
+                val hudId = extensionSurfaceHudId(surfaceKey)
+                if (hudId !in surfaceHudSeeded) {
+                    surfaceHudSeeded.add(hudId)
+                    if (dataList.none { it.id == hudId }) {
+                        dataList.add(HudComponentData(hudId, 0f, 0f, relativeX = 0.35f, relativeY = 0.08f + offsetIndex * 0.08f))
+                    }
+                    offsetIndex++
+                }
+            }
+        }
+        val hasDiplomacy = extensionSurfaceKeys.isEmpty() &&
+            featureSession?.boards?.collectAsState()?.value?.keys?.any { it.isDiplomacyBoard() } == true
         val diplomacyTemplates = remember(featureSession, hasDiplomacy) {
             if (featureSession != null && hasDiplomacy) mapOf(
                 DIPLOMACY_ACTIONS_ID to HudComponentTemplate(diplomacyHudLabel(), 260f, 335f, compactHeight = true) {
@@ -363,11 +441,11 @@ class GameScreen : Screen {
                 dataListInstance.diplomacyHudInitialized = true
             }
         }
-        val activeTemplates = remember(hudMode, inSurvival, diplomacyTemplates) {
+        val activeTemplates = remember(hudMode, inSurvival, diplomacyTemplates, surfaceTemplates) {
             availableTemplates.filterValues {
                 it.mode == HudComponentMode.ALWAYS || it.mode == hudMode ||
                         (inSurvival && it.mode == HudComponentMode.SURVIVAL)
-            } + diplomacyTemplates
+            } + diplomacyTemplates + surfaceTemplates
         }
         val replaceNativeWaveText = inSurvival && dataList.any { it.id == SURVIVAL_HUD_ID }
         DisposableEffect(replaceNativeWaveText) {
@@ -405,7 +483,23 @@ class GameScreen : Screen {
         GlobalEventChannel.filter(KeyboardEvent::class).OnDispose {
             subscribeAlways { e ->
                 uiScope.launch {
+                    if (e.keyEvent.key == Key.F8 && e.keyEvent.type == KeyEventType.KeyDown) {
+                        if (!showPauseMenu && !isEditMode && !interfaceHidden && !isShowSendMessageDialog &&
+                            !UI.showPlayerList && UI.briefing == null && !sandboxEditorDialogOpen
+                        ) {
+                            val currentSurfaces = io.github.rwpp.api.extension.ExtensionSurfaces.surfaces.value
+                            val targetKey = currentSurfaces.entries.firstOrNull { it.value.dialog != null }?.key
+                            if (targetKey != null) {
+                                openExtensionSurface = if (openExtensionSurface == targetKey) null else targetKey
+                            }
+                        }
+                        return@launch
+                    }
                     if (e.keyEvent.key == Key.Escape && e.keyEvent.type == KeyEventType.KeyDown) {
+                        if (openExtensionSurface != null) {
+                            openExtensionSurface = null
+                            return@launch
+                        }
                         if (UI.showPlayerList || UI.briefing != null || sandboxEditorDialogOpen) return@launch
                         val rallyEditor = AdvancedRally.draft?.editor
                         if (rallyEditor != null && !showPauseMenu && !isEditMode && !interfaceHidden) {
@@ -432,6 +526,7 @@ class GameScreen : Screen {
             key(data.instanceId) { remember { HudComponentState(data) } }
         }
         if (!interfaceHidden) {
+            TerritoryHighlightOverlay(visible = !showPauseMenu && !isEditMode)
             AeroWorldEffects()
             if (!showPauseMenu && !isEditMode) {
                 AeroSurvivalSpawns(spawnMarkers, survivalWave.takeIf { waveAtSpawn }, spawnTextScale)
@@ -448,7 +543,7 @@ class GameScreen : Screen {
                     dataList.clear()
                     dataList.addAll(imported)
                 },
-                layoutComponentIds = availableTemplates.keys + DIPLOMACY_ACTIONS_ID,
+                layoutComponentIds = availableTemplates.keys + DIPLOMACY_ACTIONS_ID + surfaceTemplates.keys,
             )
 
             if (!showPauseMenu && !isEditMode && saveDialog == null) {
@@ -473,8 +568,11 @@ class GameScreen : Screen {
 
         if (!showPauseMenu && !isEditMode && !interfaceHidden) {
             if (featureSession != null) RoomFeatureOverlay(featureSession)
-            TerritoryHighlightOverlay(visible = true)
         }
+        ExtensionSurfaceModalDialog(
+            key = openExtensionSurface,
+            onDismiss = { openExtensionSurface = null },
+        )
 
         DeveloperPerformanceOverlay(showPerformance && !showPauseMenu && !interfaceHidden)
         BuildingPlanningFrame(visible = !showPauseMenu && !isEditMode && !interfaceHidden)

@@ -1,8 +1,8 @@
 /*
  * Copyright 2023-2026 RWPP contributors
- * 此源代码的使用受 RWPP-Team Shield 许可证的约束, 可以在以下链接找到该许可证.
- * Use of this source code is governed by the RWPP-Team Shield license that can be found through the following link.
- * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
  */
 
 package io.github.rwpp.diplomacy
@@ -30,6 +30,9 @@ internal class TerritoryGrid(
         require(owners.size == columns * rows)
     }
 
+    /** Direct backing array for hot internal read-only sweeps; callers must not mutate it. */
+    internal val backingOwners: ByteArray get() = owners
+
     fun copy(): TerritoryGrid = TerritoryGrid(cellSize, columns, rows, owners.copyOf())
 
     fun ownerAt(column: Int, row: Int): Int {
@@ -56,13 +59,29 @@ internal class TerritoryGrid(
     fun markIfEmpty(rect: WorldRect, owner: Int) = markInternal(rect, owner, overwrite = false)
 
     private fun markInternal(rect: WorldRect, owner: Int, overwrite: Boolean) {
-        val left = max(0, floor(rect.left / cellSize).toInt())
-        val right = min(columns - 1, floor((rect.right - 0.001f) / cellSize).toInt())
-        val top = max(0, floor(rect.top / cellSize).toInt())
-        val bottom = min(rows - 1, floor((rect.bottom - 0.001f) / cellSize).toInt())
+        val inv = 1f / cellSize
+        val left = max(0, floor(rect.left * inv).toInt())
+        val right = min(columns - 1, floor((rect.right - 0.001f) * inv).toInt())
+        val top = max(0, floor(rect.top * inv).toInt())
+        val bottom = min(rows - 1, floor((rect.bottom - 0.001f) * inv).toInt())
         if (right < left || bottom < top) return
-        for (row in top..bottom) for (column in left..right) {
-            if (overwrite || ownerAt(column, row) == -1) setOwner(column, row, owner)
+        require(owner in -1..254)
+        val encoded = (owner + 1).toByte()
+        val arr = owners
+        val cols = columns
+        if (overwrite) {
+            for (row in top..bottom) {
+                val base = row * cols
+                for (column in left..right) arr[base + column] = encoded
+            }
+        } else {
+            for (row in top..bottom) {
+                val base = row * cols
+                for (column in left..right) {
+                    val idx = base + column
+                    if (arr[idx].toInt() == 0) arr[idx] = encoded
+                }
+            }
         }
     }
 

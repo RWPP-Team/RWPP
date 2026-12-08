@@ -40,6 +40,10 @@ val verifyCoreDependencies = tasks.register("verifyCoreDependencies") {
 tasks.named("check") { dependsOn(verifyCoreDependencies) }
 
 tasks.withType<Jar>().configureEach {
+    from(rootProject.file("rwpp-core/LICENSE.md")) {
+        into("META-INF")
+        rename { "LICENSE-RWPP-SHIELD.md" }
+    }
     isPreserveFileTimestamps = false
     isReproducibleFileOrder = true
 }

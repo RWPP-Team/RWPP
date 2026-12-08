@@ -2,7 +2,7 @@
  * Copyright 2023-2026 RWPP contributors
  * 此源代码的使用受 RWPP-Team Shield 许可证的约束, 可以在以下链接找到该许可证.
  * Use of this source code is governed by the RWPP-Team Shield license that can be found through the following link.
- * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ * https://github.com/RWPP-Team/RWPP/blob/main/rwpp-core/LICENSE.md
  */
 
 package io.github.rwpp.ui
@@ -46,6 +46,9 @@ internal fun GameScreen.AeroWorldEffects() {
     val productionPausedLabel = readI18n("rwpp.hud.production.paused")
     val productionWaitingLabel = readI18n("rwpp.hud.production.waiting")
     var snapshot by remember { mutableStateOf(WorldVisuals()) }
+    // On desktop, WorldCanvas draws directly via DesktopWorldCanvases without Compose composition.
+    // Keep the sampler's previous snapshot outside Compose state so idle HUD ticks never recompose.
+    val desktopSnapshot = remember { arrayOf(WorldVisuals()) }
     val presentation = remember { AeroWorldPresentation() }
     DisposableEffect(presentation) {
         val registration = NativeWorldPresentation.register(presentation)
@@ -56,8 +59,9 @@ internal fun GameScreen.AeroWorldEffects() {
         AeroWorldEffectsSampler(rangeSettings, presentation)
     }
     OnGameUpdate {
-        snapshot = sampler.sampleFrame(
-            currentSnapshot = snapshot,
+        val previous = if (nativeWorldCanvas) desktopSnapshot[0] else snapshot
+        val next = sampler.sampleFrame(
+            currentSnapshot = previous,
             settings = settings,
             selectedUnits = selectedUnits,
             accent = accent,
@@ -67,6 +71,11 @@ internal fun GameScreen.AeroWorldEffects() {
                     !GameUiPauseState.blocked && !isShowSendMessageDialog,
             showAllReplayOrders = AeroReplayControlsState.showAllUnitOrders
         )
+        if (nativeWorldCanvas) {
+            desktopSnapshot[0] = next
+        } else if (next != snapshot) {
+            snapshot = next
+        }
     }
     val empty = remember { WorldVisuals() }
     AeroWorldEffectSurface(

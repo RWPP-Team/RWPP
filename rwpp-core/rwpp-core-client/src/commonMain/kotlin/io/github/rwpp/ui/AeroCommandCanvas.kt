@@ -2,7 +2,7 @@
  * Copyright 2023-2026 RWPP contributors
  * 此源代码的使用受 RWPP-Team Shield 许可证的约束, 可以在以下链接找到该许可证.
  * Use of this source code is governed by the RWPP-Team Shield license that can be found through the following link.
- * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ * https://github.com/RWPP-Team/RWPP/blob/main/rwpp-core/LICENSE.md
  */
 
 package io.github.rwpp.ui
@@ -899,21 +899,30 @@ internal fun CommandSurface(
         if (pressed) 0.35f else if (hoveredIndex >= 0) 0.2f else 0f,
         androidx.compose.animation.core.tween(if (animations) 150 else 0)
     )
-    // Native pulses the border of a usable action with abs(cos(t)); the state is read inside the
-    // draw scope so the pulse invalidates the canvas only, never the layout.
-    val borderPulse = rememberInfiniteTransition(label = "actionBorder")
-    val borderPulseState = borderPulse.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = androidx.compose.animation.core.tween(
-                1000,
-                easing = androidx.compose.animation.core.LinearEasing
+    // Native pulses the border of a usable action with abs(cos(t)); only mount the infinite
+    // transition when a visible action actually flashes so idle gameplay never keeps Compose's
+    // frame clock awake at 60Hz.
+    val hasFlashingButton by remember(frame) {
+        derivedStateOf { frame.value.buttons.any { it.flash && !it.restricted && !it.dimmed } }
+    }
+    val staticPulseState = remember { mutableFloatStateOf(0f) }
+    val borderPulseState: State<Float> = if (animations && hasFlashingButton) {
+        val borderPulse = rememberInfiniteTransition(label = "actionBorder")
+        borderPulse.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = androidx.compose.animation.core.tween(
+                    1000,
+                    easing = androidx.compose.animation.core.LinearEasing
+                ),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Restart,
             ),
-            repeatMode = androidx.compose.animation.core.RepeatMode.Restart,
-        ),
-        label = "actionBorderPulse",
-    )
+            label = "actionBorderPulse",
+        )
+    } else {
+        staticPulseState
+    }
     DisposableEffect(productionSelection) {
         onDispose {
             visibility?.ids = emptySet()
@@ -1170,11 +1179,13 @@ internal fun CommandSurface(
         fun actionBorder(origin: Offset, extent: Size, button: CommandButton) {
             // Only the hint pulse is white and animated. Affordability selects the fill, never the
             // border, exactly as renderActionBar keeps var53 and var58 separate.
-            val pulse = kotlin.math.abs(kotlin.math.cos(borderPulseState.value * kotlin.math.PI.toFloat()))
             val color = when {
                 button.restricted -> shortageColor
                 button.dimmed -> Color(155, 155, 155, 50)
-                button.flash -> Color(255, 255, 255, (100 + 150 * pulse).toInt().coerceIn(0, 255))
+                button.flash -> {
+                    val pulse = kotlin.math.abs(kotlin.math.cos(borderPulseState.value * kotlin.math.PI.toFloat()))
+                    Color(255, 255, 255, (100 + 150 * pulse).toInt().coerceIn(0, 255))
+                }
                 else -> Color(0, 0, 0, 100)
             }
             drawRect(color, origin, extent, style = Stroke(1.dp.toPx()))

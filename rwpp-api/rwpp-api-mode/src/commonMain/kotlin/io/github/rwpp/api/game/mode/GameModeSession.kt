@@ -1,8 +1,8 @@
 /*
  * Copyright 2023-2026 RWPP contributors
- * 此源代码的使用受 RWPP-Team Shield 许可证的约束, 可以在以下链接找到该许可证.
- * Use of this source code is governed by the RWPP-Team Shield license that can be found through the following link.
- * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
  */
 
 @file:Suppress("UNUSED_PARAMETER", "unused")
@@ -124,6 +124,17 @@ class GameModeSession(
     fun applySelection(modes: Collection<GameMode>): GameModeSelection = synchronized(lock) {
         checkMutable()
         applySelectionLocked(planSelection(modes))
+    }
+
+    /** Activates registered modes marked [GameMode.enabledByDefault] when compatible with the room. */
+    fun applyDefaultModes() {
+        val candidates = registry.all().filter { it.enabledByDefault }
+        if (candidates.isEmpty()) return
+        for (mode in candidates) {
+            val skip = synchronized(lock) { closed || changing || mode.id in active }
+            if (skip) continue
+            runCatching { activate(mode) }
+        }
     }
 
     /** Activate a parameterized instance together with its registered requirements. */

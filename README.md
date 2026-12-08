@@ -9,7 +9,7 @@
   <a href="https://www.jetbrains.com/lp/compose-multiplatform/"><img alt="Compose Multiplatform 1.13.0-beta01" src="https://img.shields.io/badge/Compose%20Multiplatform-1.13.0--beta01-brightgreen"></a>
   <img alt="Android" src="https://img.shields.io/badge/Android-green">
   <img alt="Desktop" src="https://img.shields.io/badge/Desktop-tomato">
-  <a href="./LICENSE.md"><img alt="License" src="https://img.shields.io/github/license/RWPP-Team/RWPP"></a>
+  <a href="./LICENSE"><img alt="License" src="https://img.shields.io/github/license/RWPP-Team/RWPP"></a>
 </div>
 
 <p align="center">🇺🇸 English | 🇨🇳 <a href="./README.zh.md">简体中文</a></p>
@@ -56,4 +56,9 @@ Use matching versions of `rwml-core` and `game-lib` as compile-only dependencies
 
 ## License
 
-[RWPP-Team Shield License](LICENSE.md)
+This repository uses two licenses by module directory:
+
+| Directory | License |
+|-----------|---------|
+| `rwpp-api/`, `extensions/` | [Apache License 2.0](LICENSE) |
+| `rwpp-core/` | [RWPP-Team Shield License](rwpp-core/LICENSE.md) |

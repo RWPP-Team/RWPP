@@ -2,7 +2,7 @@
  * Copyright 2023-2026 RWPP contributors
  * 此源代码的使用受 RWPP-Team Shield 许可证的约束, 可以在以下链接找到该许可证.
  * Use of this source code is governed by the RWPP-Team Shield license that can be found through the following link.
- * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ * https://github.com/RWPP-Team/RWPP/blob/main/rwpp-core/LICENSE.md
  */
 
 package io.github.rwpp.ui
@@ -167,6 +167,56 @@ private fun ModeRelationships(
 @Composable
 private fun ModeNote(text: String) {
     Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable
+internal fun RenderModeLobbySetting(setting: ModeLobbySetting<*>) {
+    fun resolveLabel(key: String?, fallback: String): String {
+        if (key == null) return fallback
+        val localized = runCatching { readI18n(key) }.getOrNull()
+        return localized?.takeIf { it.isNotBlank() && it != key } ?: fallback
+    }
+    val label = resolveLabel(setting.labelKey, setting.label)
+    when (setting) {
+        is ModeLobbySetting.Toggle -> {
+            val current = setting.read()
+            AeroSettingRow(label) {
+                AeroToggleTile(
+                    label = "",
+                    checked = current,
+                    onCheckedChange = { setting.write(it) },
+                )
+            }
+        }
+        is ModeLobbySetting.Choice -> {
+            val items = setting.options.mapIndexed { idx, fallback ->
+                resolveLabel(setting.optionKeys.getOrNull(idx), fallback)
+            }
+            val selected = setting.read().coerceIn(0, (items.size - 1).coerceAtLeast(0))
+            AeroSettingDropDown(
+                label = label,
+                items = items,
+                selectedIndex = selected,
+                onItemSelected = { index, _ -> setting.write(index) },
+            )
+        }
+        is ModeLobbySetting.Slider -> {
+            val current = setting.read().coerceIn(setting.min, setting.max)
+            AeroSettingSlider(
+                label = label,
+                value = current,
+                onValueChange = { raw ->
+                    val stepped = if (setting.step > 0f) {
+                        val steps = ((raw - setting.min) / setting.step).let { kotlin.math.round(it) }
+                        (setting.min + steps * setting.step).coerceIn(setting.min, setting.max)
+                    } else raw.coerceIn(setting.min, setting.max)
+                    setting.write(stepped)
+                },
+                valueRange = setting.min..setting.max,
+                valueFormat = setting.formatValue,
+            )
+        }
+    }
 }
 
 @Composable

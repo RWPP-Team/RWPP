@@ -1,6 +1,10 @@
 /*
  * Copyright 2023-2026 RWPP contributors
- * Use of this source code is governed by the RWPP-Team Shield license.
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
  */
 
 import java.util.Properties
@@ -43,7 +47,7 @@ val verifyApiDependencies = tasks.register("verifyApiDependencies") {
 tasks.named("check") { dependsOn(verifyApiDependencies) }
 
 tasks.withType<Jar>().configureEach {
-    from(rootProject.file("LICENSE.md")) { into("META-INF") }
+    from(rootProject.file("LICENSE")) { into("META-INF") }
     isPreserveFileTimestamps = false
     isReproducibleFileOrder = true
 }

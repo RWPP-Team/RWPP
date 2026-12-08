@@ -1,7 +1,7 @@
 /*
  * Copyright 2023-2026 RWPP contributors
  * Use of this source code is governed by the RWPP-Team Shield license.
- * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ * https://github.com/RWPP-Team/RWPP/blob/main/rwpp-core/LICENSE.md
  */
 
 package io.github.rwpp.logic.selection

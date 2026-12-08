@@ -1,6 +1,6 @@
 /*
  * Copyright 2023-2026 RWPP contributors
- * Use of this source code is governed by the RWPP-Team Shield license.
+ * Licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0).
  */
 
 package io.github.rwpp.api.net

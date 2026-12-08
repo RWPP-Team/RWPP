@@ -2,7 +2,7 @@
  * Copyright 2023-2026 RWPP contributors
  * 此源代码的使用受 RWPP-Team Shield 许可证的约束, 可以在以下链接找到该许可证.
  * Use of this source code is governed by the RWPP-Team Shield license that can be found through the following link.
- * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ * https://github.com/RWPP-Team/RWPP/blob/main/rwpp-core/LICENSE.md
  */
 
 @file:Suppress("unused")
@@ -31,6 +31,7 @@ import io.github.rwpp.api.event.hasNativeEventListeners
 import io.github.rwpp.api.game.NativeJoinPromptHandler
 import io.github.rwpp.api.game.NativeJoinPrompts
 import io.github.rwpp.api.game.RoomCommandHooks
+import io.github.rwpp.api.game.impl.ExtensionDataProtocol
 import io.github.rwpp.api.game.impl.GamePlatform
 import io.github.rwpp.api.game.impl.NativeGameFaults
 import io.github.rwpp.api.game.impl.NativeGameLifecycle
@@ -179,6 +180,7 @@ object ApiRuntime {
             val roomOwner = EventOwner(extensionContext)
             RwppRoomProtocol.install(roomOwner)
             RoomFeatureProtocol.install(roomOwner)
+            ExtensionDataProtocol.install(roomOwner)
             ProtectedSessionBridge.current.install(extensionContext, roomOwner)
             components.initialize(koin.getAll<Initialization>(), engineReady = true)
             gameLoaded = true

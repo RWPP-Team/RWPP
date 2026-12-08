@@ -1,8 +1,8 @@
 /*
  * Copyright 2023-2026 RWPP contributors
- * 此源代码的使用受 RWPP-Team Shield 许可证的约束, 可以在以下链接找到该许可证.
- * Use of this source code is governed by the RWPP-Team Shield license that can be found through the following link.
- * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE.md
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
  */
 
 package io.github.rwpp.api.ui.host
@@ -21,6 +21,36 @@ import javax.swing.SwingUtilities
 class SlickAwtGlContextBridge {
     private val ownerThread = Thread.currentThread()
     private val borrowedContext = ThreadLocal<Boolean>()
+
+    /**
+     * Runs non-GL Compose work (e.g. input hit-testing, frame preparation) on AWT's EDT without
+     * releasing or re-binding Slick's OpenGL context, avoiding expensive `wglMakeCurrent` stalls.
+     */
+    fun <T> callOnAwt(action: () -> T): T {
+        if (SwingUtilities.isEventDispatchThread()) return action()
+        check(Thread.currentThread() === ownerThread) {
+            "Slick AWT dispatch must be initiated by its owner thread"
+        }
+        var result: Any? = null
+        var failure: Throwable? = null
+        try {
+            SwingUtilities.invokeAndWait {
+                try {
+                    result = action()
+                } catch (error: Throwable) {
+                    failure = error
+                }
+            }
+        } catch (error: InterruptedException) {
+            Thread.currentThread().interrupt()
+            failure = error
+        } catch (error: InvocationTargetException) {
+            failure = error.targetException ?: error
+        }
+        failure?.let { throw it }
+        @Suppress("UNCHECKED_CAST")
+        return result as T
+    }
 
     fun <T> call(action: () -> T): T {
         if (SwingUtilities.isEventDispatchThread()) {
@@ -116,11 +146,11 @@ class SlickAwtComposeInputListener(
     private val bridge: SlickAwtGlContextBridge,
     private val onRequestFrame: () -> Unit = {},
 ) : InputListener by renderer {
-    override fun mouseMoved(oldx: Int, oldy: Int, newx: Int, newy: Int) = bridge.call {
+    override fun mouseMoved(oldx: Int, oldy: Int, newx: Int, newy: Int) = bridge.callOnAwt {
         renderer.mouseMoved(oldx, oldy, newx, newy)
     }
 
-    override fun mouseDragged(oldx: Int, oldy: Int, newx: Int, newy: Int) = bridge.call {
+    override fun mouseDragged(oldx: Int, oldy: Int, newx: Int, newy: Int) = bridge.callOnAwt {
         renderer.mouseDragged(oldx, oldy, newx, newy)
     }
 
@@ -134,9 +164,8 @@ class SlickAwtComposeInputListener(
         onRequestFrame()
     }
 
-    override fun mouseWheelMoved(change: Int) = bridge.call {
-        renderer.mouseWheelMoved(change)
-        onRequestFrame()
+    override fun mouseWheelMoved(change: Int) = bridge.callOnAwt {
+        if (renderer.mouseWheelMovedConsumed(change)) onRequestFrame()
     }
 
     override fun keyPressed(key: Int, c: Char) = bridge.call {
