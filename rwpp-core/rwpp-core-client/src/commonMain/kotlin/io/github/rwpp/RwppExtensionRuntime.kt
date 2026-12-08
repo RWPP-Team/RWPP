@@ -1,0 +1,18 @@
+package io.github.rwpp
+
+import io.github.rwml.api.ExtensionContext
+
+/** Runtime services supplied by the RWML extension host. */
+object RwppExtensionRuntime {
+    private var context: ExtensionContext? = null
+
+    val extensionContext: ExtensionContext
+        get() = checkNotNull(context) {
+            "RWPP must be loaded by RWML before platform runtime services are used"
+        }
+
+    fun initialize(context: ExtensionContext) {
+        check(this.context == null) { "RWPP Extension.onLoad was called more than once" }
+        this.context = context
+    }
+}

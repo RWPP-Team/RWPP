@@ -24,8 +24,8 @@ tasks.register<Zip>("androidCompileStubs") {
     from(zipTree(rootProject.file("lib/android.jar"))) { include("android/**") }
 }
 
-val verifyRuntimeDependencies = tasks.register("verifyRuntimeDependencies") {
-    description = "Fail when server transport dependencies leak into an internal runtime module."
+val verifyCoreDependencies = tasks.register("verifyCoreDependencies") {
+    description = "Fail when server transport dependencies leak into an internal core module."
     val runtime = provider { configurations.getByName("jvmRuntimeClasspath") }
     inputs.files(runtime)
     doLast {
@@ -37,7 +37,7 @@ val verifyRuntimeDependencies = tasks.register("verifyRuntimeDependencies") {
         check(forbidden.isEmpty()) { "Forbidden dependency leaked into ${project.name}: ${forbidden.joinToString()}" }
     }
 }
-tasks.named("check") { dependsOn(verifyRuntimeDependencies) }
+tasks.named("check") { dependsOn(verifyCoreDependencies) }
 
 tasks.withType<Jar>().configureEach {
     isPreserveFileTimestamps = false

@@ -8,7 +8,7 @@ plugins {
 
 description = "Internal RWPP client JDK TCP/KCP transport backend, BBS/RCN room directory and ICE4J P2P runtime."
 
-apply(from = rootProject.file("gradle/rwpp-runtime-module.gradle.kts"))
+apply(from = rootProject.file("gradle/rwpp-core-module.gradle.kts"))
 
 kotlin {
     compilerOptions {
@@ -34,7 +34,7 @@ kotlin {
             api(project(":rwpp-api-transport"))
             api(project(":rwpp-api-net"))
             api(project(":rwpp-api-game"))
-            implementation(project(":rwpp-runtime-engine"))
+            implementation(project(":rwpp-core-engine"))
             implementation(libs.minimal.json)
             implementation(libs.ice4j)
             compileOnly(libs.game.lib)

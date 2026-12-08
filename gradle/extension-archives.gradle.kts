@@ -331,6 +331,8 @@ val themeAndroidComposeAssets: Provider<Directory> =
     project(":rwpp-api-ui-theme").layout.buildDirectory.dir("generated/assets/copyReleaseComposeResourcesToAndroidAssets")
 val aeroAndroidComposeAssets: Provider<Directory> =
     project(":rwpp-api-ui-aero").layout.buildDirectory.dir("generated/assets/copyReleaseComposeResourcesToAndroidAssets")
+val clientAndroidComposeAssets: Provider<Directory> =
+    project(":rwpp-core-client").layout.buildDirectory.dir("generated/assets/copyReleaseComposeResourcesToAndroidAssets")
 
 val androidProgram: TaskProvider<Jar> = tasks.register<Jar>("rwppAndroidProgramJar") {
     group = "build"
@@ -430,7 +432,7 @@ val rwppAndroidExtensionJar: TaskProvider<Jar> = tasks.register<Jar>("rwppAndroi
         androidDex,
         generateExtensionDescriptor,
         androidServices,
-        "copyReleaseComposeResourcesToAndroidAssets",
+        ":rwpp-core-client:copyReleaseComposeResourcesToAndroidAssets",
         ":rwpp-api-ui-theme:copyReleaseComposeResourcesToAndroidAssets",
         ":rwpp-api-ui-aero:copyReleaseComposeResourcesToAndroidAssets"
     )
@@ -438,7 +440,7 @@ val rwppAndroidExtensionJar: TaskProvider<Jar> = tasks.register<Jar>("rwppAndroi
     from(dexDirectory)
     from(descriptorDirectory)
     from(androidServicesDirectory)
-    from(layout.buildDirectory.dir("generated/assets/copyReleaseComposeResourcesToAndroidAssets"))
+    from(clientAndroidComposeAssets)
     from(themeAndroidComposeAssets)
     from(aeroAndroidComposeAssets)
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
@@ -453,6 +455,7 @@ val generateAndroidExtensionPartsManifest = tasks.register("generateAndroidExten
     description = "Emit per-module entry ownership manifest for Android split-release packaging."
     dependsOn(
         rwppAndroidExtensionJar,
+        ":rwpp-core-client:copyReleaseComposeResourcesToAndroidAssets",
         ":rwpp-api-ui-theme:copyReleaseComposeResourcesToAndroidAssets",
         ":rwpp-api-ui-aero:copyReleaseComposeResourcesToAndroidAssets"
     )
@@ -470,6 +473,7 @@ val generateAndroidExtensionPartsManifest = tasks.register("generateAndroidExten
             "extensionAndroidRuntimeClasspath",
             listOf("jar", "android-classes-jar"),
             mapOf(
+                "rwpp-core-client" to collectDirEntries(clientAndroidComposeAssets.get().asFile),
                 "rwpp-api-ui-theme" to collectDirEntries(themeAndroidComposeAssets.get().asFile),
                 "rwpp-api-ui-aero" to collectDirEntries(aeroAndroidComposeAssets.get().asFile)
             )

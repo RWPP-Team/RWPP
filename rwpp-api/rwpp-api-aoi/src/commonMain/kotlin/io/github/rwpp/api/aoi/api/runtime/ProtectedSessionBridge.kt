@@ -18,8 +18,8 @@ import io.github.rwpp.api.net.PayloadKey
 import java.io.InputStream
 
 /**
- * SPI decoupling core engine runtime (`rwpp-runtime-engine`) from the AOI-Veil
- * protected-native runtime (`rwpp-runtime-aoi`).
+ * SPI decoupling core engine runtime (`rwpp-core-engine`) from the AOI-Veil
+ * protected-native runtime (`rwpp-core-aoi`).
  */
 interface ProtectedSessionBridge {
     val nativeGuest: Boolean get() = false

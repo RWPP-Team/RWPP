@@ -12,7 +12,7 @@ fun includeModule(name: String, path: String) {
     project(":$name").projectDir = file(path)
 }
 
-includeModule("rwpp-api-bom", "bom/rwpp-api-bom")
+includeModule("rwpp-api-bom", "rwpp-api/rwpp-api-bom")
 
 listOf(
     "rwpp-api-core",
@@ -31,9 +31,6 @@ listOf(
     "rwpp-api-server",
     "rwpp-api-extension",
     "rwpp-api-aoi",
-).forEach { includeModule(it, "apis/$it") }
-
-listOf(
     "rwpp-api-ui-core",
     "rwpp-api-ui-theme",
     "rwpp-api-ui-scrollbar",
@@ -42,14 +39,15 @@ listOf(
     "rwpp-api-ui-coil",
     "rwpp-api-ui-hud",
     "rwpp-api-ui-host",
-).forEach { includeModule(it, "apis-ui/$it") }
+).forEach { includeModule(it, "rwpp-api/$it") }
 
 listOf(
-    "rwpp-runtime-engine",
-    "rwpp-runtime-aoi",
-    "rwpp-runtime-network",
-    "rwpp-runtime-world-graphics",
-).forEach { includeModule(it, "runtimes/$it") }
+    "rwpp-core-engine",
+    "rwpp-core-aoi",
+    "rwpp-core-network",
+    "rwpp-core-world-graphics",
+    "rwpp-core-client",
+).forEach { includeModule(it, "rwpp-core/$it") }
 
 listOf(
     "rwpp-extension-client",

@@ -2,14 +2,8 @@ import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
-    id("com.mikepenz.aboutlibraries.plugin") version "15.3.0" apply false
     kotlin("multiplatform")
-    alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.android.library)
-    alias(libs.plugins.compose.multiplatform)
-    alias(libs.plugins.kotlin.compose)
-    alias(libs.plugins.koin.compiler)
-    alias(libs.plugins.allopen)
 }
 
 val moduleVersions = Properties().apply {
@@ -20,113 +14,22 @@ val configuredClientVersion = moduleVersions.getProperty("rwpp-extension-client"
 version = providers.gradleProperty("rwppPreviewVersion").orNull?.takeIf { it.isNotBlank() }
     ?: configuredClientVersion
 
-description = "RWPP unified client extension containing all RWPP APIs, UI APIs, and runtimes."
+description = "Thin RWML client extension shell assembling all RWPP APIs, UI APIs, and core modules."
 group = "io.github.rwpp-team"
 
-val scopeTreeVersion = "0.1.1"
-val scopeTreeGroup = "io.github.minxyzgo"
-val scopeTreeCompiler = configurations.create("scopeTreeCompiler") {
-    isCanBeResolved = true
-    isCanBeConsumed = false
-    isTransitive = false
-}.also { dependencies.add(it.name, "$scopeTreeGroup:compose-scope-tree-compiler-plugin:$scopeTreeVersion") }
-
-tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
-    inputs.files(scopeTreeCompiler)
-    compilerOptions.freeCompilerArgs.add(
-        "-Xcompiler-plugin-order=dev.composescopetree.compiler>androidx.compose.compiler.plugins.kotlin"
-    )
-    compilerOptions.freeCompilerArgs.add(
-        providers.provider { "-Xplugin=${scopeTreeCompiler.singleFile.absolutePath}" }
-    )
-}
-
-if (providers.gradleProperty("generateAboutLibraries").orNull == "true") {
-    pluginManager.apply("com.mikepenz.aboutlibraries.plugin")
-}
-
-extensions.configure<org.koin.compiler.plugin.KoinGradleExtension>("koinCompiler") {
-    compileSafety.set(true)
-}
-
-allOpen {
-    annotations("org.koin.core.annotation.Single")
-}
-
-val androidCompileStubs = tasks.register<Zip>("androidCompileStubs") {
-    description = "Keep only android/ stubs from the bundled compatibility jar."
-    archiveFileName.set("android-compile-stubs.jar")
-    destinationDirectory.set(layout.buildDirectory.dir("compile-stubs"))
-    from(zipTree("$rootDir/lib/android.jar")) {
-        include("android/**")
-    }
-}
-
-val clientVersion = providers.provider { project.version.toString() }
-val clientBuildConfigDir = layout.buildDirectory.dir("generated/client-build-config")
-val generateClientBuildConfig = tasks.register("generateClientBuildConfig") {
-    description = "Generate ClientBuildConfig.kt with the current client version."
-    inputs.property("version", clientVersion)
-    outputs.dir(clientBuildConfigDir)
-    doLast {
-        val ver = clientVersion.get()
-        check(ver.matches(Regex("[A-Za-z0-9.+_-]+"))) { "Invalid client version: $ver" }
-        val config = clientBuildConfigDir.get().file("ClientBuildConfig.kt").asFile
-        config.parentFile.mkdirs()
-        config.writeText(
-            """
-            package io.github.rwpp.generated
-
-            internal object ClientBuildConfig {
-                const val VERSION = "$ver"
-            }
-            """.trimIndent() + "\n"
-        )
-    }
-}
-
 kotlin {
-    compilerOptions {
-        freeCompilerArgs.add("-Xexpect-actual-classes")
-    }
     androidTarget {
         publishLibraryVariants("release")
     }
     jvm {
-        val mainCompilation = compilations.getByName("main")
-        val uiRegression = compilations.create("uiRegression") {
-            associateWith(mainCompilation)
-            defaultSourceSet.kotlin.srcDir("src/uiRegression/kotlin")
-            defaultSourceSet.dependencies {
-                implementation(kotlin("test-junit"))
-                implementation(libs.game.lib)
-                implementation(libs.rwml.core)
-                implementation(libs.asm.framework)
-                implementation(libs.asm.tree)
-                runtimeOnly(files("$rootDir/lib/android.jar", "$rootDir/lib/lwjgl.jar", "$rootDir/lib/slick.jar"))
-                compileOnly(files(androidCompileStubs.flatMap { it.archiveFile }))
-            }
-        }
-        tasks.register<Test>("aeroUiTest") {
-            group = "verification"
-            description = "Run focused map preview, HUD and save UI regression tests."
-            testClassesDirs = uiRegression.output.classesDirs
-            classpath = uiRegression.output.allOutputs +
-                    uiRegression.runtimeDependencyFiles.filter { it.name.startsWith("game-lib-") } +
-                    uiRegression.runtimeDependencyFiles
-        }
         compilerOptions {
             jvmTarget.set(JvmTarget.JVM_17)
-            freeCompilerArgs.add("-Xjvm-default=all")
         }
     }
 
     sourceSets {
-        commonMain {
-            kotlin.srcDir(generateClientBuildConfig)
-        }
         commonMain.dependencies {
-            // Core APIs (16)
+            // Public APIs (16)
             api(project(":rwpp-api-core"))
             api(project(":rwpp-api-coroutines"))
             api(project(":rwpp-api-config"))
@@ -144,7 +47,7 @@ kotlin {
             api(project(":rwpp-api-extension"))
             api(project(":rwpp-api-aoi"))
 
-            // UI APIs (8)
+            // Public UI APIs (8)
             api(project(":rwpp-api-ui-core"))
             api(project(":rwpp-api-ui-theme"))
             api(project(":rwpp-api-ui-scrollbar"))
@@ -154,74 +57,17 @@ kotlin {
             api(project(":rwpp-api-ui-hud"))
             api(project(":rwpp-api-ui-host"))
 
-            // Internal runtimes (4)
-            implementation(project(":rwpp-runtime-engine"))
-            implementation(project(":rwpp-runtime-aoi"))
-            implementation(project(":rwpp-runtime-network"))
-            implementation(project(":rwpp-runtime-world-graphics"))
+            // Internal Core Implementations (5)
+            implementation(project(":rwpp-core-engine"))
+            implementation(project(":rwpp-core-aoi"))
+            implementation(project(":rwpp-core-network"))
+            implementation(project(":rwpp-core-world-graphics"))
+            implementation(project(":rwpp-core-client"))
 
             compileOnly(libs.rwml.core)
             compileOnly(libs.game.lib)
-            compileOnly(libs.asm.framework)
-            api(libs.compose.runtime)
-            api(libs.compose.foundation)
-            api(libs.compose.material3)
-            api(libs.compose.components.resources)
-            api(libs.compose.ui)
-            api("$scopeTreeGroup:compose-scope-tree-compose-ui:$scopeTreeVersion")
-            api(libs.compose.material.icons.core)
-            api(libs.koin.annotations)
-            api(libs.koin.compose)
-            api(libs.tomlkt)
-            api(libs.coil.compose)
-            api(libs.coil.network.okhttp)
-            implementation(libs.minimal.json)
-            implementation(libs.reorderable)
-            implementation(libs.ice4j)
-        }
-
-        commonTest.dependencies {
-            implementation(kotlin("test"))
-        }
-
-        jvmTest.dependencies {
-            implementation(libs.rwml.core)
-            implementation(libs.game.lib)
-            implementation(libs.asm.framework)
-            implementation(libs.asm.tree)
-            runtimeOnly(files("$rootDir/lib/lwjgl.jar", "$rootDir/lib/slick.jar"))
-            runtimeOnly(files("$rootDir/lib/android.jar"))
-            compileOnly(files(androidCompileStubs.flatMap { it.archiveFile }))
-        }
-
-        androidMain.dependencies {
-            api(libs.androidx.activity.compose)
-            api(libs.androidx.appcompat)
-            api(libs.androidx.core.ktx)
-            implementation(libs.coil.gif)
-        }
-
-        jvmMain {
-            kotlin.srcDir("src/scopeTreeProbe/kotlin")
-        }
-        jvmMain.dependencies {
-            compileOnly(files("$rootDir/lib/slick.jar", "$rootDir/lib/lwjgl.jar"))
-            api(libs.compose.desktop.common)
-            compileOnly(files(androidCompileStubs.flatMap { it.archiveFile }))
-            implementation(libs.desktop.jvm.windows.x64)
-            implementation(libs.desktop.jvm.macos.arm64)
-            implementation(libs.desktop.jvm.linux.x64)
         }
     }
-}
-
-tasks.named<Test>("jvmTest") {
-    val testClasspath = classpath
-    classpath = testClasspath.filter { it.name.startsWith("game-lib-") } + testClasspath
-}
-
-compose.resources {
-    packageOfResClass = "io.github.rwpp.generated"
 }
 
 android {

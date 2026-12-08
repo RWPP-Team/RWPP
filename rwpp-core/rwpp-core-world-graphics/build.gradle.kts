@@ -10,7 +10,7 @@ plugins {
 
 description = "Internal RWPP native OpenGL/GLES world terrain, water, shadow, range shaders and Skia texture bridge."
 
-apply(from = rootProject.file("gradle/rwpp-runtime-module.gradle.kts"))
+apply(from = rootProject.file("gradle/rwpp-core-module.gradle.kts"))
 
 kotlin {
     compilerOptions {

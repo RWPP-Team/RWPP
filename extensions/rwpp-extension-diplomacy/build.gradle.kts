@@ -81,7 +81,7 @@ tasks.register("verifyJvmDiplomacyExtension") {
         val leaked = compileClasspath.get().incoming.resolutionResult.allComponents.mapNotNull { component ->
             when (val id = component.id) {
                 is org.gradle.api.artifacts.component.ProjectComponentIdentifier ->
-                    id.projectPath.takeIf { it.contains("ui") || it.contains("aoi") || it.contains("client") || it.contains("runtime") }
+                    id.projectPath.takeIf { it.contains("ui") || it.contains("aoi") || it.contains("client") || it.contains("rwpp-core-") }
                 is org.gradle.api.artifacts.component.ModuleComponentIdentifier ->
                     id.displayName.takeIf { id.group.contains("compose") || id.group.contains("skiko") }
                 else -> null
