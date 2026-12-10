@@ -16,9 +16,6 @@ import io.github.rwpp.api.net.Net
 import io.github.rwpp.config.MultiplayerPreferences
 import io.github.rwpp.net.Ipv6RoomDirectory
 import io.github.rwpp.net.RcnRoomList
-import io.github.rwpp.net.RTSBoxDownloadWeeklyProtocol
-import io.github.rwpp.net.RTSBoxProtocol
-import io.github.rwpp.net.bbsProtocols
 import org.koin.core.annotation.Single
 
 /** Registers RWPP-only network behavior on top of the shared API network service. */
@@ -28,11 +25,6 @@ class NetProductInitialization(
     private val multiplayerPreferences: MultiplayerPreferences,
 ) : Initialization {
     override fun init() {
-        net.bbsProtocols.apply {
-            if (none { it.name == RTSBoxProtocol.name }) add(RTSBoxProtocol)
-            if (none { it.name == RTSBoxDownloadWeeklyProtocol.name }) add(RTSBoxDownloadWeeklyProtocol)
-        }
-
         val serverConfigs = multiplayerPreferences.allServerConfig
         serverConfigs.removeAll(::isLegacyQRoomList)
         if (serverConfigs.none { it.name == OFFICIAL_ROOM_LIST_NAME }) {

@@ -61,7 +61,8 @@ kotlin {
         jvmMain.dependencies {
             compileOnly(files(tasks.named<Zip>("androidCompileStubs").flatMap { it.archiveFile }))
             api(libs.compose.desktop.common)
-            compileOnly(files("$rootDir/lib/slick.jar", "$rootDir/lib/lwjgl.jar"))
+            compileOnly(files("$rootDir/lib/slick.jar"))
+            compileOnly(libs.lwjgl.get().toString()) { isTransitive = false }
         }
         androidMain.dependencies {
             api(libs.androidx.activity.compose)

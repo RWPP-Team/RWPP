@@ -28,6 +28,9 @@ abstract class NativeBattleAccessMixin {
     @Invoker("getSpecialActionBlockTime")
     abstract fun rwppActionBlockFraction(action: SpecialAction): Float
 
+    @Invoker("getSpecialActionCooldown")
+    abstract fun rwppActionCooldown(action: SpecialAction): Float
+
     @Invoker("isSpecialActionVisibleCached")
     abstract fun rwppActionVisible(action: SpecialAction, units: ArrayList<OrderableUnit>): Boolean
 }

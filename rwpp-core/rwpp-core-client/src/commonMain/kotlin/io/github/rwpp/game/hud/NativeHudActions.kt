@@ -53,6 +53,14 @@ internal fun hudActionCooldownForSelection(action: SpecialAction, productionProg
     return if (value.isFinite()) value.coerceIn(0f, 1f) else 0f
 }
 
+internal fun hudActionCooldownMillisForSelection(action: SpecialAction): Float {
+    val value = runCatching {
+        (GameEngine.getInstance()?.interfaceEngine?.battleInterface as? NativeBattleAccess)
+            ?.rwppActionCooldown(action)
+    }.getOrNull() ?: return 0f
+    return if (value.isFinite() && value > 0f) value else 0f
+}
+
 internal fun hudActionLabelForUnit(action: SpecialAction, owner: GameUnit?): String {
     return owner?.let(action::getDisplayNameForUnit) ?: action.displayName
 }

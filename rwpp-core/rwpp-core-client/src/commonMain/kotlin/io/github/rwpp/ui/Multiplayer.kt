@@ -33,6 +33,8 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -819,7 +821,13 @@ class MultiplayerScreen : Screen {
         ) { index ->
             val desc = descriptions[index]
 
-            val accentColor: Color = MaterialTheme.colorScheme.primary
+            val style = io.github.rwpp.api.ui.theme.LocalRwppThemeStyle.current
+            val listCardStyle = style.listCard
+            val clock = io.github.rwpp.api.ui.theme.LocalRwppThemeClock.current
+            val colors = MaterialTheme.colorScheme
+            val animationsEnabled = io.github.rwpp.api.ui.core.AeroUiSettings.animationsEnabled
+            val controlFont = if (style.typography.useMonospaceControls) FontFamily.Monospace else MaterialTheme.typography.bodyMedium.fontFamily
+            val accentColor: Color = colors.primary
             val interactionSource = remember { MutableInteractionSource() }
             val isHovered by interactionSource.collectIsHoveredAsState()
             val isPressed by interactionSource.collectIsPressedAsState()
@@ -830,48 +838,85 @@ class MultiplayerScreen : Screen {
 
             val scale by animateFloatAsState(
                 targetValue = when {
-                    isPressed -> 0.96f
-                    isHovered -> 1.02f
+                    isPressed -> listCardStyle.pressScale
+                    isHovered -> listCardStyle.hoverScale
                     else -> 1.0f
                 },
-                animationSpec = spring(dampingRatio = 0.6f, stiffness = 800f),
-                label = "menuBtnScale"
+                animationSpec = spring(dampingRatio = 0.65f, stiffness = 800f),
+                label = "roomCardScale"
             )
 
             val animBgColor by animateColorAsState(
                 targetValue = when {
-                    isPressed -> accentColor.copy(alpha = 0.35f)
-                    isHovered -> accentColor.copy(alpha = 0.2f)
-                    else -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.4f)
+                    isPressed -> accentColor.copy(alpha = 0.24f)
+                    isHovered -> accentColor.copy(alpha = 0.14f)
+                    else -> colors.surfaceContainer.copy(alpha = 0.52f)
                 },
                 animationSpec = tween(150),
-                label = "menuBtnBg"
+                label = "roomCardBg"
             )
 
             val animBorderColor by animateColorAsState(
                 targetValue = when {
-                    isPressed -> Color.White
-                    isHovered -> accentColor
-                    else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                    isPressed -> accentColor
+                    isHovered -> accentColor.copy(alpha = 0.85f)
+                    else -> colors.outlineVariant.copy(alpha = 0.45f)
                 },
                 animationSpec = tween(150),
-                label = "menuBtnBorder"
+                label = "roomCardBorder"
             )
 
-            val shape = remember { AeroSciFiTheme.ChamferAeroShape(12f) }
+            val shape = style.shapes.control
+            val bgPainter = listCardStyle.backgroundPainter
+            val fgPainter = listCardStyle.foregroundPainter
+            val cardContext = io.github.rwpp.api.ui.theme.ThemeControlDrawContext(
+                accentColor = accentColor,
+                secondaryColor = colors.secondary,
+                tertiaryColor = colors.tertiary,
+                borderColor = animBorderColor,
+                surfaceColor = colors.surfaceContainer,
+                isHovered = isHovered,
+                isPressed = isPressed,
+                timeSeconds = if (listCardStyle.animated && animationsEnabled) clock.timeSeconds else 0f,
+                animationsEnabled = animationsEnabled,
+            )
 
             Box(
                 modifier = Modifier
+                    .animateItem()
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 3.dp)
                     .graphicsLayer {
                         scaleX = scale
                         scaleY = scale
                     }
                     .clip(shape)
-                    .background(animBgColor)
-                    .border(1.dp, animBorderColor, shape)
-                    .animateItem()
-                    .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                    .then(
+                        if (bgPainter != null) {
+                            Modifier.drawBehind { bgPainter.invoke(this, cardContext) }
+                        } else {
+                            Modifier.background(animBgColor)
+                        }
+                    )
+                    .then(
+                        if (fgPainter != null) {
+                            Modifier.drawWithContent {
+                                drawContent()
+                                fgPainter.invoke(this, cardContext)
+                            }
+                        } else if (listCardStyle.showLeftAccentBar && (isHovered || isPressed)) {
+                            Modifier.drawWithContent {
+                                drawContent()
+                                drawRect(
+                                    color = accentColor,
+                                    size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height),
+                                )
+                            }
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .border(listCardStyle.borderWidth, animBorderColor, shape)
                     .clickable(interactionSource = interactionSource, indication = null) {
                         selectedRoomDescription = desc
                         showJoinRequestDialog = true
@@ -904,7 +949,7 @@ class MultiplayerScreen : Screen {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -919,6 +964,7 @@ class MultiplayerScreen : Screen {
                             color = color,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
+                            fontFamily = controlFont,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(0.3f)
@@ -927,6 +973,7 @@ class MultiplayerScreen : Screen {
                             text = desc.mapName.removeSuffix(".tmx"),
                             color = MaterialTheme.colorScheme.onSurface,
                             fontSize = 12.sp,
+                            fontFamily = controlFont,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(0.5f)
@@ -935,6 +982,7 @@ class MultiplayerScreen : Screen {
                             text = "${desc.playerCurrentCount ?: ""}/${desc.playerMaxCount}",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 12.sp,
+                            fontFamily = controlFont,
                         )
                     }
                     Spacer(modifier = Modifier.width(10.dp))
@@ -1314,15 +1362,10 @@ class MultiplayerScreen : Screen {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
-                        RangeSlider(
+                        AeroRangeSlider(
                             valueRange = 0f..100f,
                             modifier = Modifier.fillMaxWidth(),
                             value = range.first.toFloat()..range.last.toFloat(),
-                            colors = SliderDefaults.colors(
-                                thumbColor = MaterialTheme.colorScheme.primary,
-                                activeTrackColor = MaterialTheme.colorScheme.primary,
-                                inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
-                            ),
                             onValueChange = { range = it.start.roundToInt()..it.endInclusive.roundToInt() },
                             onValueChangeFinished = { playerLimitRange = range }
                         )

@@ -192,7 +192,7 @@ internal object DiplomacyRuntime {
             publishBoards()
         }
 
-        private fun teamName(id: Int): String = Team.getTeam(id)?.name.orEmpty().ifBlank { "#$id" }.take(28)
+        private fun teamName(id: Int): String = DiplomacyNative.team(id)?.name.orEmpty().ifBlank { "#$id" }.take(28)
 
         fun publishNow(force: Boolean = false) {
             val baseSnapshot = session.snapshot(localTeamId())
@@ -325,116 +325,10 @@ internal object DiplomacyRuntime {
             }
         }
 
-        private class SharedLensData(
-            val tintAreas: List<WorldAreaOverlay>,
-            val borders: List<WorldBorderSegment>,
-            val minimapGrid: MinimapGridOverlay,
-        )
-
         private fun buildSharedLensOverlay(
             current: TerritoryGrid,
             blocByTeam: Map<Int, Int>,
-        ): SharedLensData {
-            val cols = current.columns
-            val rows = current.rows
-            val owners = current.backingOwners
-            val cellSize = current.cellSize
-
-            val ownerToBloc = IntArray(256) { -1 }
-            val ownerToRgb = IntArray(256)
-            val ownerToMinimapArgb = IntArray(256)
-            for (encoded in 1..255) {
-                val owner = encoded - 1
-                val bloc = blocByTeam[owner] ?: owner
-                val rgb = DiplomacyNative.teamColorArgb(bloc)
-                ownerToBloc[encoded] = bloc
-                ownerToRgb[encoded] = rgb
-                ownerToMinimapArgb[encoded] = (rgb and 0x00FFFFFF) or 0x58000000
-            }
-
-            // Build minimap pixel array + 2D-merged world tint rectangles (collapses ~3,000 row strips into ~150-300 rects).
-            class ActiveStrip(val startCol: Int, val endCol: Int, val bloc: Int, val colorRgb: Int, val topRow: Int, var bottomRow: Int)
-            val colors = IntArray(cols * rows)
-            val completed = ArrayList<WorldAreaOverlay>(256)
-            var prevActive = HashMap<Long, ActiveStrip>(64)
-            var nextActive = HashMap<Long, ActiveStrip>(64)
-            fun stripKey(startCol: Int, endCol: Int, bloc: Int): Long =
-                ((bloc.toLong() and 0xFFFFFL) shl 40) or ((startCol.toLong() and 0xFFFFFL) shl 20) or (endCol.toLong() and 0xFFFFFL)
-
-            for (row in 0 until rows) {
-                val rowBase = row * cols
-                nextActive.clear()
-                var col = 0
-                while (col < cols) {
-                    val enc = owners[rowBase + col].toInt() and 0xFF
-                    val bloc = ownerToBloc[enc]
-                    if (bloc < 0) {
-                        col++
-                        continue
-                    }
-                    val rgb = ownerToRgb[enc]
-                    val mmArgb = ownerToMinimapArgb[enc]
-                    val startCol = col
-                    colors[rowBase + col] = mmArgb
-                    col++
-                    while (col < cols) {
-                        val nextEnc = owners[rowBase + col].toInt() and 0xFF
-                        if (ownerToBloc[nextEnc] != bloc) break
-                        colors[rowBase + col] = mmArgb
-                        col++
-                    }
-                    val key = stripKey(startCol, col, bloc)
-                    val existing = prevActive.remove(key)
-                    if (existing != null) {
-                        existing.bottomRow = row + 1
-                        nextActive[key] = existing
-                    } else {
-                        nextActive[key] = ActiveStrip(startCol, col, bloc, rgb, row, row + 1)
-                    }
-                }
-                for (finished in prevActive.values) {
-                    if (completed.size < 2_048) {
-                        completed += WorldAreaOverlay(
-                            finished.startCol * cellSize,
-                            finished.topRow * cellSize,
-                            finished.endCol * cellSize,
-                            finished.bottomRow * cellSize,
-                            finished.colorRgb,
-                            alpha = 0.08f,
-                            onlyWhenPlacing = false,
-                        )
-                    }
-                }
-                val swap = prevActive
-                prevActive = nextActive
-                nextActive = swap
-            }
-            for (finished in prevActive.values) {
-                if (completed.size < 2_048) {
-                    completed += WorldAreaOverlay(
-                        finished.startCol * cellSize,
-                        finished.topRow * cellSize,
-                        finished.endCol * cellSize,
-                        finished.bottomRow * cellSize,
-                        finished.colorRgb,
-                        alpha = 0.08f,
-                        onlyWhenPlacing = false,
-                    )
-                }
-            }
-
-            fun blocOf(owner: Int): Int = if (owner < 0) -1 else (blocByTeam[owner] ?: owner)
-            val borders = DiplomacyNative.extractBorderSegments(
-                grid = current,
-                includeOwner = { it >= 0 },
-                colorForGroup = { bloc -> (DiplomacyNative.teamColorArgb(bloc) and 0x00FFFFFF) or 0xDD000000.toInt() },
-                groupOf = ::blocOf,
-                onlyWhenPlacing = false,
-            )
-
-            val minimapGrid = MinimapGridOverlay(cellSize, cols, rows, colors, worldAlpha = 0f)
-            return SharedLensData(completed, borders, minimapGrid)
-        }
+        ): SharedLensData = buildSharedLensOverlayData(current, blocByTeam, DiplomacyNative::teamColorArgb)
 
         private fun publishOverlayFor(
             viewer: Int,
@@ -582,7 +476,7 @@ internal object DiplomacyRuntime {
 
         private fun targetTeam(actor: Int, id: Long): Int? {
             if (id <= 0L) return null
-            val viewer = Team.getTeam(actor) ?: return null
+            val viewer = DiplomacyNative.team(actor) ?: return null
             val unit = GameObject.getUnitFromId(id, true) ?: return null
             val team = unit.team ?: return null
             return team.teamId.takeIf { !unit.dead && team !== viewer && it >= 0 && !team.isSpectator() && unit.isVisibleToTeam(viewer) }
@@ -613,8 +507,8 @@ internal object DiplomacyRuntime {
         }
 
         private fun record(team: Int, other: Int, key: String, status: String) {
-            val recipient = Team.getTeam(team)?.takeUnless { DiplomacyNative.isAi(team) } ?: return
-            val peer = Team.getTeam(other)?.name.orEmpty().take(48)
+            val recipient = DiplomacyNative.team(team)?.takeUnless { DiplomacyNative.isAi(team) } ?: return
+            val peer = DiplomacyNative.team(other)?.name.orEmpty().take(48)
             val (title, body, color) = formatChatMessage(key, status, peer)
             game.gameRoom.sendMessageToPlayer(recipient, title, body, color)
         }
@@ -845,6 +739,127 @@ internal object DiplomacyRuntime {
     internal fun localTeamId(): Int = GameEngine.getInstance()?.playerTeam?.teamId ?: 0
 }
 
+internal class SharedLensData(
+    val tintAreas: List<WorldAreaOverlay>,
+    val borders: List<WorldBorderSegment>,
+    val minimapGrid: MinimapGridOverlay,
+)
+
+internal fun buildSharedLensOverlayData(
+    current: TerritoryGrid,
+    blocByTeam: Map<Int, Int>,
+    colorForBloc: (Int) -> Int,
+): SharedLensData {
+    val cols = current.columns
+    val rows = current.rows
+    val owners = current.backingOwners
+    val cellSize = current.cellSize
+
+    // Lazily resolve only encoded team IDs actually present in the territory grid so we
+    // never probe out-of-range Team slots (which would trigger GameEngine.logWarningWithStack).
+    val ownerToBloc = IntArray(256) { -2 }
+    ownerToBloc[0] = -1
+    val ownerToRgb = IntArray(256)
+    val ownerToMinimapArgb = IntArray(256)
+    val blocColorCache = HashMap<Int, Int>(8)
+    fun cachedBlocColor(bloc: Int): Int = blocColorCache.getOrPut(bloc) { colorForBloc(bloc) }
+    fun resolveBloc(enc: Int): Int {
+        val cached = ownerToBloc[enc]
+        if (cached != -2) return cached
+        val owner = enc - 1
+        val bloc = blocByTeam[owner] ?: owner
+        val rgb = cachedBlocColor(bloc)
+        ownerToBloc[enc] = bloc
+        ownerToRgb[enc] = rgb
+        ownerToMinimapArgb[enc] = (rgb and 0x00FFFFFF) or 0x58000000
+        return bloc
+    }
+
+    // Build minimap pixel array + 2D-merged world tint rectangles (collapses ~3,000 row strips into ~150-300 rects).
+    class ActiveStrip(val startCol: Int, val endCol: Int, val bloc: Int, val colorRgb: Int, val topRow: Int, var bottomRow: Int)
+    val colors = IntArray(cols * rows)
+    val completed = ArrayList<WorldAreaOverlay>(256)
+    var prevActive = HashMap<Long, ActiveStrip>(64)
+    var nextActive = HashMap<Long, ActiveStrip>(64)
+    fun stripKey(startCol: Int, endCol: Int, bloc: Int): Long =
+        ((bloc.toLong() and 0xFFFFFL) shl 40) or ((startCol.toLong() and 0xFFFFFL) shl 20) or (endCol.toLong() and 0xFFFFFL)
+
+    for (row in 0 until rows) {
+        val rowBase = row * cols
+        nextActive.clear()
+        var col = 0
+        while (col < cols) {
+            val enc = owners[rowBase + col].toInt() and 0xFF
+            val bloc = if (enc == 0) -1 else resolveBloc(enc)
+            if (bloc < 0) {
+                col++
+                continue
+            }
+            val rgb = ownerToRgb[enc]
+            val mmArgb = ownerToMinimapArgb[enc]
+            val startCol = col
+            colors[rowBase + col] = mmArgb
+            col++
+            while (col < cols) {
+                val nextEnc = owners[rowBase + col].toInt() and 0xFF
+                val nextBloc = if (nextEnc == 0) -1 else resolveBloc(nextEnc)
+                if (nextBloc != bloc) break
+                colors[rowBase + col] = mmArgb
+                col++
+            }
+            val key = stripKey(startCol, col, bloc)
+            val existing = prevActive.remove(key)
+            if (existing != null) {
+                existing.bottomRow = row + 1
+                nextActive[key] = existing
+            } else {
+                nextActive[key] = ActiveStrip(startCol, col, bloc, rgb, row, row + 1)
+            }
+        }
+        for (finished in prevActive.values) {
+            if (completed.size < 2_048) {
+                completed += WorldAreaOverlay(
+                    finished.startCol * cellSize,
+                    finished.topRow * cellSize,
+                    finished.endCol * cellSize,
+                    finished.bottomRow * cellSize,
+                    finished.colorRgb,
+                    alpha = 0.08f,
+                    onlyWhenPlacing = false,
+                )
+            }
+        }
+        val swap = prevActive
+        prevActive = nextActive
+        nextActive = swap
+    }
+    for (finished in prevActive.values) {
+        if (completed.size < 2_048) {
+            completed += WorldAreaOverlay(
+                finished.startCol * cellSize,
+                finished.topRow * cellSize,
+                finished.endCol * cellSize,
+                finished.bottomRow * cellSize,
+                finished.colorRgb,
+                alpha = 0.08f,
+                onlyWhenPlacing = false,
+            )
+        }
+    }
+
+    fun blocOf(owner: Int): Int = if (owner < 0) -1 else (blocByTeam[owner] ?: owner)
+    val borders = DiplomacyNative.extractBorderSegments(
+        grid = current,
+        includeOwner = { it >= 0 },
+        colorForGroup = { bloc -> (cachedBlocColor(bloc) and 0x00FFFFFF) or 0xDD000000.toInt() },
+        groupOf = ::blocOf,
+        onlyWhenPlacing = false,
+    )
+
+    val minimapGrid = MinimapGridOverlay(cellSize, cols, rows, colors, worldAlpha = 0f)
+    return SharedLensData(completed, borders, minimapGrid)
+}
+
 /** Legacy board builder kept compatible for fallback clients and unit tests. */
 internal fun diplomacyBoard(
     snapshot: DiplomacySnapshot,
@@ -1023,16 +1038,16 @@ internal object DiplomacyHooks {
             host.tickPeriodic()
         }
         GlobalEventChannel.filter(UnitDiedEvent::class).subscribeAlways(owner) { event ->
-            if (event.unit.isBuilding()) DiplomacyRuntime.hostOrNull()?.markTerritoryDirty()
+            if (!event.unit.isPlaceholder && event.unit.isBuilding()) DiplomacyRuntime.hostOrNull()?.markTerritoryDirty()
         }
         GlobalEventChannel.filter(UnitConstructionCompletedEvent::class).subscribeAlways(owner) { event ->
-            if (event.unit.isBuilding()) DiplomacyRuntime.hostOrNull()?.markTerritoryDirty()
+            if (!event.unit.isPlaceholder && event.unit.isBuilding()) DiplomacyRuntime.hostOrNull()?.markTerritoryDirty()
         }
         GlobalEventChannel.filter(UnitRemovedEvent::class).subscribeAlways(owner) { event ->
-            if (event.unit.isBuilding()) DiplomacyRuntime.hostOrNull()?.markTerritoryDirty()
+            if (!event.unit.isPlaceholder && event.unit.isBuilding()) DiplomacyRuntime.hostOrNull()?.markTerritoryDirty()
         }
         GlobalEventChannel.filter(UnitTeamChangedEvent::class).subscribeAlways(owner) { event ->
-            if (event.unit.isBuilding()) DiplomacyRuntime.hostOrNull()?.markTerritoryDirty()
+            if (!event.unit.isPlaceholder && event.unit.isBuilding()) DiplomacyRuntime.hostOrNull()?.markTerritoryDirty()
         }
         GlobalEventChannel.filter(CommandQueueEvent::class).subscribeAlways(owner) { event ->
             val host = DiplomacyRuntime.hostOrNull() ?: return@subscribeAlways

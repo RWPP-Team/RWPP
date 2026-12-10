@@ -30,6 +30,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
@@ -39,8 +41,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.rwpp.api.ui.core.AeroUiSettings
 import io.github.rwpp.api.ui.core.UiSounds
 import io.github.rwpp.api.ui.core.WindowManager
+import io.github.rwpp.api.ui.theme.LocalRwppThemeClock
+import io.github.rwpp.api.ui.theme.LocalRwppThemeStyle
+import io.github.rwpp.api.ui.theme.ThemeControlDrawContext
 
 /**
  * Compact selection pages use one virtualized vertical page scroll. Headers, filters, selectable
@@ -81,6 +87,8 @@ fun ResponsiveFilterChoices(
     onItemSelected: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val style = LocalRwppThemeStyle.current
+    val controlFont = if (style.typography.useMonospaceControls) FontFamily.Monospace else MaterialTheme.typography.bodyMedium.fontFamily
 
     Row(
         modifier = modifier
@@ -93,7 +101,7 @@ fun ResponsiveFilterChoices(
             modifier = Modifier.widthIn(min = 52.dp, max = 84.dp),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 12.sp,
-            fontFamily = FontFamily.Monospace,
+            fontFamily = controlFont,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -122,7 +130,15 @@ private fun ResponsiveFilterChoice(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    val accent = MaterialTheme.colorScheme.primary
+    val colors = MaterialTheme.colorScheme
+    val accent = colors.primary
+    val style = LocalRwppThemeStyle.current
+    val navStyle = style.navigation
+    val buttonStyle = style.button
+    val clock = LocalRwppThemeClock.current
+    val animationsEnabled = AeroUiSettings.animationsEnabled
+    val shape = style.shapes.compact
+    val controlFont = if (style.typography.useMonospaceControls) FontFamily.Monospace else MaterialTheme.typography.bodyMedium.fontFamily
     val interactionSource = androidx.compose.runtime.remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -132,7 +148,7 @@ private fun ResponsiveFilterChoice(
     }
 
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.96f else if (isHovered) 1.02f else 1f,
+        targetValue = if (isPressed) buttonStyle.pressScale else if (isHovered) buttonStyle.hoverScale else 1f,
         animationSpec = spring(dampingRatio = 0.65f, stiffness = 700f),
         label = "filterChoiceScale",
     )
@@ -150,11 +166,25 @@ private fun ResponsiveFilterChoice(
         targetValue = when {
             isPressed -> Color.White
             selected || isHovered -> accent
-            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
+            else -> colors.outlineVariant.copy(alpha = 0.42f)
         },
         animationSpec = tween(120),
         label = "filterChoiceBorder",
     )
+    val choiceContext = ThemeControlDrawContext(
+        accentColor = accent,
+        secondaryColor = colors.secondary,
+        tertiaryColor = colors.tertiary,
+        borderColor = borderColor,
+        surfaceColor = colors.surfaceContainer,
+        isHovered = isHovered,
+        isPressed = isPressed,
+        isSelected = selected,
+        timeSeconds = if (navStyle.animated && animationsEnabled) clock.timeSeconds else 0f,
+        animationsEnabled = animationsEnabled,
+    )
+    val bgPainter = navStyle.tabBackgroundPainter
+    val fgPainter = navStyle.tabForegroundPainter
 
     Box(
         modifier = Modifier
@@ -162,9 +192,25 @@ private fun ResponsiveFilterChoice(
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(RoundedCornerShape(6.dp))
-            .background(backgroundColor)
-            .border(1.dp, borderColor, RoundedCornerShape(6.dp))
+            .clip(shape)
+            .then(
+                if (bgPainter != null) {
+                    Modifier.drawBehind { bgPainter.invoke(this, choiceContext) }
+                } else {
+                    Modifier.background(backgroundColor)
+                }
+            )
+            .then(
+                if (fgPainter != null) {
+                    Modifier.drawWithContent {
+                        drawContent()
+                        fgPainter.invoke(this, choiceContext)
+                    }
+                } else {
+                    Modifier
+                }
+            )
+            .border(navStyle.tabBorderWidth, borderColor, shape)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -179,7 +225,7 @@ private fun ResponsiveFilterChoice(
             .padding(horizontal = 9.dp, vertical = 7.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (selected || isHovered || isPressed) {
+            if (buttonStyle.showLeftAccentBar && (selected || isHovered || isPressed)) {
                 Box(
                     Modifier
                         .width(3.dp)
@@ -190,9 +236,14 @@ private fun ResponsiveFilterChoice(
             }
             Text(
                 text = text,
-                color = if (selected || isHovered || isPressed) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = when {
+                    isPressed -> buttonStyle.pressTextColor ?: accent
+                    selected -> navStyle.selectedTextColor ?: accent
+                    isHovered -> navStyle.hoverTextColor ?: buttonStyle.hoverTextColor ?: accent
+                    else -> colors.onSurfaceVariant
+                },
                 fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = controlFont,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )

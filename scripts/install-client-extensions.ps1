@@ -239,17 +239,12 @@ $nativeJavaGames = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue
 if ($runningGame.Count -gt 0 -or $nativeJavaGames.Count -gt 0) {
     # Loaded JARs can be locked by the JVM. Keep those archives intact and select the new
     # content-addressed archive for the next process instead of terminating a user's game.
-    $liveBackup = Join-Path $gameRootResolved ('rwpp-backup-client-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + '-live')
-    Assert-DirectChildPath $liveBackup $gameRootResolved 'Live-update backup'
-    [void][IO.Directory]::CreateDirectory($liveBackup)
-    $liveStateBackup = Join-Path $liveBackup 'extension-state.properties'
-    if ($stateExists) { Copy-Item -LiteralPath $statePath -Destination $liveStateBackup }
-    foreach ($archive in $installedArchives) {
-        Copy-Item -LiteralPath $archive.Path -Destination (Join-Path $liveBackup $archive.Name)
-    }
+    $originalStateContent = if ($stateExists) { [IO.File]::ReadAllText($statePath, $stateEncoding) } else { $null }
     $liveCreated = [Collections.Generic.List[string]]::new()
     $liveStateCommitted = $false
     $liveStateHash = $null
+    $pending = $null
+    $livePendingState = $null
     try {
         $same = $installedArchives | Where-Object { $_.Id -ceq 'io.github.rwpp' -and $_.SHA256 -eq $clientHash } | Select-Object -First 1
         if ($same) { $destination = $same.Path }
@@ -265,6 +260,7 @@ if ($runningGame.Count -gt 0 -or $nativeJavaGames.Count -gt 0) {
                 throw 'Live-update archive checksum mismatch.'
             }
             [IO.File]::Move($pending, $destination)
+            $pending = $null
             $liveCreated.Add($destination)
         }
         if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant() -ne $clientHash) {
@@ -286,12 +282,12 @@ if ($runningGame.Count -gt 0 -or $nativeJavaGames.Count -gt 0) {
         [IO.File]::WriteAllLines($livePendingState, [string[]]$liveLines, $stateEncoding)
         $liveStateHash = (Get-FileHash -LiteralPath $livePendingState -Algorithm SHA256).Hash.ToLowerInvariant()
         [IO.File]::Move($livePendingState, $statePath, $true)
+        $livePendingState = $null
         $liveStateCommitted = $true
         $liveManifest = [ordered]@{
             schemaVersion = 2
             installedAt = (Get-Date).ToString('o')
             gameRoot = $gameRootResolved
-            backupDirectory = $liveBackup
             enabledClient = [bool]$EnableClient
             stateFile = $statePath
             stateSha256 = $liveStateHash
@@ -305,42 +301,34 @@ if ($runningGame.Count -gt 0 -or $nativeJavaGames.Count -gt 0) {
                 sha256 = $clientHash
             })
         }
-        Write-JsonFile (Join-Path $liveBackup 'backup-manifest.json') $liveManifest
         Write-JsonFile $installManifestPath $liveManifest
         [pscustomobject]@{
             Status = 'InstalledAlongsideRunningGame'
             RestartRequired = $true
             Client = $destination
             Client_SHA256 = $clientHash
-            Backup = $liveBackup
             Manifest = $installManifestPath
         }
     } catch {
-        if ($liveStateCommitted -and (Get-FileHash -LiteralPath $statePath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $liveStateHash -and $stateExists) {
-            Copy-Item -LiteralPath $liveStateBackup -Destination ($statePath + '.rollback')
-            [IO.File]::Move(($statePath + '.rollback'), $statePath, $true)
+        if ($liveStateCommitted -and $stateExists -and $null -ne $originalStateContent -and (Get-FileHash -LiteralPath $statePath -Algorithm SHA256).Hash.ToLowerInvariant() -eq $liveStateHash) {
+            [IO.File]::WriteAllText($statePath, $originalStateContent, $stateEncoding)
+        }
+        foreach ($stale in @($pending, $livePendingState)) {
+            if ($null -ne $stale -and (Test-Path -LiteralPath $stale -PathType Leaf)) {
+                Remove-Item -LiteralPath $stale -Force -ErrorAction SilentlyContinue
+            }
         }
         foreach ($created in $liveCreated) {
-            Assert-DirectChildPath $created $extensionsDirectory 'Failed live-update archive'
-            Move-ToBackup $created (Join-Path $liveBackup ([IO.Path]::GetFileName($created) + '.failed')) $liveBackup 'Failed live-update backup'
+            if (Test-Path -LiteralPath $created -PathType Leaf) {
+                Remove-Item -LiteralPath $created -Force -ErrorAction SilentlyContinue
+            }
         }
         throw
     }
     return
 }
 
-$stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'
-$backupLeaf = "rwpp-backup-client-$stamp-$([Guid]::NewGuid().ToString('N').Substring(0, 8))"
-$backupRoot = Join-Path $gameRootResolved $backupLeaf
-Assert-ContainedPath $backupRoot $gameRootResolved 'Backup directory'
-Assert-DirectChildPath $backupRoot $gameRootResolved 'Backup directory'
-if (Test-Path -LiteralPath $backupRoot) { throw "Backup directory already exists: $backupRoot" }
-
-$quarantineDirectory = Join-Path $backupRoot 'quarantine'
-$failedDirectory = Join-Path $backupRoot 'failed-install'
-$stateBackupPath = Join-Path $backupRoot 'extension-state.properties'
-$backupManifestPath = Join-Path $backupRoot 'backup-manifest.json'
-$originalManifestBackupPath = Join-Path $backupRoot 'client-extension-install.previous.json'
+$originalStateContent = if ($stateExists) { [System.IO.File]::ReadAllText($statePath, $stateEncoding) } else { $null }
 $pendingClientPath = Join-Path $extensionsDirectory ($clientTargetName + '.' + [Guid]::NewGuid().ToString('N') + '.pending')
 $pendingStatePath = Join-Path $dataDirectory ('extension-state.properties.' + [Guid]::NewGuid().ToString('N') + '.pending')
 Assert-DirectChildPath $pendingClientPath $extensionsDirectory 'Staged archive'
@@ -348,13 +336,6 @@ Assert-DirectChildPath $pendingStatePath $dataDirectory 'Staged extension state'
 if ((Test-Path -LiteralPath $pendingClientPath) -or (Test-Path -LiteralPath $pendingStatePath)) {
     throw 'A generated staging path is already occupied; refusing to overwrite it.'
 }
-Assert-DirectChildPath $stateBackupPath $backupRoot 'State backup'
-Assert-DirectChildPath $backupManifestPath $backupRoot 'Backup manifest'
-Assert-DirectChildPath $originalManifestBackupPath $backupRoot 'Previous install manifest backup'
-Assert-ContainedPath $quarantineDirectory $backupRoot 'Quarantine directory'
-Assert-DirectChildPath $quarantineDirectory $backupRoot 'Quarantine directory'
-Assert-ContainedPath $failedDirectory $backupRoot 'Failed-install directory'
-Assert-DirectChildPath $failedDirectory $backupRoot 'Failed-install directory'
 
 $stateLines = [System.Collections.Generic.List[string]]::new()
 if ($stateExists) {
@@ -368,57 +349,10 @@ $stateText = [string]::Join("`r`n", [string[]]$stateLines)
 if ($stateLines.Count -gt 0) { $stateText += "`r`n" }
 $updatedStateHash = $null
 
-$manifestWritten = $false
 $stateReplaced = $false
-$installedClientCommitted = $false
 $manifestPendingPath = $null
-$plannedArchives = @($installedArchives | ForEach-Object {
-    [pscustomobject]@{
-        Id = $_.Id
-        Version = $_.Version
-        Name = $_.Name
-        OriginalPath = $_.Path
-        QuarantinePath = Join-Path $quarantineDirectory $_.Name
-        SHA256 = $_.SHA256
-    }
-})
-$backupManifest = [ordered]@{
-    schemaVersion = 2
-    status = 'prepared'
-    createdAt = (Get-Date).ToString('o')
-    gameRoot = $gameRootResolved
-    backupRoot = $backupRoot
-    sourceArtifacts = @(
-        [ordered]@{ id = $clientMetadata.Id; version = $clientMetadata.Version; path = $clientSourcePath; sha256 = $clientHash }
-    )
-    quarantinedArchives = $plannedArchives
-    stateBackup = if ($stateExists) { [ordered]@{ path = $stateBackupPath; sha256 = $originalStateHash } } else { $null }
-    previousInstallManifest = if (Test-Path -LiteralPath $installManifestPath -PathType Leaf) { $originalManifestBackupPath } else { $null }
-    enableClientRequested = [bool]$EnableClient
-    installedArchives = @()
-    installedStateSha256 = $null
-    failure = $null
-    rollbackIssues = @()
-}
 
 try {
-    [void][System.IO.Directory]::CreateDirectory($backupRoot)
-    Assert-NotReparsePoint $backupRoot 'Backup directory'
-    [void][System.IO.Directory]::CreateDirectory($quarantineDirectory)
-    Assert-ContainedPath $quarantineDirectory $backupRoot 'Quarantine directory'
-    Assert-DirectChildPath $quarantineDirectory $backupRoot 'Quarantine directory'
-
-    if ($stateExists) {
-        Copy-Item -LiteralPath $statePath -Destination $stateBackupPath -ErrorAction Stop
-        if ((Get-FileHash -LiteralPath $stateBackupPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $originalStateHash) {
-            throw 'Extension state backup checksum mismatch.'
-        }
-    }
-    if (Test-Path -LiteralPath $installManifestPath -PathType Leaf) {
-        Copy-Item -LiteralPath $installManifestPath -Destination $originalManifestBackupPath -ErrorAction Stop
-    }
-    Write-JsonFile $backupManifestPath $backupManifest
-
     Copy-Item -LiteralPath $clientSourcePath -Destination $pendingClientPath -ErrorAction Stop
     if ((Get-FileHash -LiteralPath $pendingClientPath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $clientHash) { throw 'Staged client checksum mismatch.' }
     $stagedClientMetadata = Read-ExtensionMetadata $pendingClientPath -RequireVersion
@@ -435,17 +369,14 @@ try {
         throw 'An extension state file appeared during install preparation; aborting without overwriting it.'
     }
 
-    foreach ($archive in $plannedArchives) {
-        Assert-DirectChildPath $archive.OriginalPath $extensionsDirectory 'Existing archive'
-        Assert-DirectChildPath $archive.QuarantinePath $quarantineDirectory 'Quarantined archive'
-        if (Test-Path -LiteralPath $archive.QuarantinePath) { throw "Quarantine target already exists: $($archive.QuarantinePath)" }
-        [void](Move-Item -LiteralPath $archive.OriginalPath -Destination $archive.QuarantinePath -ErrorAction Stop)
+    foreach ($archive in $installedArchives) {
+        Assert-DirectChildPath $archive.Path $extensionsDirectory 'Existing archive'
+        Remove-Item -LiteralPath $archive.Path -Force -ErrorAction Stop
     }
 
     Assert-DirectChildPath $clientTargetPath $extensionsDirectory 'Install destination'
     if (Test-Path -LiteralPath $clientTargetPath) { throw "Install destination unexpectedly became occupied: $clientTargetPath" }
     [System.IO.File]::Move($pendingClientPath, $clientTargetPath)
-    $installedClientCommitted = $true
 
     if (Test-Path -LiteralPath $statePath -PathType Leaf) {
         if ((Get-FileHash -LiteralPath $statePath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $originalStateHash) {
@@ -463,19 +394,10 @@ try {
     if ($verifiedMetadata.Id -cne $clientMetadata.Id -or $verifiedMetadata.Version -cne $clientMetadata.Version) { throw "Installed archive identity mismatch: $clientTargetPath" }
     if ((Get-FileHash -LiteralPath $statePath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $updatedStateHash) { throw 'Installed extension state checksum mismatch.' }
 
-    $backupManifest.status = 'succeeded'
-    $backupManifest.completedAt = (Get-Date).ToString('o')
-    $backupManifest.installedStateSha256 = $updatedStateHash
-    $backupManifest.installedArchives = @(
-        [ordered]@{ id = $clientMetadata.Id; version = $clientMetadata.Version; path = $clientTargetPath; sha256 = $clientHash }
-    )
-    Write-JsonFile $backupManifestPath $backupManifest
-
     $installManifest = [ordered]@{
         schemaVersion = 2
         installedAt = (Get-Date).ToString('o')
         gameRoot = $gameRootResolved
-        backupDirectory = $backupRoot
         enabledClient = [bool]$EnableClient
         stateFile = $statePath
         stateSha256 = $updatedStateHash
@@ -492,119 +414,27 @@ try {
     else {
         [System.IO.File]::Move($manifestPendingPath, $installManifestPath)
     }
-    $manifestWritten = $true
 
     [pscustomobject]@{
         Status = 'Installed'
         Client = $clientTargetPath
         Client_SHA256 = $clientHash
-        QuarantinedLegacyCount = $plannedArchives.Count
+        RemovedLegacyCount = $installedArchives.Count
         EnabledClient = [bool]$EnableClient
-        Backup = $backupRoot
         Manifest = $installManifestPath
     }
 }
 catch {
-    $failureMessage = $_.Exception.Message
-    $rollbackIssues = [System.Collections.Generic.List[string]]::new()
-
-    if (Test-Path -LiteralPath $backupRoot -PathType Container) {
-        try { [void][System.IO.Directory]::CreateDirectory($failedDirectory) }
-        catch { $rollbackIssues.Add("Could not create failed-install quarantine: $($_.Exception.Message)") }
-
-        if ($stateReplaced -and (Test-Path -LiteralPath $statePath -PathType Leaf)) {
-            try {
-                $currentHash = (Get-FileHash -LiteralPath $statePath -Algorithm SHA256).Hash.ToLowerInvariant()
-                if ($currentHash -eq $updatedStateHash) {
-                    if ($stateExists -and (Test-Path -LiteralPath $stateBackupPath -PathType Leaf)) {
-                        $restorePath = Join-Path $dataDirectory ('extension-state.properties.' + [Guid]::NewGuid().ToString('N') + '.rollback')
-                        Copy-Item -LiteralPath $stateBackupPath -Destination $restorePath -ErrorAction Stop
-                        [System.IO.File]::Move($restorePath, $statePath, $true)
-                    }
-                    else {
-                        $failedStatePath = Join-Path $failedDirectory 'extension-state.properties.installed'
-                        Move-ToBackup $statePath $failedStatePath $failedDirectory 'Failed state archive'
-                    }
-                }
-                else { $rollbackIssues.Add('Extension state changed after commit; it was left untouched during rollback.') }
-            }
-            catch { $rollbackIssues.Add("Could not restore extension state: $($_.Exception.Message)") }
-        }
-
-        if ($installedClientCommitted -and (Test-Path -LiteralPath $clientTargetPath -PathType Leaf)) {
-            try {
-                $currentHash = (Get-FileHash -LiteralPath $clientTargetPath -Algorithm SHA256).Hash.ToLowerInvariant()
-                if ($currentHash -eq $clientHash) {
-                    $failedPath = Join-Path $failedDirectory ([System.IO.Path]::GetFileName($clientTargetPath) + '.failed')
-                    Move-ToBackup $clientTargetPath $failedPath $failedDirectory 'Failed archive'
-                }
-                else { $rollbackIssues.Add("Install destination changed after commit and was left untouched: $clientTargetPath") }
-            }
-            catch { $rollbackIssues.Add("Could not quarantine failed archive $clientTargetPath`: $($_.Exception.Message)") }
-        }
-
-        foreach ($archive in $installedArchives) {
-            $quarantinePath = Join-Path $quarantineDirectory $archive.Name
-            if (-not (Test-Path -LiteralPath $quarantinePath -PathType Leaf)) { continue }
-            try {
-                if ((Get-FileHash -LiteralPath $quarantinePath -Algorithm SHA256).Hash.ToLowerInvariant() -ne $archive.SHA256) {
-                    $rollbackIssues.Add("Quarantined archive checksum changed; backup retained at $quarantinePath")
-                    continue
-                }
-                if (Test-Path -LiteralPath $archive.Path) {
-                    $rollbackIssues.Add("Original archive path is occupied; backup retained at $quarantinePath")
-                    continue
-                }
-                Assert-DirectChildPath $archive.Path $extensionsDirectory 'Restored archive'
-                [void](Move-Item -LiteralPath $quarantinePath -Destination $archive.Path -ErrorAction Stop)
-            }
-            catch { $rollbackIssues.Add("Could not restore original archive $($archive.Path): $($_.Exception.Message)") }
-        }
-
-        foreach ($pendingPath in @($pendingClientPath, $pendingStatePath)) {
-            if (-not (Test-Path -LiteralPath $pendingPath -PathType Leaf)) { continue }
-            try {
-                $pendingName = [System.IO.Path]::GetFileName($pendingPath) + '.pending'
-                $pendingBackup = Join-Path $failedDirectory $pendingName
-                if ($pendingPath.StartsWith($extensionsDirectory, [System.StringComparison]::OrdinalIgnoreCase)) {
-                    Move-ToBackup $pendingPath $pendingBackup $failedDirectory 'Pending archive'
-                }
-                elseif ($pendingPath.StartsWith($dataDirectory, [System.StringComparison]::OrdinalIgnoreCase)) {
-                    Move-ToBackup $pendingPath $pendingBackup $failedDirectory 'Pending state'
-                }
-            }
-            catch { $rollbackIssues.Add("Could not quarantine staged file $pendingPath`: $($_.Exception.Message)") }
-        }
-
-        if ($null -ne $manifestPendingPath -and (Test-Path -LiteralPath $manifestPendingPath -PathType Leaf)) {
-            try {
-                Assert-DirectChildPath $manifestPendingPath $buildDirectory 'Pending install manifest'
-                Move-ToBackup $manifestPendingPath (Join-Path $failedDirectory 'client-extension-install.json.pending') $failedDirectory 'Pending install manifest'
-            }
-            catch { $rollbackIssues.Add("Could not quarantine staged install manifest: $($_.Exception.Message)") }
-        }
-
-        if ($null -ne $backupManifest) {
-            $backupManifest.status = if ($rollbackIssues.Count -eq 0) { 'rolled-back' } else { 'rollback-incomplete' }
-            $backupManifest.failedAt = (Get-Date).ToString('o')
-            $backupManifest.failure = $failureMessage
-            $backupManifest.rollbackIssues = @($rollbackIssues.ToArray())
-            try { Write-JsonFile $backupManifestPath $backupManifest }
-            catch { $rollbackIssues.Add("Could not update backup manifest: $($_.Exception.Message)") }
+    if ($stateReplaced -and $stateExists -and $null -ne $originalStateContent -and (Test-Path -LiteralPath $statePath -PathType Leaf)) {
+        $currentHash = (Get-FileHash -LiteralPath $statePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($currentHash -eq $updatedStateHash) {
+            [System.IO.File]::WriteAllText($statePath, $originalStateContent, $stateEncoding)
         }
     }
-
-    if ($manifestWritten -and (Test-Path -LiteralPath $installManifestPath -PathType Leaf)) {
-        try { Move-ToBackup $installManifestPath (Join-Path $backupRoot 'client-extension-install.failed.json') $backupRoot 'Failed install manifest' }
-        catch { $rollbackIssues.Add("Could not preserve failed install manifest: $($_.Exception.Message)") }
-        if (Test-Path -LiteralPath $originalManifestBackupPath -PathType Leaf) {
-            try { Copy-Item -LiteralPath $originalManifestBackupPath -Destination $installManifestPath -ErrorAction Stop }
-            catch { $rollbackIssues.Add("Could not restore previous install manifest: $($_.Exception.Message)") }
+    foreach ($pendingPath in @($pendingClientPath, $pendingStatePath, $manifestPendingPath)) {
+        if ($null -ne $pendingPath -and (Test-Path -LiteralPath $pendingPath -PathType Leaf)) {
+            Remove-Item -LiteralPath $pendingPath -Force -ErrorAction SilentlyContinue
         }
-    }
-
-    if ($rollbackIssues.Count -gt 0) {
-        throw "Client extension install failed: $failureMessage. Rollback needs attention: $([string]::Join('; ', $rollbackIssues.ToArray())) Backup: $backupRoot"
     }
     throw
 }

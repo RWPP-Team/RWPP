@@ -55,6 +55,9 @@ kotlin {
         jvmMain.dependencies {
             compileOnly(files(tasks.named<Zip>("androidCompileStubs").flatMap { it.archiveFile }))
         }
+        jvmTest.dependencies {
+            implementation(kotlin("test"))
+        }
     }
 }
 

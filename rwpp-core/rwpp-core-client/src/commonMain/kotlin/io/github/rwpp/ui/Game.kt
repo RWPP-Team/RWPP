@@ -268,6 +268,7 @@ class GameScreen : Screen {
         var placementSource by remember { mutableStateOf<GameUnit?>(null, referentialEqualityPolicy()) }
         var placementTooltip by remember { mutableStateOf<CommandTooltip?>(null) }
         var placementShortages by remember { mutableStateOf(CommandCostShortages.None) }
+        var placementNotice by remember { mutableStateOf<HudActionStatusNotice?>(null) }
         OnGameUpdate {
             showPerformance = hotkeySettings.showPerformanceUsage
             val engine = GameEngine.getInstance()
@@ -316,14 +317,25 @@ class GameScreen : Screen {
                 }
                 val source = action?.let { ui.specialActionSourceUnit ?: selectedUnits.firstOrNull() }
                 val shortages = action?.let { hudActionCostShortages(it, source) } ?: CommandCostShortages.None
-                if (action !== placementAction || source !== placementSource || shortages != placementShortages) {
+                val notice = action?.let {
+                    hudActionStatusNotice(
+                        it,
+                        source,
+                        selectedUnits,
+                        usable = io.github.rwpp.game.hud.hudActionAffordableForSelection(it, selectedUnits),
+                    )
+                }
+                if (action !== placementAction || source !== placementSource ||
+                    shortages != placementShortages || notice != placementNotice
+                ) {
                     placementTooltip = action?.let {
-                        val (title, details) = hudActionInfo(it, source, shortages)
-                        CommandTooltip(Rect.Zero, title, details)
+                        val info = hudActionInfo(it, source, shortages, statusNotice = notice)
+                        CommandTooltip(Rect.Zero, info.title, info.text, inlineIcons = info.inlineIcons)
                     }
                     placementAction = action
                     placementSource = source
                     placementShortages = shortages
+                    placementNotice = notice
                     CommandHover.clearPlacementPreview()
                 }
             }

@@ -26,13 +26,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import io.github.rwpp.api.ui.aero.AeroSciFiTheme
+import io.github.rwpp.api.ui.core.AeroUiSettings
 import io.github.rwpp.api.ui.scrollbar.ScrollbarLayoutSide
 import io.github.rwpp.api.ui.scrollbar.TestTagsScrollbar
+import io.github.rwpp.api.ui.theme.LocalRwppThemeClock
+import io.github.rwpp.api.ui.theme.LocalRwppThemeStyle
+import io.github.rwpp.api.ui.theme.ThemeScrollbarDrawContext
 
 @Composable
 fun VerticalScrollbarLayout(
@@ -52,9 +56,14 @@ fun VerticalScrollbarLayout(
     )
 
     val isHighlighted = thumbIsInAction || thumbIsSelected
+    val style = LocalRwppThemeStyle.current
+    val scrollbarStyle = style.scrollbar
+    val clock = LocalRwppThemeClock.current
+    val colors = MaterialTheme.colorScheme
+    val animationsEnabled = AeroUiSettings.animationsEnabled
 
     val animBorderColor by animateColorAsState(
-        targetValue = if (isHighlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant.copy(
+        targetValue = if (isHighlighted) colors.primary else colors.outlineVariant.copy(
             alpha = 0.4f
         ),
         animationSpec = tween(120),
@@ -62,12 +71,26 @@ fun VerticalScrollbarLayout(
     )
 
     val animCoreColor by animateColorAsState(
-        targetValue = if (isHighlighted) Color.White else MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+        targetValue = if (isHighlighted) Color.White else colors.primary.copy(alpha = 0.5f),
         animationSpec = tween(120),
         label = "vThumbCore"
     )
 
-    val indicatorShape = remember { AeroSciFiTheme.ChamferAeroShape(6f) }
+    val indicatorShape = style.shapes.control
+    val scrollbarContext = ThemeScrollbarDrawContext(
+        accentColor = colors.primary,
+        secondaryColor = colors.secondary,
+        tertiaryColor = colors.tertiary,
+        borderColor = animBorderColor,
+        surfaceColor = colors.surfaceContainer,
+        isVertical = true,
+        isHighlighted = isHighlighted,
+        isSelected = thumbIsSelected,
+        timeSeconds = if (scrollbarStyle.animated && animationsEnabled) clock.timeSeconds else 0f,
+        animationsEnabled = animationsEnabled,
+    )
+    val trackPainter = scrollbarStyle.trackPainter
+    val thumbPainter = scrollbarStyle.thumbPainter
 
     Layout(
         modifier = modifier.testTag(TestTagsScrollbar.container),
@@ -82,17 +105,25 @@ fun VerticalScrollbarLayout(
                     .alpha(state.hideAlpha.value)
                     .clip(settings.thumbShape)
                     .width(settings.thumbThickness)
-                    .background(state.thumbColor.value)
-                    .border(1.dp, animBorderColor, settings.thumbShape)
+                    .then(
+                        if (thumbPainter != null) {
+                            Modifier.drawBehind { thumbPainter.invoke(this, scrollbarContext) }
+                        } else {
+                            Modifier.background(state.thumbColor.value)
+                        }
+                    )
+                    .border(scrollbarStyle.borderWidth, animBorderColor, settings.thumbShape)
                     .testTag(TestTagsScrollbar.scrollbarThumb),
                 contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier
-                        .width(2.dp)
-                        .fillMaxHeight(0.45f)
-                        .background(animCoreColor, RoundedCornerShape(1.dp))
-                )
+                if (scrollbarStyle.showCenterCore) {
+                    Box(
+                        modifier = Modifier
+                            .width(2.dp)
+                            .fillMaxHeight(0.45f)
+                            .background(animCoreColor, RoundedCornerShape(1.dp))
+                    )
+                }
             }
 
             // 1: HUD 悬浮 Indicator 指示器
@@ -100,8 +131,8 @@ fun VerticalScrollbarLayout(
                 null -> Box(Modifier)
                 else -> Surface(
                     shape = indicatorShape,
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+                    color = colors.surface.copy(alpha = 0.92f),
+                    border = BorderStroke(style.panel.borderWidth, colors.primary.copy(alpha = 0.6f)),
                     shadowElevation = 6.dp,
                     modifier = Modifier
                         .testTag(TestTagsScrollbar.scrollbarIndicator)
@@ -117,6 +148,17 @@ fun VerticalScrollbarLayout(
                 modifier = Modifier
                     .fillMaxHeight()
                     .width(settings.scrollbarPadding * 2 + settings.thumbThickness)
+                    .then(
+                        if (trackPainter != null) {
+                            Modifier
+                                .padding(horizontal = settings.scrollbarPadding)
+                                .alpha(state.hideAlpha.value)
+                                .clip(settings.thumbShape)
+                                .drawBehind { trackPainter.invoke(this, scrollbarContext) }
+                        } else {
+                            Modifier
+                        }
+                    )
                     .run { if (state.activeDraggableModifier.value) then(draggableModifier) else this }
                     .testTag(TestTagsScrollbar.scrollbarContainer)
             )
@@ -136,6 +178,14 @@ fun VerticalScrollbarLayout(
                     ScrollbarLayoutSide.End -> +state.hideDisplacement.value.roundToPx()
                 }
 
+                placeableScrollbarArea.placeRelative(
+                    x = when (settings.side) {
+                        ScrollbarLayoutSide.Start -> 0
+                        ScrollbarLayoutSide.End -> constraints.maxWidth - placeableScrollbarArea.width
+                    },
+                    y = 0
+                )
+
                 placeableThumb.placeRelative(
                     x = when (settings.side) {
                         ScrollbarLayoutSide.Start -> 0
@@ -150,13 +200,6 @@ fun VerticalScrollbarLayout(
                         ScrollbarLayoutSide.End -> constraints.maxWidth - placeableThumb.width - placeableIndicator.width - 4
                     } + hideDisplacementPx,
                     y = offset + placeableThumb.height / 2 - placeableIndicator.height / 2
-                )
-                placeableScrollbarArea.placeRelative(
-                    x = when (settings.side) {
-                        ScrollbarLayoutSide.Start -> 0
-                        ScrollbarLayoutSide.End -> constraints.maxWidth - placeableScrollbarArea.width
-                    },
-                    y = 0
                 )
             }
         }

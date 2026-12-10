@@ -117,7 +117,7 @@ internal fun TouchQueuePanel(
     onRemove: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val (title, details) = remember(button.info, button.shortages) { button.info() }
+    val info = remember(button.info, button.shortages, button.statusNotice) { button.info() }
     val tooltipScale = commandTooltipScale()
     AeroPanel(modifier.fillMaxWidth().padding(vertical = 4.dp).pointerInput(Unit) { detectTapGestures {} }) {
         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -126,8 +126,15 @@ internal fun TouchQueuePanel(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                AeroHeader(title.ifBlank { button.label.substringBefore('\n') }, tag = "PRODUCTION")
-                if (details.isNotBlank()) Text(details, fontSize = (11f * tooltipScale).sp)
+                AeroHeader(info.title.ifBlank { button.label.substringBefore('\n') }, tag = "PRODUCTION")
+                if (info.text.isNotBlank() || info.inlineIcons.isNotEmpty()) {
+                    CommandTooltipText(
+                        info.text,
+                        info.inlineIcons,
+                        tooltipScale,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Clip,
+                    )
+                }
             }
             Text(readI18n("rwpp.hud.queue.count", button.queued), color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {

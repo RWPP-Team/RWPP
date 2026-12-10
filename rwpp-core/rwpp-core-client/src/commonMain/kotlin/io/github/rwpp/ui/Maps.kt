@@ -82,7 +82,7 @@ fun MapViewDialog(
         visible = visible,
         onDismissRequest = onDismissRequest
     ) { dismissAction ->
-        val dialogShape = remember { AeroSciFiTheme.ChamferAeroShape(16f) }
+        val dialogShape = io.github.rwpp.api.ui.theme.LocalRwppThemeStyle.current.shapes.dialog
 
         Surface(
             shape = dialogShape,
@@ -488,7 +488,7 @@ internal fun MapSelectionButton(
     val isHovered by interactionSource.collectIsHoveredAsState()
     val isPressed by interactionSource.collectIsPressedAsState()
     val accent = MaterialTheme.colorScheme.primary
-    val shape = remember { AeroSciFiTheme.ChamferAeroShape(8f) }
+    val shape = io.github.rwpp.api.ui.theme.LocalRwppThemeStyle.current.shapes.control
 
     LaunchedEffect(isHovered) {
         if (isHovered) Sounds.playSound(Sounds.hover)
@@ -625,7 +625,7 @@ fun LazyGridItemScope.MapGridCard(
         label = "cardBg"
     )
 
-    val itemShape = remember { AeroSciFiTheme.ChamferAeroShape(8f) }
+    val itemShape = io.github.rwpp.api.ui.theme.LocalRwppThemeStyle.current.shapes.control
 
     Box(
         modifier = Modifier
@@ -659,16 +659,17 @@ fun LazyGridItemScope.MapGridCard(
             verticalArrangement = Arrangement.SpaceBetween
         ) {
             if (showImage) {
+                val thumbShape = io.github.rwpp.api.ui.theme.LocalRwppThemeStyle.current.shapes.compact
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .clip(AeroSciFiTheme.ChamferAeroShape(4f))
+                        .clip(thumbShape)
                         .background(MaterialTheme.colorScheme.surface)
                         .border(
                             1.dp,
                             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-                            AeroSciFiTheme.ChamferAeroShape(4f)
+                            thumbShape
                         ),
                     contentAlignment = Alignment.Center
                 ) {

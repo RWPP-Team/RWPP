@@ -7,28 +7,93 @@
 
 package io.github.rwpp.sound
 
+import com.corrodinggames.rts.gameFramework.sound.SoundEngine
+import com.corrodinggames.rts.gameFramework.sound.SoundHandle
 import io.github.rwpp.api.config.ConfigIO
 import io.github.rwpp.api.game.audio.GameSound
 import io.github.rwpp.api.game.audio.GameSoundPool
+import io.github.rwpp.api.ui.theme.RwppThemeRegistry
+import io.github.rwpp.api.ui.theme.RwppThemeSoundSource
+import io.github.rwpp.api.ui.theme.RwppUiSoundSlot
 import io.github.rwpp.appKoin
 import io.github.rwpp.generated.Res
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import java.util.concurrent.ConcurrentHashMap
 
 /** Stable handles exist before composition; the serial worker lazily loads each native sound. */
 object Sounds {
     val none: GameSound? = null
-    val hover = asset("hover")
-    val hover2 = asset("hover_2")
-    val select = asset("select")
-    val select2 = asset("select_2")
-    val closePopup = asset("close_popup")
-    val openPopup = asset("open_popup")
-    val swipe = asset("swipe")
-    val cancel = asset("cancel")
+    val hover = slot(RwppUiSoundSlot.HOVER, "hover")
+    val hover2 = slot(RwppUiSoundSlot.HOVER_ALT, "hover_2")
+    val select = slot(RwppUiSoundSlot.SELECT, "select")
+    val select2 = slot(RwppUiSoundSlot.SELECT_ALT, "select_2")
+    val closePopup = slot(RwppUiSoundSlot.CLOSE_POPUP, "close_popup")
+    val openPopup = slot(RwppUiSoundSlot.OPEN_POPUP, "open_popup")
+    val swipe = slot(RwppUiSoundSlot.SWIPE, "swipe")
+    val cancel = slot(RwppUiSoundSlot.CANCEL, "cancel")
 
-    private fun asset(name: String) = GameSound { volume ->
+    private val themeAudioCache = ConcurrentHashMap<String, GameSound>()
+
+    private fun slot(slot: RwppUiSoundSlot, defaultAssetName: String) = GameSound { volume ->
+        playSlotSound(slot, defaultAssetName, volume)
+    }
+
+    internal fun resolveActiveSoundSource(slot: RwppUiSoundSlot): RwppThemeSoundSource =
+        RwppThemeRegistry.resolve(RwppThemeRegistry.activeThemeId).style.sounds.resolve(slot)
+
+    private fun playSlotSound(slot: RwppUiSoundSlot, defaultAssetName: String, volume: Float) {
+        when (val source = resolveActiveSoundSource(slot)) {
+            RwppThemeSoundSource.Default -> playDefaultAsset(defaultAssetName, volume)
+            RwppThemeSoundSource.Silent -> Unit
+            is RwppThemeSoundSource.NativeGameSound -> {
+                if (!playNativeGameSound(source, volume)) {
+                    playDefaultAsset(defaultAssetName, volume)
+                }
+            }
+            is RwppThemeSoundSource.AudioBytes -> {
+                val gain = (volume * source.volumeScale).coerceIn(0f, 1f)
+                if (gain <= 0f) return
+                val sound = loadThemeAudio(source)
+                sound.play(gain)
+            }
+        }
+    }
+
+    private fun playDefaultAsset(name: String, volume: Float) {
         runBlocking { loadSound(name) }.play(volume)
+    }
+
+    private fun playNativeGameSound(source: RwppThemeSoundSource.NativeGameSound, volume: Float): Boolean {
+        val handle = resolveNativeSoundHandle(source.id) ?: return false
+        val baseHandleVolume = if (handle.volume.isFinite() && handle.volume > 0f) handle.volume else 1f
+        val gain = (volume * source.volumeScale * baseHandleVolume).coerceIn(0f, 1f)
+        if (gain <= 0f) return true
+        val pitch = source.pitch.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.5f, 2f) ?: 1f
+        return runCatching {
+            handle.play(gain, gain, 1, 0, pitch)
+            true
+        }.getOrDefault(false)
+    }
+
+    internal fun resolveNativeSoundHandle(id: String): SoundHandle? = when (id) {
+        "click" -> SoundEngine.click
+        "clickAdd", "click_add" -> SoundEngine.clickAdd
+        "clickRemove", "click_remove" -> SoundEngine.clickRemove
+        "interfaceError", "interface_error" -> SoundEngine.interfaceError
+        "message" -> SoundEngine.message
+        "move" -> SoundEngine.move
+        "warning" -> SoundEngine.warning
+        else -> null
+    }
+
+    private fun loadThemeAudio(source: RwppThemeSoundSource.AudioBytes): GameSound {
+        val ext = source.formatExtension.trim().trimStart('.').ifBlank { "wav" }
+        val poolName = "theme_${source.cacheKey}.$ext"
+        return themeAudioCache.computeIfAbsent(poolName) {
+            val bytes = source.bytesProvider()
+            appKoin.get<GameSoundPool>().newSound(bytes.inputStream(), poolName)
+        }
     }
 
     private val audioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))

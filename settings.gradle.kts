@@ -53,6 +53,8 @@ listOf(
     "rwpp-extension-client",
     "rwpp-extension-latejoin",
     "rwpp-extension-diplomacy",
+    "rwpp-extension-theme-librocket",
+    "rwpp-extension-theme-gemini",
 ).forEach { includeModule(it, "extensions/$it") }
 
 pluginManagement {

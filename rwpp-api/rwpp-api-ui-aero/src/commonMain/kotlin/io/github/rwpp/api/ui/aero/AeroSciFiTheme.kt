@@ -31,6 +31,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.FocusState
 import androidx.compose.ui.focus.focusRequester
@@ -57,9 +59,18 @@ import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import io.github.rwpp.api.game.audio.GameSound
+import io.github.rwpp.api.ui.core.AeroUiSettings
 import io.github.rwpp.api.ui.core.UiSounds
 import io.github.rwpp.api.ui.core.LocalPanelAlphaOverride
 import io.github.rwpp.api.ui.core.hudPanelAlpha
+import io.github.rwpp.api.ui.theme.LocalRwppThemeClock
+import io.github.rwpp.api.ui.theme.LocalRwppThemeStyle
+import io.github.rwpp.api.ui.theme.ThemeControlDrawContext
+import io.github.rwpp.api.ui.theme.ThemeDividerDrawContext
+import io.github.rwpp.api.ui.theme.ThemeHeaderDrawContext
+import io.github.rwpp.api.ui.theme.ThemePanelDrawContext
+import io.github.rwpp.api.ui.theme.ThemeSliderDrawContext
+import io.github.rwpp.api.ui.theme.ThemeToggleDrawContext
 import kotlin.random.Random
 
 object AeroSciFiTheme {
@@ -154,22 +165,74 @@ fun AeroPanel(
     borderColor: Color = MaterialTheme.colorScheme.primary,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val shape = remember { AeroSciFiTheme.ChamferAeroShape(20f) }
+    val style = LocalRwppThemeStyle.current
+    val clock = LocalRwppThemeClock.current
+    val panelStyle = style.panel
+    val shape = style.shapes.panel
+    val colors = MaterialTheme.colorScheme
     // Read the local here so the scope-tree tracker cannot skip a value-returning child call.
     val panelAlpha = LocalPanelAlphaOverride.current?.coerceIn(0.05f, 1f)
+    val topAlpha = panelAlpha ?: hudPanelAlpha(panelStyle.topAlpha)
+    val bottomAlpha = panelAlpha ?: hudPanelAlpha(panelStyle.bottomAlpha)
+    val topColor = (panelStyle.surfaceTopColor ?: colors.surfaceContainerHigh).copy(alpha = topAlpha)
+    val bottomColor = (panelStyle.surfaceBottomColor ?: colors.surfaceContainerLowest).copy(alpha = bottomAlpha)
+    val borderBrush = panelStyle.borderBrush?.invoke(borderColor)
+    val animationsEnabled = AeroUiSettings.animationsEnabled
 
     Box(
         modifier = modifier
             .clip(shape)
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = panelAlpha ?: hudPanelAlpha(0.85f)),
-                        MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = panelAlpha ?: hudPanelAlpha(0.95f))
-                    )
-                )
+            .background(Brush.verticalGradient(colors = listOf(topColor, bottomColor)))
+            .then(
+                if (panelStyle.backgroundPainter != null) {
+                    Modifier.drawBehind {
+                        panelStyle.backgroundPainter?.invoke(
+                            this,
+                            ThemePanelDrawContext(
+                                borderColor = borderColor,
+                                accentColor = colors.primary,
+                                secondaryColor = colors.secondary,
+                                tertiaryColor = colors.tertiary,
+                                surfaceColor = colors.surface,
+                                alpha = bottomAlpha,
+                                timeSeconds = if (panelStyle.animated && animationsEnabled) clock.timeSeconds else 0f,
+                                animationsEnabled = animationsEnabled,
+                            )
+                        )
+                    }
+                } else {
+                    Modifier
+                }
             )
-            .border(1.dp, borderColor, shape)
+            .then(
+                if (borderBrush != null) {
+                    Modifier.border(panelStyle.borderWidth, borderBrush, shape)
+                } else {
+                    Modifier.border(panelStyle.borderWidth, borderColor, shape)
+                }
+            )
+            .then(
+                if (panelStyle.foregroundPainter != null) {
+                    Modifier.drawWithContent {
+                        drawContent()
+                        panelStyle.foregroundPainter?.invoke(
+                            this,
+                            ThemePanelDrawContext(
+                                borderColor = borderColor,
+                                accentColor = colors.primary,
+                                secondaryColor = colors.secondary,
+                                tertiaryColor = colors.tertiary,
+                                surfaceColor = colors.surface,
+                                alpha = bottomAlpha,
+                                timeSeconds = if (panelStyle.animated && animationsEnabled) clock.timeSeconds else 0f,
+                                animationsEnabled = animationsEnabled,
+                            )
+                        )
+                    }
+                } else {
+                    Modifier
+                }
+            )
             .padding(1.dp),
         content = content
     )
@@ -182,26 +245,52 @@ fun AeroHeader(
     tag: String? = null,
     color: Color = MaterialTheme.colorScheme.primary
 ) {
+    val style = LocalRwppThemeStyle.current
+    val clock = LocalRwppThemeClock.current
+    val headerStyle = style.header
+    val colors = MaterialTheme.colorScheme
+    val controlFont = if (style.typography.useMonospaceControls) FontFamily.Monospace else MaterialTheme.typography.headlineLarge.fontFamily
+    val animationsEnabled = AeroUiSettings.animationsEnabled
+
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val density = LocalDensity.current
         val measurer = rememberTextMeasurer()
         val titleStyle = TextStyle(
             fontSize = 13.sp, fontWeight = FontWeight.Bold,
-            fontFamily = FontFamily.Monospace, letterSpacing = 2.sp
+            fontFamily = controlFont, letterSpacing = headerStyle.letterSpacing
         )
-        val tagStyle = TextStyle(fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+        val tagStyle = TextStyle(fontSize = 10.sp, fontFamily = controlFont)
         val titleWidth = measurer.measure(title, style = titleStyle, maxLines = 1, softWrap = false).size.width
         val tagWidth =
             tag?.let { measurer.measure(it, style = tagStyle, maxLines = 1, softWrap = false).size.width } ?: 0
         val showTag = tag != null && (!constraints.hasBoundedWidth ||
                 titleWidth + tagWidth + with(density) { 24.dp.roundToPx() } <= constraints.maxWidth)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(4.dp, 16.dp)
-                    .background(color, RoundedCornerShape(1.dp))
-            )
-            Spacer(modifier = Modifier.width(8.dp))
+            if (headerStyle.leadingEmblemPainter != null) {
+                Canvas(
+                    modifier = Modifier.size(headerStyle.leadingEmblemWidth, headerStyle.leadingEmblemHeight)
+                ) {
+                    headerStyle.leadingEmblemPainter?.invoke(
+                        this,
+                        ThemeHeaderDrawContext(
+                            accentColor = color,
+                            secondaryColor = colors.secondary,
+                            tertiaryColor = colors.tertiary,
+                            onSurfaceColor = colors.onSurface,
+                            timeSeconds = if (style.panel.animated && animationsEnabled) clock.timeSeconds else 0f,
+                            animationsEnabled = animationsEnabled,
+                        )
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+            } else if (headerStyle.showLeadingBar) {
+                Box(
+                    modifier = Modifier
+                        .size(headerStyle.leadingEmblemWidth, headerStyle.leadingEmblemHeight)
+                        .background(color, RoundedCornerShape(1.dp))
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+            }
             Text(
                 text = title,
                 style = titleStyle,
@@ -264,6 +353,13 @@ fun AeroMenuButton(
     iconVector: ImageVector? = null,
     accentColor: Color = MaterialTheme.colorScheme.primary
 ) {
+    val style = LocalRwppThemeStyle.current
+    val clock = LocalRwppThemeClock.current
+    val buttonStyle = style.button
+    val colors = MaterialTheme.colorScheme
+    val controlFont = if (style.typography.useMonospaceControls) FontFamily.Monospace else MaterialTheme.typography.bodyMedium.fontFamily
+    val animationsEnabled = AeroUiSettings.animationsEnabled
+
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -274,8 +370,8 @@ fun AeroMenuButton(
 
     val scale by animateFloatAsState(
         targetValue = when {
-            isPressed -> 0.96f
-            isHovered -> 1.02f
+            isPressed -> buttonStyle.pressScale
+            isHovered -> buttonStyle.hoverScale
             else -> 1.0f
         },
         animationSpec = spring(dampingRatio = 0.6f, stiffness = 800f),
@@ -286,7 +382,7 @@ fun AeroMenuButton(
         targetValue = when {
             isPressed -> accentColor.copy(alpha = 0.35f)
             isHovered -> accentColor.copy(alpha = 0.2f)
-            else -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.4f)
+            else -> colors.surfaceContainer.copy(alpha = 0.4f)
         },
         animationSpec = tween(150),
         label = "menuBtnBg"
@@ -296,13 +392,14 @@ fun AeroMenuButton(
         targetValue = when {
             isPressed -> Color.White
             isHovered -> accentColor
-            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+            else -> colors.outlineVariant.copy(alpha = 0.4f)
         },
         animationSpec = tween(150),
         label = "menuBtnBorder"
     )
 
-    val shape = remember { AeroSciFiTheme.ChamferAeroShape(12f) }
+    val shape = style.shapes.menuButton
+    val bgPainter = buttonStyle.menuButtonBackgroundPainter ?: buttonStyle.buttonBackgroundPainter
 
     Box(
         modifier = modifier
@@ -312,8 +409,52 @@ fun AeroMenuButton(
             }
             .fillMaxWidth()
             .clip(shape)
-            .background(animBgColor)
-            .border(1.dp, animBorderColor, shape)
+            .then(
+                if (bgPainter != null) {
+                    Modifier.drawBehind {
+                        bgPainter.invoke(
+                            this,
+                            ThemeControlDrawContext(
+                                accentColor = accentColor,
+                                secondaryColor = colors.secondary,
+                                tertiaryColor = colors.tertiary,
+                                borderColor = animBorderColor,
+                                surfaceColor = colors.surfaceContainer,
+                                isHovered = isHovered,
+                                isPressed = isPressed,
+                                timeSeconds = if (buttonStyle.animated && animationsEnabled) clock.timeSeconds else 0f,
+                                animationsEnabled = animationsEnabled,
+                            )
+                        )
+                    }
+                } else {
+                    Modifier.background(animBgColor)
+                }
+            )
+            .border(buttonStyle.borderWidth, animBorderColor, shape)
+            .then(
+                if (buttonStyle.foregroundOverlayPainter != null) {
+                    Modifier.drawWithContent {
+                        drawContent()
+                        buttonStyle.foregroundOverlayPainter?.invoke(
+                            this,
+                            ThemeControlDrawContext(
+                                accentColor = accentColor,
+                                secondaryColor = colors.secondary,
+                                tertiaryColor = colors.tertiary,
+                                borderColor = animBorderColor,
+                                surfaceColor = colors.surfaceContainer,
+                                isHovered = isHovered,
+                                isPressed = isPressed,
+                                timeSeconds = if (buttonStyle.animated && animationsEnabled) clock.timeSeconds else 0f,
+                                animationsEnabled = animationsEnabled,
+                            )
+                        )
+                    }
+                } else {
+                    Modifier
+                }
+            )
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -324,6 +465,11 @@ fun AeroMenuButton(
             )
             .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
+        val titleColor = when {
+            isPressed -> buttonStyle.pressTextColor ?: Color.White
+            isHovered -> buttonStyle.hoverTextColor ?: colors.onSurface
+            else -> colors.onSurfaceVariant
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -338,14 +484,14 @@ fun AeroMenuButton(
                     Icon(
                         painter = iconPainter,
                         contentDescription = null,
-                        tint = if (isPressed) Color.White else if (isHovered) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (isPressed) (buttonStyle.pressTextColor ?: Color.White) else if (isHovered) (buttonStyle.hoverTextColor ?: accentColor) else colors.onSurfaceVariant,
                         modifier = Modifier.size(24.dp)
                     )
                 } else if (iconVector != null) {
                     Icon(
                         imageVector = iconVector,
                         contentDescription = null,
-                        tint = if (isPressed) Color.White else if (isHovered) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (isPressed) (buttonStyle.pressTextColor ?: Color.White) else if (isHovered) (buttonStyle.hoverTextColor ?: accentColor) else colors.onSurfaceVariant,
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -353,7 +499,7 @@ fun AeroMenuButton(
                 Column {
                     Text(
                         text = title,
-                        color = if (isPressed) Color.White else if (isHovered) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = titleColor,
                         fontSize = 14.sp,
                         fontWeight = if (isHovered || isPressed) FontWeight.Bold else FontWeight.Medium,
                         letterSpacing = 1.sp
@@ -362,20 +508,22 @@ fun AeroMenuButton(
                     if (subTitle != null) {
                         Text(
                             text = subTitle,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                            color = colors.onSurfaceVariant.copy(alpha = 0.7f),
                             fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace
+                            fontFamily = controlFont
                         )
                     }
                 }
             }
 
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(RoundedCornerShape(1.dp))
-                    .background(if (isPressed) Color.White else if (isHovered) accentColor else Color.Transparent)
-            )
+            if (buttonStyle.showTrailingIndicatorDot) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(RoundedCornerShape(1.dp))
+                        .background(if (isPressed) Color.White else if (isHovered) accentColor else Color.Transparent)
+                )
+            }
         }
     }
 }
@@ -392,6 +540,13 @@ fun AeroButton(
     subText: String? = null,
     enabled: Boolean = true,
 ) {
+    val style = LocalRwppThemeStyle.current
+    val clock = LocalRwppThemeClock.current
+    val buttonStyle = style.button
+    val colors = MaterialTheme.colorScheme
+    val controlFont = if (style.typography.useMonospaceControls) FontFamily.Monospace else MaterialTheme.typography.bodyMedium.fontFamily
+    val animationsEnabled = AeroUiSettings.animationsEnabled
+
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -402,8 +557,8 @@ fun AeroButton(
 
     val scale by animateFloatAsState(
         targetValue = when {
-            isPressed -> 0.95f
-            isHovered -> 1.02f
+            isPressed -> buttonStyle.pressScale
+            isHovered -> buttonStyle.hoverScale
             else -> 1.0f
         },
         animationSpec = spring(dampingRatio = 0.6f, stiffness = 800f),
@@ -414,7 +569,7 @@ fun AeroButton(
         targetValue = when {
             isPressed -> accentColor.copy(alpha = 0.35f)
             isHovered -> accentColor.copy(alpha = 0.18f)
-            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.15f)
+            else -> colors.surfaceVariant.copy(alpha = 0.15f)
         },
         animationSpec = tween(120),
         label = "btnBg"
@@ -424,13 +579,14 @@ fun AeroButton(
         targetValue = when {
             isPressed -> Color.White
             isHovered -> accentColor
-            else -> MaterialTheme.colorScheme.outlineVariant
+            else -> colors.outlineVariant
         },
         animationSpec = tween(120),
         label = "btnBorder"
     )
 
-    val shape = remember { AeroSciFiTheme.ChamferAeroShape(10f) }
+    val shape = style.shapes.button
+    val bgPainter = buttonStyle.buttonBackgroundPainter
 
     Box(
         modifier = modifier
@@ -442,8 +598,56 @@ fun AeroButton(
             .fillMaxWidth()
             .height(48.dp)
             .clip(shape)
-            .background(animBgColor)
-            .border(1.dp, animBorderColor, shape)
+            .then(
+                if (bgPainter != null) {
+                    Modifier.drawBehind {
+                        bgPainter.invoke(
+                            this,
+                            ThemeControlDrawContext(
+                                accentColor = accentColor,
+                                secondaryColor = colors.secondary,
+                                tertiaryColor = colors.tertiary,
+                                borderColor = animBorderColor,
+                                surfaceColor = colors.surfaceContainer,
+                                isHovered = isHovered,
+                                isPressed = isPressed,
+                                isDanger = isDanger,
+                                enabled = enabled,
+                                timeSeconds = if (buttonStyle.animated && animationsEnabled) clock.timeSeconds else 0f,
+                                animationsEnabled = animationsEnabled,
+                            )
+                        )
+                    }
+                } else {
+                    Modifier.background(animBgColor)
+                }
+            )
+            .border(buttonStyle.borderWidth, animBorderColor, shape)
+            .then(
+                if (buttonStyle.foregroundOverlayPainter != null) {
+                    Modifier.drawWithContent {
+                        drawContent()
+                        buttonStyle.foregroundOverlayPainter?.invoke(
+                            this,
+                            ThemeControlDrawContext(
+                                accentColor = accentColor,
+                                secondaryColor = colors.secondary,
+                                tertiaryColor = colors.tertiary,
+                                borderColor = animBorderColor,
+                                surfaceColor = colors.surfaceContainer,
+                                isHovered = isHovered,
+                                isPressed = isPressed,
+                                isDanger = isDanger,
+                                enabled = enabled,
+                                timeSeconds = if (buttonStyle.animated && animationsEnabled) clock.timeSeconds else 0f,
+                                animationsEnabled = animationsEnabled,
+                            )
+                        )
+                    }
+                } else {
+                    Modifier
+                }
+            )
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
@@ -456,7 +660,7 @@ fun AeroButton(
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.CenterStart
     ) {
-        if (isHovered || isPressed) {
+        if (buttonStyle.showLeftAccentBar && (isHovered || isPressed)) {
             Box(
                 modifier = Modifier
                     .width(4.dp)
@@ -466,16 +670,22 @@ fun AeroButton(
             )
         }
 
+        val textColor = when {
+            isPressed -> buttonStyle.pressTextColor ?: Color.White
+            isHovered -> buttonStyle.hoverTextColor ?: colors.onSurface
+            else -> colors.onSurfaceVariant
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = if (isHovered || isPressed) 8.dp else 0.dp),
+                .padding(start = if (buttonStyle.showLeftAccentBar && (isHovered || isPressed)) 8.dp else 0.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
                 text = text,
-                color = if (isPressed) Color.White else if (isHovered) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = textColor,
                 fontSize = 14.sp,
                 fontWeight = if (isHovered || isPressed) FontWeight.Bold else FontWeight.Medium,
                 letterSpacing = 1.sp
@@ -484,9 +694,9 @@ fun AeroButton(
             if (subText != null) {
                 Text(
                     text = subText,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = colors.onSurfaceVariant,
                     fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace
+                    fontFamily = controlFont
                 )
             }
         }
@@ -509,12 +719,20 @@ fun AeroToggleTile(
         if (isHovered) UiSounds.playSound(UiSounds.hover)
     }
 
-    val activeColor = MaterialTheme.colorScheme.primary
+    val colors = MaterialTheme.colorScheme
+    val activeColor = colors.primary
+    val style = LocalRwppThemeStyle.current
+    val toggleStyle = style.toggle
+    val clock = LocalRwppThemeClock.current
+    val animationsEnabled = AeroUiSettings.animationsEnabled
+    val shape = style.shapes.control
+    val compactShape = style.shapes.compact
+    val controlFont = if (style.typography.useMonospaceControls) FontFamily.Monospace else MaterialTheme.typography.bodyMedium.fontFamily
 
     val scale by animateFloatAsState(
         targetValue = when {
-            isPressed -> 0.95f
-            isHovered -> 1.02f
+            isPressed -> style.button.pressScale
+            isHovered -> style.button.hoverScale
             else -> 1.0f
         },
         animationSpec = spring(dampingRatio = 0.6f, stiffness = 800f),
@@ -526,7 +744,7 @@ fun AeroToggleTile(
             isPressed -> activeColor.copy(alpha = 0.35f)
             checked -> activeColor.copy(alpha = if (isHovered) 0.25f else 0.15f)
             isHovered -> activeColor.copy(alpha = 0.1f)
-            else -> MaterialTheme.colorScheme.surfaceContainer
+            else -> colors.surfaceContainer
         },
         animationSpec = tween(150),
         label = "toggleBg"
@@ -537,13 +755,28 @@ fun AeroToggleTile(
             isPressed -> Color.White
             checked -> activeColor.copy(alpha = if (isHovered) 0.9f else 0.6f)
             isHovered -> activeColor.copy(alpha = 0.5f)
-            else -> MaterialTheme.colorScheme.outlineVariant
+            else -> colors.outlineVariant
         },
         animationSpec = tween(150),
         label = "toggleBorder"
     )
 
-    val shape = remember { AeroSciFiTheme.ChamferAeroShape(8f) }
+    val bgPainter = toggleStyle.backgroundPainter
+    val fgPainter = toggleStyle.foregroundPainter
+    val indicatorPainter = toggleStyle.indicatorPainter
+    val toggleContext = ThemeToggleDrawContext(
+        accentColor = activeColor,
+        secondaryColor = colors.secondary,
+        tertiaryColor = colors.tertiary,
+        borderColor = animBorderColor,
+        surfaceColor = colors.surfaceContainer,
+        checked = checked,
+        isHovered = isHovered,
+        isPressed = isPressed,
+        enabled = enabled,
+        timeSeconds = if (toggleStyle.animated && animationsEnabled) clock.timeSeconds else 0f,
+        animationsEnabled = animationsEnabled,
+    )
 
     Row(
         modifier = modifier
@@ -553,8 +786,24 @@ fun AeroToggleTile(
                 alpha = if (enabled) 1f else 0.5f
             }
             .clip(shape)
-            .background(animBgColor)
-            .border(1.dp, animBorderColor, shape)
+            .then(
+                if (bgPainter != null) {
+                    Modifier.drawBehind { bgPainter.invoke(this, toggleContext) }
+                } else {
+                    Modifier.background(animBgColor)
+                }
+            )
+            .then(
+                if (fgPainter != null) {
+                    Modifier.drawWithContent {
+                        drawContent()
+                        fgPainter.invoke(this, toggleContext)
+                    }
+                } else {
+                    Modifier
+                }
+            )
+            .border(toggleStyle.borderWidth, animBorderColor, shape)
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
@@ -564,22 +813,59 @@ fun AeroToggleTile(
                     onCheckedChange(!checked)
                 }
             )
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = if (label.isNotEmpty()) 12.dp else 8.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = if (label.isNotEmpty()) Arrangement.SpaceBetween else Arrangement.Center
     ) {
-        Text(
-            text = label,
-            fontSize = 12.sp,
-            color = if (isPressed) Color.White else if (checked || isHovered) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-            fontFamily = FontFamily.Monospace
-        )
-        Box(
-            modifier = Modifier
-                .size(10.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(if (checked) activeColor else MaterialTheme.colorScheme.outline)
-        )
+        if (label.isNotEmpty()) {
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                color = when {
+                    isPressed -> style.button.pressTextColor ?: Color.White
+                    isHovered -> style.button.hoverTextColor ?: colors.onSurface
+                    checked -> colors.onSurface
+                    else -> colors.onSurfaceVariant
+                },
+                fontFamily = controlFont
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+        }
+        if (indicatorPainter != null) {
+            Canvas(modifier = Modifier.size(toggleStyle.indicatorSize)) {
+                indicatorPainter.invoke(this, toggleContext)
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(toggleStyle.indicatorSize)
+                    .clip(compactShape)
+                    .background(if (checked) activeColor else colors.surfaceContainerLow)
+                    .border(
+                        1.dp,
+                        if (checked) activeColor else colors.outline,
+                        compactShape
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (checked) {
+                    Canvas(modifier = Modifier.fillMaxSize().padding(2.dp)) {
+                        val w = size.width
+                        val h = size.height
+                        val checkPath = Path().apply {
+                            moveTo(w * 0.14f, h * 0.52f)
+                            lineTo(w * 0.42f, h * 0.80f)
+                            lineTo(w * 0.88f, h * 0.22f)
+                        }
+                        drawPath(
+                            path = checkPath,
+                            color = colors.onPrimary,
+                            style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -594,9 +880,13 @@ fun AeroSlider(
     onValueChangeFinished: (() -> Unit)? = null,
 ) {
     var widthPx by remember { mutableFloatStateOf(0f) }
+    var isDragging by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val isHovered by interactionSource.collectIsHoveredAsState()
     val updateValue by rememberUpdatedState(onValueChange)
     val finishGesture by rememberUpdatedState(onValueChangeFinished)
-    val normalizedValue = ((value - valueRange.start) / (valueRange.endInclusive - valueRange.start)).coerceIn(0f, 1f)
+    val span = (valueRange.endInclusive - valueRange.start).takeIf { it > 0f } ?: 1f
+    val normalizedValue = ((value - valueRange.start) / span).coerceIn(0f, 1f)
 
     val animValue by animateFloatAsState(
         targetValue = normalizedValue,
@@ -604,22 +894,47 @@ fun AeroSlider(
         label = "sliderAnim"
     )
 
-    val shape = remember { AeroSciFiTheme.ChamferAeroShape(4f) }
+    val colors = MaterialTheme.colorScheme
+    val style = LocalRwppThemeStyle.current
+    val sliderStyle = style.slider
+    val clock = LocalRwppThemeClock.current
+    val animationsEnabled = AeroUiSettings.animationsEnabled
+    val shape = style.shapes.compact
+    val density = LocalDensity.current
+    val thumbWidthPx = with(density) { sliderStyle.thumbWidth.toPx() }
+    val borderColor = if (isDragging || isHovered) accentColor.copy(alpha = 0.85f) else colors.outlineVariant.copy(alpha = 0.5f)
+    val sliderContext = ThemeSliderDrawContext(
+        accentColor = accentColor,
+        secondaryColor = colors.secondary,
+        tertiaryColor = colors.tertiary,
+        borderColor = borderColor,
+        surfaceColor = colors.surfaceContainerHigh,
+        fraction = animValue,
+        startFraction = 0f,
+        isRange = false,
+        isHovered = isHovered,
+        isDragging = isDragging,
+        enabled = enabled,
+        timeSeconds = if (sliderStyle.animated && animationsEnabled) clock.timeSeconds else 0f,
+        animationsEnabled = animationsEnabled,
+    )
 
     Box(
         modifier = modifier
-            .height(26.dp)
+            .height(sliderStyle.trackHeight)
             .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.5f)
             .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), shape)
+            .background(if (sliderStyle.trackPainter != null) Color.Transparent else colors.surfaceContainerHigh)
+            .border(sliderStyle.borderWidth, borderColor, shape)
+            .hoverable(interactionSource, enabled = enabled)
             .onGloballyPositioned { widthPx = it.size.width.toFloat() }
             .pointerInput(enabled, valueRange) {
                 if (!enabled) return@pointerInput
                 detectTapGestures { offset ->
                     if (widthPx > 0f) {
                         val newNorm = (offset.x / widthPx).coerceIn(0f, 1f)
-                        val newValue = valueRange.start + newNorm * (valueRange.endInclusive - valueRange.start)
+                        val newValue = valueRange.start + newNorm * span
                         updateValue(newValue)
                         finishGesture?.invoke()
                     }
@@ -629,13 +944,22 @@ fun AeroSlider(
                 if (!enabled) return@pointerInput
                 var dragWidth = 0f
                 detectDragGestures(
-                    onDragStart = { dragWidth = widthPx },
-                    onDragEnd = { finishGesture?.invoke() },
-                    onDragCancel = { finishGesture?.invoke() },
+                    onDragStart = {
+                        dragWidth = widthPx
+                        isDragging = true
+                    },
+                    onDragEnd = {
+                        isDragging = false
+                        finishGesture?.invoke()
+                    },
+                    onDragCancel = {
+                        isDragging = false
+                        finishGesture?.invoke()
+                    },
                 ) { change, _ ->
                     if (dragWidth > 0f) {
                         val newNorm = (change.position.x / dragWidth).coerceIn(0f, 1f)
-                        val newValue = valueRange.start + newNorm * (valueRange.endInclusive - valueRange.start)
+                        val newValue = valueRange.start + newNorm * span
                         updateValue(newValue)
                     }
                 }
@@ -643,55 +967,260 @@ fun AeroSlider(
         contentAlignment = Alignment.CenterStart
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val trackHeight = size.height
-            val trackWidth = size.width
-            val filledWidth = trackWidth * animValue
+            val customTrack = sliderStyle.trackPainter
+            if (customTrack != null) {
+                customTrack.invoke(this, sliderContext)
+            } else {
+                val trackHeight = size.height
+                val trackWidth = size.width
+                val filledWidth = trackWidth * animValue
 
-            if (filledWidth > 0f) {
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            accentColor.copy(alpha = 0.20f),
-                            accentColor.copy(alpha = 0.65f)
-                        )
-                    ),
-                    size = Size(filledWidth, trackHeight)
-                )
-            }
+                if (filledWidth > 0f) {
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                accentColor.copy(alpha = 0.20f),
+                                accentColor.copy(alpha = 0.65f)
+                            )
+                        ),
+                        size = Size(filledWidth, trackHeight)
+                    )
+                }
 
-            val stepCount = 10
-            val stepPx = trackWidth / stepCount
-            for (i in 1 until stepCount) {
-                val x = i * stepPx
-                val isFilled = x <= filledWidth
-                drawLine(
-                    color = if (isFilled) Color.White.copy(alpha = 0.4f) else Color.White.copy(alpha = 0.12f),
-                    start = Offset(x, trackHeight * 0.3f),
-                    end = Offset(x, trackHeight * 0.7f),
-                    strokeWidth = 1.dp.toPx()
-                )
-            }
+                val stepCount = 10
+                val stepPx = trackWidth / stepCount
+                for (i in 1 until stepCount) {
+                    val x = i * stepPx
+                    val isFilled = x <= filledWidth
+                    drawLine(
+                        color = if (isFilled) Color.White.copy(alpha = 0.4f) else Color.White.copy(alpha = 0.12f),
+                        start = Offset(x, trackHeight * 0.3f),
+                        end = Offset(x, trackHeight * 0.7f),
+                        strokeWidth = 1.dp.toPx()
+                    )
+                }
 
-            if (filledWidth > 0f) {
-                drawLine(
-                    color = accentColor,
-                    start = Offset(filledWidth, 0f),
-                    end = Offset(filledWidth, trackHeight),
-                    strokeWidth = 2.dp.toPx()
-                )
+                if (filledWidth > 0f) {
+                    drawLine(
+                        color = accentColor,
+                        start = Offset(filledWidth, 0f),
+                        end = Offset(filledWidth, trackHeight),
+                        strokeWidth = 2.dp.toPx()
+                    )
+                }
             }
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxHeight()
-                .width(10.dp)
-                .graphicsLayer {
-                    translationX = (widthPx * animValue - 5.dp.toPx()).coerceAtLeast(0f)
+        val thumbX = (widthPx * animValue - thumbWidthPx * 0.5f)
+            .coerceIn(0f, (widthPx - thumbWidthPx).coerceAtLeast(0f))
+        val customThumb = sliderStyle.thumbPainter
+        if (customThumb != null) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(sliderStyle.thumbWidth)
+                    .graphicsLayer { translationX = thumbX }
+            ) {
+                customThumb.invoke(this, sliderContext)
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(sliderStyle.thumbWidth)
+                    .graphicsLayer { translationX = thumbX }
+                    .background(Color.White, RoundedCornerShape(2.dp))
+                    .border(1.dp, accentColor, RoundedCornerShape(2.dp))
+            )
+        }
+    }
+}
+
+@Composable
+fun AeroRangeSlider(
+    value: ClosedFloatingPointRange<Float>,
+    onValueChange: (ClosedFloatingPointRange<Float>) -> Unit,
+    modifier: Modifier = Modifier,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    accentColor: Color = MaterialTheme.colorScheme.primary,
+    enabled: Boolean = true,
+    onValueChangeFinished: (() -> Unit)? = null,
+) {
+    var widthPx by remember { mutableFloatStateOf(0f) }
+    var activeThumb by remember { mutableIntStateOf(0) } // 0 = none, 1 = start, 2 = end
+    val interactionSource = remember { MutableInteractionSource() }
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val latestValue by rememberUpdatedState(value)
+    val updateValue by rememberUpdatedState(onValueChange)
+    val finishGesture by rememberUpdatedState(onValueChangeFinished)
+    val span = (valueRange.endInclusive - valueRange.start).takeIf { it > 0f } ?: 1f
+    val startNorm = ((value.start - valueRange.start) / span).coerceIn(0f, 1f)
+    val endNorm = ((value.endInclusive - valueRange.start) / span).coerceIn(startNorm, 1f)
+
+    val animStart by animateFloatAsState(targetValue = startNorm, animationSpec = tween(60), label = "rangeStart")
+    val animEnd by animateFloatAsState(targetValue = endNorm, animationSpec = tween(60), label = "rangeEnd")
+
+    val colors = MaterialTheme.colorScheme
+    val style = LocalRwppThemeStyle.current
+    val sliderStyle = style.slider
+    val clock = LocalRwppThemeClock.current
+    val animationsEnabled = AeroUiSettings.animationsEnabled
+    val shape = style.shapes.compact
+    val density = LocalDensity.current
+    val thumbWidthPx = with(density) { sliderStyle.thumbWidth.toPx() }
+    val isDragging = activeThumb != 0
+    val borderColor = if (isDragging || isHovered) accentColor.copy(alpha = 0.85f) else colors.outlineVariant.copy(alpha = 0.5f)
+    val sliderContext = ThemeSliderDrawContext(
+        accentColor = accentColor,
+        secondaryColor = colors.secondary,
+        tertiaryColor = colors.tertiary,
+        borderColor = borderColor,
+        surfaceColor = colors.surfaceContainerHigh,
+        fraction = animEnd,
+        startFraction = animStart,
+        isRange = true,
+        isHovered = isHovered,
+        isDragging = isDragging,
+        enabled = enabled,
+        timeSeconds = if (sliderStyle.animated && animationsEnabled) clock.timeSeconds else 0f,
+        animationsEnabled = animationsEnabled,
+    )
+
+    Box(
+        modifier = modifier
+            .height(sliderStyle.trackHeight)
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.5f)
+            .clip(shape)
+            .background(if (sliderStyle.trackPainter != null) Color.Transparent else colors.surfaceContainerHigh)
+            .border(sliderStyle.borderWidth, borderColor, shape)
+            .hoverable(interactionSource, enabled = enabled)
+            .onGloballyPositioned { widthPx = it.size.width.toFloat() }
+            .pointerInput(enabled, valueRange) {
+                if (!enabled) return@pointerInput
+                detectTapGestures { offset ->
+                    if (widthPx > 0f) {
+                        val norm = (offset.x / widthPx).coerceIn(0f, 1f)
+                        val picked = valueRange.start + norm * span
+                        val cur = latestValue
+                        val distStart = kotlin.math.abs(picked - cur.start)
+                        val distEnd = kotlin.math.abs(picked - cur.endInclusive)
+                        val next = if (distStart <= distEnd) {
+                            picked.coerceAtMost(cur.endInclusive)..cur.endInclusive
+                        } else {
+                            cur.start..picked.coerceAtLeast(cur.start)
+                        }
+                        updateValue(next)
+                        finishGesture?.invoke()
+                    }
                 }
-                .background(Color.White, RoundedCornerShape(2.dp))
-                .border(1.dp, accentColor, RoundedCornerShape(2.dp))
-        )
+            }
+            .pointerInput(enabled, valueRange) {
+                if (!enabled) return@pointerInput
+                var dragWidth = 0f
+                detectDragGestures(
+                    onDragStart = { offset ->
+                        dragWidth = widthPx
+                        if (dragWidth > 0f) {
+                            val norm = (offset.x / dragWidth).coerceIn(0f, 1f)
+                            val picked = valueRange.start + norm * span
+                            val cur = latestValue
+                            activeThumb = if (kotlin.math.abs(picked - cur.start) <= kotlin.math.abs(picked - cur.endInclusive)) 1 else 2
+                        }
+                    },
+                    onDragEnd = {
+                        activeThumb = 0
+                        finishGesture?.invoke()
+                    },
+                    onDragCancel = {
+                        activeThumb = 0
+                        finishGesture?.invoke()
+                    },
+                ) { change, _ ->
+                    if (dragWidth > 0f && activeThumb != 0) {
+                        val norm = (change.position.x / dragWidth).coerceIn(0f, 1f)
+                        val picked = valueRange.start + norm * span
+                        val cur = latestValue
+                        val next = if (activeThumb == 1) {
+                            picked.coerceAtMost(cur.endInclusive)..cur.endInclusive
+                        } else {
+                            cur.start..picked.coerceAtLeast(cur.start)
+                        }
+                        updateValue(next)
+                    }
+                }
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val customTrack = sliderStyle.trackPainter
+            if (customTrack != null) {
+                customTrack.invoke(this, sliderContext)
+            } else {
+                val trackHeight = size.height
+                val trackWidth = size.width
+                val startX = trackWidth * animStart
+                val endX = trackWidth * animEnd
+                val filledWidth = (endX - startX).coerceAtLeast(0f)
+
+                if (filledWidth > 0f) {
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                accentColor.copy(alpha = 0.30f),
+                                accentColor.copy(alpha = 0.65f),
+                                accentColor.copy(alpha = 0.30f),
+                            ),
+                            startX = startX,
+                            endX = endX,
+                        ),
+                        topLeft = Offset(startX, 0f),
+                        size = Size(filledWidth, trackHeight),
+                    )
+                }
+
+                val stepCount = 10
+                val stepPx = trackWidth / stepCount
+                for (i in 1 until stepCount) {
+                    val x = i * stepPx
+                    val isFilled = x in startX..endX
+                    drawLine(
+                        color = if (isFilled) Color.White.copy(alpha = 0.4f) else Color.White.copy(alpha = 0.12f),
+                        start = Offset(x, trackHeight * 0.3f),
+                        end = Offset(x, trackHeight * 0.7f),
+                        strokeWidth = 1.dp.toPx(),
+                    )
+                }
+            }
+        }
+
+        val startThumbX = (widthPx * animStart - thumbWidthPx * 0.5f)
+            .coerceIn(0f, (widthPx - thumbWidthPx).coerceAtLeast(0f))
+        val endThumbX = (widthPx * animEnd - thumbWidthPx * 0.5f)
+            .coerceIn(0f, (widthPx - thumbWidthPx).coerceAtLeast(0f))
+        val customThumb = sliderStyle.thumbPainter
+        for ((index, posX) in listOf(startThumbX, endThumbX).withIndex()) {
+            val thumbCtx = sliderContext.copy(isDragging = activeThumb == index + 1)
+            if (customThumb != null) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .width(sliderStyle.thumbWidth)
+                        .graphicsLayer { translationX = posX }
+                ) {
+                    customThumb.invoke(this, thumbCtx)
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .width(sliderStyle.thumbWidth)
+                        .graphicsLayer { translationX = posX }
+                        .background(Color.White, RoundedCornerShape(2.dp))
+                        .border(1.dp, accentColor, RoundedCornerShape(2.dp))
+                )
+            }
+        }
     }
 }
 
@@ -718,13 +1247,19 @@ fun AeroTextField(
     onFocusChanged: (FocusState) -> Unit = {},
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val shape = remember { AeroSciFiTheme.ChamferAeroShape(8f) }
+    val colors = MaterialTheme.colorScheme
+    val style = LocalRwppThemeStyle.current
+    val inputStyle = style.input
+    val clock = LocalRwppThemeClock.current
+    val animationsEnabled = AeroUiSettings.animationsEnabled
+    val shape = style.shapes.control
+    val controlFont = if (style.typography.useMonospaceControls) FontFamily.Monospace else MaterialTheme.typography.bodyMedium.fontFamily
 
     val animBorderColor by animateColorAsState(
         targetValue = when {
-            !enabled -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+            !enabled -> colors.outlineVariant.copy(alpha = 0.3f)
             isFocused -> accentColor
-            else -> MaterialTheme.colorScheme.outlineVariant
+            else -> colors.outlineVariant
         },
         animationSpec = tween(120),
         label = "aeroFieldBorder"
@@ -732,12 +1267,27 @@ fun AeroTextField(
 
     val animBgColor by animateColorAsState(
         targetValue = when {
-            !enabled -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.4f)
+            !enabled -> colors.surfaceContainer.copy(alpha = 0.4f)
             isFocused -> accentColor.copy(alpha = 0.08f)
-            else -> MaterialTheme.colorScheme.surfaceContainer
+            else -> colors.surfaceContainer
         },
         animationSpec = tween(120),
         label = "aeroFieldBg"
+    )
+
+    val inputContext = ThemeControlDrawContext(
+        accentColor = accentColor,
+        secondaryColor = colors.secondary,
+        tertiaryColor = colors.tertiary,
+        borderColor = animBorderColor,
+        surfaceColor = colors.surfaceContainer,
+        isHovered = false,
+        isPressed = false,
+        isFocused = isFocused,
+        isDanger = isDanger,
+        enabled = enabled,
+        timeSeconds = if (inputStyle.animated && animationsEnabled) clock.timeSeconds else 0f,
+        animationsEnabled = animationsEnabled,
     )
 
     Column(
@@ -751,20 +1301,20 @@ fun AeroTextField(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "[ $placeholder ]",
-                    color = if (isFocused) accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = if (inputStyle.showBracketedLabel) "[ $placeholder ]" else placeholder,
+                    color = if (isFocused) accentColor else colors.onSurfaceVariant,
                     fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = controlFont,
                     fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Normal,
-                    letterSpacing = 1.sp
+                    letterSpacing = if (inputStyle.showBracketedLabel) 1.sp else 0.5.sp
                 )
 
                 if (lengthLimitCount < Int.MAX_VALUE) {
                     Text(
                         text = "${value.length}/$lengthLimitCount",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                        color = colors.onSurfaceVariant.copy(alpha = 0.6f),
                         fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace
+                        fontFamily = controlFont
                     )
                 }
             }
@@ -792,7 +1342,7 @@ fun AeroTextField(
                 },
                 enabled = enabled,
                 singleLine = true,
-                cursorBrush = SolidColor(if (isFocused) accentColor else MaterialTheme.colorScheme.onSurface),
+                cursorBrush = SolidColor(if (isFocused) accentColor else colors.onSurface),
                 visualTransformation = visualTransformation,
                 keyboardOptions = KeyboardOptions(
                     keyboardType = keyboardType ?: when {
@@ -801,9 +1351,9 @@ fun AeroTextField(
                     }
                 ),
                 textStyle = TextStyle(
-                    color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (enabled) colors.onSurface else colors.onSurfaceVariant,
                     fontSize = 13.sp,
-                    fontFamily = FontFamily.Monospace
+                    fontFamily = controlFont
                 ),
                 modifier = Modifier
                     .weight(1f)
@@ -816,19 +1366,37 @@ fun AeroTextField(
                         onFocusChanged(state)
                     },
                 decorationBox = { innerTextField ->
+                    val bgPainter = inputStyle.backgroundPainter
+                    val fgPainter = inputStyle.foregroundPainter
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .clip(shape)
-                            .background(animBgColor)
-                            .border(1.dp, animBorderColor, shape)
+                            .then(
+                                if (bgPainter != null) {
+                                    Modifier.drawBehind { bgPainter.invoke(this, inputContext) }
+                                } else {
+                                    Modifier.background(animBgColor)
+                                }
+                            )
+                            .then(
+                                if (fgPainter != null) {
+                                    Modifier.drawWithContent {
+                                        drawContent()
+                                        fgPainter.invoke(this, inputContext)
+                                    }
+                                } else {
+                                    Modifier
+                                }
+                            )
+                            .border(inputStyle.borderWidth, animBorderColor, shape)
                             .padding(horizontal = 10.dp),
                         contentAlignment = Alignment.CenterStart
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxSize().padding(start = 6.dp)
+                            modifier = Modifier.fillMaxSize().padding(start = if (inputStyle.showFocusAccentBar) 6.dp else 0.dp)
                         ) {
                             if (leadingIcon != null) {
                                 leadingIcon()
@@ -848,7 +1416,7 @@ fun AeroTextField(
                             }
                         }
 
-                        if (isFocused) {
+                        if (isFocused && inputStyle.showFocusAccentBar) {
                             Box(
                                 modifier = Modifier
                                     .width(2.dp)
@@ -872,13 +1440,14 @@ fun AeroBadge(
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.primary
 ) {
+    val badgeShape = LocalRwppThemeStyle.current.shapes.badge
     Text(
         text = text,
         fontSize = 10.sp,
         fontWeight = FontWeight.Bold,
         color = color,
         modifier = modifier
-            .border(1.dp, color.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
+            .border(1.dp, color.copy(alpha = 0.5f), badgeShape)
             .padding(horizontal = 6.dp, vertical = 2.dp)
     )
 }
@@ -888,12 +1457,37 @@ fun AeroDivider(
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.outlineVariant
 ) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(1.dp)
-            .background(color)
-    )
+    val style = LocalRwppThemeStyle.current
+    val headerStyle = style.header
+    val colors = MaterialTheme.colorScheme
+    val clock = LocalRwppThemeClock.current
+    val animationsEnabled = AeroUiSettings.animationsEnabled
+    if (headerStyle.dividerPainter != null) {
+        Canvas(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(headerStyle.dividerHeight)
+        ) {
+            headerStyle.dividerPainter?.invoke(
+                this,
+                ThemeDividerDrawContext(
+                    color = color,
+                    accentColor = colors.primary,
+                    secondaryColor = colors.secondary,
+                    tertiaryColor = colors.tertiary,
+                    timeSeconds = if (style.panel.animated && animationsEnabled) clock.timeSeconds else 0f,
+                    animationsEnabled = animationsEnabled,
+                )
+            )
+        }
+    } else {
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(headerStyle.dividerHeight)
+                .background(color)
+        )
+    }
 }
 
 @Composable
@@ -998,31 +1592,65 @@ private fun AeroDropdownPanel(
     isItemEnabled: (Int) -> Boolean,
     onItemSelected: (Int) -> Unit
 ) {
-    val shape = remember { AeroSciFiTheme.ChamferAeroShape(8f) }
+    val style = LocalRwppThemeStyle.current
+    val panelStyle = style.panel
+    val clock = LocalRwppThemeClock.current
+    val colors = MaterialTheme.colorScheme
+    val animationsEnabled = AeroUiSettings.animationsEnabled
+    val shape = style.shapes.control
+    val topColor = panelStyle.surfaceTopColor ?: colors.surfaceContainerHigh
+    val bottomColor = panelStyle.surfaceBottomColor ?: colors.surface
+    val borderBrush = panelStyle.borderBrush?.invoke(accentColor)
+        ?: SolidColor(accentColor.copy(alpha = 0.55f))
+    val panelContext = ThemePanelDrawContext(
+        borderColor = accentColor.copy(alpha = 0.55f),
+        accentColor = accentColor,
+        secondaryColor = colors.secondary,
+        tertiaryColor = colors.tertiary,
+        surfaceColor = bottomColor,
+        alpha = 0.96f,
+        timeSeconds = if (panelStyle.animated && animationsEnabled) clock.timeSeconds else 0f,
+        animationsEnabled = animationsEnabled,
+    )
 
     Surface(
         shape = shape,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.5f)),
+        color = Color.Transparent,
         shadowElevation = 8.dp,
         modifier = Modifier
             .padding(top = 4.dp)
             .width(IntrinsicSize.Max)
     ) {
-        Column(
+        Box(
             modifier = Modifier
-                .padding(vertical = 4.dp)
-                .heightIn(max = 320.dp)
-                .verticalScroll(rememberScrollState())
-        ) {
-            items.forEachIndexed { index, item ->
-                AeroDropdownMenuItem(
-                    text = item,
-                    isSelected = index == selectedIndex,
-                    enabled = isItemEnabled(index),
-                    accentColor = accentColor,
-                    onClick = { onItemSelected(index) }
+                .clip(shape)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(topColor.copy(alpha = 0.95f), bottomColor.copy(alpha = 0.98f))
+                    )
                 )
+                .then(
+                    if (panelStyle.backgroundPainter != null) {
+                        Modifier.drawBehind { panelStyle.backgroundPainter?.invoke(this, panelContext) }
+                    } else Modifier
+                )
+                .border(panelStyle.borderWidth, borderBrush, shape)
+        ) {
+            Column(
+                modifier = Modifier
+                    .padding(vertical = 4.dp)
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                items.forEachIndexed { index, item ->
+                    AeroDropdownMenuItem(
+                        text = item,
+                        isSelected = index == selectedIndex,
+                        enabled = isItemEnabled(index),
+                        accentColor = accentColor,
+                        onClick = { onItemSelected(index) }
+                    )
+                }
             }
         }
     }
@@ -1036,6 +1664,10 @@ private fun AeroDropdownMenuItem(
     accentColor: Color,
     onClick: () -> Unit
 ) {
+    val style = LocalRwppThemeStyle.current
+    val buttonStyle = style.button
+    val colors = MaterialTheme.colorScheme
+    val controlFont = if (style.typography.useMonospaceControls) FontFamily.Monospace else MaterialTheme.typography.bodyMedium.fontFamily
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -1047,8 +1679,8 @@ private fun AeroDropdownMenuItem(
     val animBgColor by animateColorAsState(
         targetValue = when {
             isPressed -> accentColor.copy(alpha = 0.3f)
-            isHovered -> accentColor.copy(alpha = 0.15f)
-            isSelected -> accentColor.copy(alpha = 0.08f)
+            isHovered -> accentColor.copy(alpha = 0.16f)
+            isSelected -> accentColor.copy(alpha = 0.12f)
             else -> Color.Transparent
         },
         animationSpec = tween(100),
@@ -1072,7 +1704,7 @@ private fun AeroDropdownMenuItem(
             .padding(horizontal = 12.dp),
         contentAlignment = Alignment.CenterStart
     ) {
-        if (isHovered || isSelected) {
+        if (buttonStyle.showLeftAccentBar && (isHovered || isSelected)) {
             Box(
                 modifier = Modifier
                     .width(3.dp)
@@ -1086,19 +1718,20 @@ private fun AeroDropdownMenuItem(
         }
 
         Row(
-            modifier = Modifier.padding(start = if (isHovered || isSelected) 8.dp else 0.dp),
+            modifier = Modifier.padding(start = if (buttonStyle.showLeftAccentBar && (isHovered || isSelected)) 8.dp else 0.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = text,
                 color = when {
-                    !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                    isPressed || isSelected -> accentColor
-                    isHovered -> MaterialTheme.colorScheme.onSurface
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    !enabled -> colors.onSurfaceVariant.copy(alpha = 0.45f)
+                    isPressed -> buttonStyle.pressTextColor ?: accentColor
+                    isSelected -> accentColor
+                    isHovered -> buttonStyle.hoverTextColor ?: colors.onSurface
+                    else -> colors.onSurfaceVariant
                 },
                 fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = controlFont,
                 fontWeight = if (isSelected || isHovered) FontWeight.Bold else FontWeight.Normal
             )
         }
@@ -1182,8 +1815,15 @@ fun AeroIconButton(
     clickSound: GameSound? = UiSounds.select,
     forceHover: Boolean = false,
     animated: Boolean = true,
-    shape: Shape = AeroSciFiTheme.ChamferAeroShape(8f)
+    shape: Shape? = null
 ) {
+    val style = LocalRwppThemeStyle.current
+    val clock = LocalRwppThemeClock.current
+    val buttonStyle = style.button
+    val colors = MaterialTheme.colorScheme
+    val resolvedShape = shape ?: style.shapes.control
+    val animationsEnabled = AeroUiSettings.animationsEnabled
+
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -1206,7 +1846,7 @@ fun AeroIconButton(
         targetValue = when {
             isPressed -> accentColor.copy(alpha = 0.35f)
             isHovered || forceHover -> accentColor.copy(alpha = 0.18f)
-            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.15f)
+            else -> colors.surfaceVariant.copy(alpha = 0.15f)
         },
         animationSpec = tween(if (animated) 120 else 0),
         label = "iconBtnBg"
@@ -1216,7 +1856,7 @@ fun AeroIconButton(
         targetValue = when {
             isPressed -> Color.White
             isHovered || forceHover -> accentColor
-            else -> MaterialTheme.colorScheme.outlineVariant
+            else -> colors.outlineVariant
         },
         animationSpec = tween(if (animated) 120 else 0),
         label = "iconBtnBorder"
@@ -1224,12 +1864,27 @@ fun AeroIconButton(
 
     val animIconTint by animateColorAsState(
         targetValue = when {
-            isPressed -> Color.White
-            isHovered || forceHover -> accentColor
-            else -> MaterialTheme.colorScheme.onSurfaceVariant
+            isPressed -> buttonStyle.pressTextColor ?: Color.White
+            isHovered || forceHover -> buttonStyle.hoverTextColor ?: accentColor
+            else -> colors.onSurfaceVariant
         },
         animationSpec = tween(if (animated) 120 else 0),
         label = "iconBtnTint"
+    )
+
+    val bgPainter = buttonStyle.iconButtonBackgroundPainter ?: buttonStyle.buttonBackgroundPainter
+    val fgPainter = buttonStyle.foregroundOverlayPainter
+    val controlContext = ThemeControlDrawContext(
+        accentColor = accentColor,
+        secondaryColor = colors.secondary,
+        tertiaryColor = colors.tertiary,
+        borderColor = animBorderColor,
+        surfaceColor = colors.surfaceContainer,
+        isHovered = isHovered || forceHover,
+        isPressed = isPressed,
+        isDanger = isDanger,
+        timeSeconds = if (buttonStyle.animated && animationsEnabled) clock.timeSeconds else 0f,
+        animationsEnabled = animationsEnabled,
     )
 
     Box(
@@ -1239,9 +1894,27 @@ fun AeroIconButton(
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(shape)
-            .background(animBgColor)
-            .border(1.dp, animBorderColor, shape)
+            .clip(resolvedShape)
+            .then(
+                if (bgPainter != null) {
+                    Modifier.drawBehind {
+                        bgPainter.invoke(this, controlContext)
+                    }
+                } else {
+                    Modifier.background(animBgColor)
+                }
+            )
+            .then(
+                if (fgPainter != null) {
+                    Modifier.drawWithContent {
+                        drawContent()
+                        fgPainter.invoke(this, controlContext)
+                    }
+                } else {
+                    Modifier
+                }
+            )
+            .border(buttonStyle.borderWidth, animBorderColor, resolvedShape)
             .hoverable(interactionSource)
             .clickable(
                 interactionSource = interactionSource,
@@ -1253,7 +1926,7 @@ fun AeroIconButton(
             ),
         contentAlignment = Alignment.Center
     ) {
-        if (isHovered || isPressed || forceHover) {
+        if (buttonStyle.showLeftAccentBar && (isHovered || isPressed || forceHover)) {
             Box(
                 modifier = Modifier
                     .width(3.dp)

@@ -58,7 +58,7 @@ internal fun ExtensionSurfaceHudWidget(
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         val launcher = surface.launcher
         if (launcher != null || editing) {
-            val shape = remember { AeroSciFiTheme.ChamferAeroShape(6f) }
+            val shape = io.github.rwpp.api.ui.theme.LocalRwppThemeStyle.current.shapes.control
             val accent = launcher?.alertColorArgb?.let(::Color) ?: MaterialTheme.colorScheme.primary
             val interactionSource = remember { MutableInteractionSource() }
             AeroPanel(
@@ -350,7 +350,7 @@ private fun SegmentedBarStrip(segments: List<BarSegment>, heightDp: Int) {
 
 @Composable
 private fun SegmentedBarCard(block: PanelBlock.SegmentedBarBlock) {
-    val shape = remember { AeroSciFiTheme.ChamferAeroShape(5f) }
+    val shape = io.github.rwpp.api.ui.theme.LocalRwppThemeStyle.current.shapes.compact
     Column(
         Modifier
             .fillMaxWidth()
@@ -420,7 +420,7 @@ private fun NoticeBanner(block: PanelBlock.NoticeBlock) {
 @Composable
 private fun SectionCard(surfaceKey: ExtensionSurfaceKey, block: PanelBlock.SectionCardBlock, isSmall: Boolean) {
     val accent = block.accentColorArgb?.let(::Color) ?: MaterialTheme.colorScheme.primary
-    val shape = remember { AeroSciFiTheme.ChamferAeroShape(5f) }
+    val shape = io.github.rwpp.api.ui.theme.LocalRwppThemeStyle.current.shapes.compact
     Column(
         Modifier
             .fillMaxWidth()
@@ -588,7 +588,7 @@ private fun SectionCard(surfaceKey: ExtensionSurfaceKey, block: PanelBlock.Secti
 
 @Composable
 private fun FeedCard(block: PanelBlock.FeedBlock) {
-    val shape = remember { AeroSciFiTheme.ChamferAeroShape(5f) }
+    val shape = io.github.rwpp.api.ui.theme.LocalRwppThemeStyle.current.shapes.compact
     Column(
         Modifier
             .fillMaxWidth()

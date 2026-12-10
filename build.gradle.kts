@@ -116,8 +116,13 @@ val extensionPackCheckHost = configurations.create("extensionPackCheckHost") {
     isCanBeResolved = true
 }
 dependencies {
-    add(extensionPackCheckHost.name, libs.rwml.core)
-    add(extensionPackCheckHost.name, libs.kotlin.stdlib)
+    extensionPackCheckHost(libs.rwml.core)
+    extensionPackCheckHost(libs.kotlin.stdlib)
+    extensionPackCheckHost(files("lib/slick.jar"))
+    extensionPackCheckHost(libs.lwjgl) {
+        isTransitive = false
+    }
+    extensionPackCheckHost(libs.jorbis)
 }
 val compileExtensionPackCheck = tasks.register<JavaCompile>("compileExtensionPackCheck") {
     description = "Compile the standalone extension-pack integrity checker."
@@ -134,8 +139,7 @@ listOf("jvm", "android").forEach { platform ->
         group = "verification"
         description = "Validate RWML pack import, unified client loading, and resource/service ownership."
         dependsOn("rwpp${suffix}ExtensionPack", compileExtensionPackCheck)
-        classpath = files(compileExtensionPackCheck.flatMap { it.destinationDirectory }) + extensionPackCheckHost +
-                files("lib/slick.jar", "lib/lwjgl.jar", "lib/jogg-0.0.7.jar", "lib/jorbis-0.0.15.jar")
+        classpath = files(compileExtensionPackCheck.flatMap { it.destinationDirectory }) + extensionPackCheckHost
         mainClass.set("ExtensionPackCheck")
         javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(25)) })
         doFirst {

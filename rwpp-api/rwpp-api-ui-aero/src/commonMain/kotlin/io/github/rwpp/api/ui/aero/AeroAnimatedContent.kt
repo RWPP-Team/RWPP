@@ -29,6 +29,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.window.*
 import io.github.rwpp.api.ui.core.LocalPanelAlphaOverride
+import io.github.rwpp.api.ui.theme.LocalRwppThemeStyle
+import io.github.rwpp.api.ui.theme.RwppDialogTransitionKind
+import io.github.rwpp.api.ui.theme.ThemeTransitionDrawContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -56,11 +59,13 @@ private fun SciFiContentContainer(
 ) {
     var contentSize by remember { mutableStateOf(Size.Zero) }
     val effects = aeroDialogEffectsEnabled()
+    val transitionStyle = LocalRwppThemeStyle.current.transition
 
-    val primaryColor = if (isDanger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+    val colors = MaterialTheme.colorScheme
+    val primaryColor = if (isDanger) colors.error else colors.primary
     val primaryContainerColor =
-        if (isDanger) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer
-    val coreColor = MaterialTheme.colorScheme.inverseOnSurface
+        if (isDanger) colors.errorContainer else colors.primaryContainer
+    val coreColor = colors.inverseOnSurface
 
     val transition = updateTransition(targetState = visible, label = "SciFiTransition")
 
@@ -138,9 +143,23 @@ private fun SciFiContentContainer(
         label = "laserIntensity"
     ) { 0f }
 
-    val presentedScaleX = if (effects) scaleX else if (visible) 1f else 0f
-    val presentedScaleY = if (effects) scaleY else if (visible) 1f else 0f
-    val presentedAlpha = if (effects) progress else if (visible) 1f else 0f
+    val presentedScaleX = when {
+        !effects -> if (visible) 1f else 0f
+        transitionStyle.dialogEffect == RwppDialogTransitionKind.CLASSIC_POP -> 0.94f + 0.06f * progress
+        transitionStyle.dialogEffect == RwppDialogTransitionKind.CELESTIAL_BLOOM -> 0.90f + 0.10f * progress
+        else -> scaleX
+    }
+    val presentedScaleY = when {
+        !effects -> if (visible) 1f else 0f
+        transitionStyle.dialogEffect == RwppDialogTransitionKind.CLASSIC_POP -> 0.94f + 0.06f * progress
+        transitionStyle.dialogEffect == RwppDialogTransitionKind.CELESTIAL_BLOOM -> 0.90f + 0.10f * progress
+        else -> scaleY
+    }
+    val presentedAlpha = when {
+        !effects -> if (visible) 1f else 0f
+        transitionStyle.dialogEffect == RwppDialogTransitionKind.SCIFI_LASER -> if (progress > 0.01f) 1f else 0f
+        else -> progress
+    }
 
     Box(
         contentAlignment = Alignment.Center,
@@ -149,44 +168,77 @@ private fun SciFiContentContainer(
             .graphicsLayer {
                 this.scaleX = presentedScaleX
                 this.scaleY = presentedScaleY
-                this.alpha = if (presentedAlpha > 0.01f) 1f else 0f
+                this.alpha = presentedAlpha
             }
     ) {
         content()
 
         if (effects && contentSize.width > 0f && contentSize.height > 0f && laserIntensity > 0f) {
-            Canvas(modifier = Modifier.matchParentSize()) {
-                val centerY = size.height / 2f
-                val beamHeight = (size.height * 0.45f * laserIntensity).coerceAtLeast(8f)
-
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            coreColor.copy(alpha = laserIntensity),
-                            primaryColor.copy(alpha = 0.95f * laserIntensity),
-                            primaryContainerColor.copy(alpha = 0.6f * laserIntensity),
-                            Color.Transparent
-                        ),
-                        center = Offset(size.width / 2f, centerY),
-                        radius = size.width * 0.65f
-                    ),
-                    blendMode = BlendMode.Screen
-                )
-
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            primaryColor.copy(alpha = 0.95f * laserIntensity),
-                            coreColor.copy(alpha = laserIntensity),
-                            primaryColor.copy(alpha = 0.95f * laserIntensity),
-                            Color.Transparent
+            val customOverlay = transitionStyle.dialogOverlayPainter
+            when {
+                customOverlay != null -> Canvas(modifier = Modifier.matchParentSize()) {
+                    customOverlay.invoke(
+                        this,
+                        ThemeTransitionDrawContext(
+                            progress = laserIntensity,
+                            timeSeconds = progress,
+                            primaryColor = primaryColor,
+                            secondaryColor = colors.secondary,
+                            tertiaryColor = colors.tertiary,
+                            isDanger = isDanger,
                         )
-                    ),
-                    topLeft = Offset(0f, centerY - beamHeight / 2f),
-                    size = Size(size.width, beamHeight),
-                    blendMode = BlendMode.Screen
-                )
+                    )
+                }
+                transitionStyle.dialogEffect == RwppDialogTransitionKind.SCIFI_LASER -> Canvas(modifier = Modifier.matchParentSize()) {
+                    val centerY = size.height / 2f
+                    val beamHeight = (size.height * 0.45f * laserIntensity).coerceAtLeast(8f)
+
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                coreColor.copy(alpha = laserIntensity),
+                                primaryColor.copy(alpha = 0.95f * laserIntensity),
+                                primaryContainerColor.copy(alpha = 0.6f * laserIntensity),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width / 2f, centerY),
+                            radius = size.width * 0.65f
+                        ),
+                        blendMode = BlendMode.Screen
+                    )
+
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                primaryColor.copy(alpha = 0.95f * laserIntensity),
+                                coreColor.copy(alpha = laserIntensity),
+                                primaryColor.copy(alpha = 0.95f * laserIntensity),
+                                Color.Transparent
+                            )
+                        ),
+                        topLeft = Offset(0f, centerY - beamHeight / 2f),
+                        size = Size(size.width, beamHeight),
+                        blendMode = BlendMode.Screen
+                    )
+                }
+                transitionStyle.dialogEffect == RwppDialogTransitionKind.CELESTIAL_BLOOM -> Canvas(modifier = Modifier.matchParentSize()) {
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    val radius = maxOf(size.width, size.height) * (0.45f + 0.35f * progress)
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                colors.tertiary.copy(alpha = 0.45f * laserIntensity),
+                                primaryColor.copy(alpha = 0.35f * laserIntensity),
+                                colors.secondary.copy(alpha = 0.2f * laserIntensity),
+                                Color.Transparent,
+                            ),
+                            center = center,
+                            radius = radius.coerceAtLeast(1f),
+                        ),
+                        blendMode = BlendMode.Screen,
+                    )
+                }
             }
         }
     }

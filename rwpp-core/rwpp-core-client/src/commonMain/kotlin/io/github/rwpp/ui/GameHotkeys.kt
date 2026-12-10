@@ -179,7 +179,7 @@ internal fun HotkeyBindingField(
     val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
     val interactionSource = remember { MutableInteractionSource() }
-    val shape = remember { AeroSciFiTheme.ChamferAeroShape(8f) }
+    val shape = io.github.rwpp.api.ui.theme.LocalRwppThemeStyle.current.shapes.control
     val accentColor = MaterialTheme.colorScheme.primary
 
     fun endCapture() {

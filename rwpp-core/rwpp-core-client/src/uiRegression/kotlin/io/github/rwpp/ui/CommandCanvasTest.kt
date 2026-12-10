@@ -651,4 +651,68 @@ class CommandCanvasTest : DesktopComposeGraphicsTest() {
         geometry.moveScroll(68f * 200)
         assertEquals((400..405).map { "id-$it" }.toSet(), geometry.visibleIds())
     }
+
+    @Test
+    fun lockedBuildConditionMessageAppearsInRedAndInvalidatesButtonVisuals() {
+        val unsafe = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }
+            .get(null) as sun.misc.Unsafe
+        val unit = unsafe.allocateInstance(com.corrodinggames.rts.game.units.land.Builder::class.java) as com.corrodinggames.rts.game.units.OrderableUnit
+        var locked = true
+        var reason: String? = "需要科技等级 2"
+        val action = object : com.corrodinggames.rts.game.units.actions.SpecialAction("test_exp_unit") {
+            override fun getDisplayName(): String = "Experimental Mech"
+            override fun getDisplayDescription(): String = "Heavy experimental assault unit"
+            override fun getPriceValue(): Int = 0
+            override fun getCountForUnit(unit: com.corrodinggames.rts.game.units.Unit?, includeQueued: Boolean): Int = 0
+            override fun getUnitType(): com.corrodinggames.rts.game.units.UnitTypeInterface? = null
+            override fun canQueueMultiple(): Boolean = true
+            override fun getActionType(): com.corrodinggames.rts.game.units.actions.ActionType =
+                com.corrodinggames.rts.game.units.actions.ActionType.popupQueue
+            override fun getActionCategory(): com.corrodinggames.rts.game.units.actions.SpecialActionCategory =
+                com.corrodinggames.rts.game.units.actions.SpecialActionCategory.queueUnit
+            override fun compareTo(other: Any?): Int = 0
+        }.apply {
+            noCostAction = object : com.corrodinggames.rts.game.units.actions.NoCostAction() {
+                override fun isNoCostForUnit(u: com.corrodinggames.rts.game.units.Unit?): Boolean = locked
+                override fun getLockedReason(u: com.corrodinggames.rts.game.units.Unit?): String? =
+                    if (locked) reason else null
+            }
+        }
+
+        val notice = hudActionStatusNotice(action, unit, listOf(unit), usable = false, demoBlocked = false, cooldownMillis = 0f)
+        assertEquals(HudActionStatusNotice("需要科技等级 2"), notice)
+
+        val info = hudActionInfo(action, unit, CommandCostShortages.None, statusNotice = notice)
+        assertEquals("Experimental Mech", info.title)
+        assertEquals("需要科技等级 2\nHeavy experimental assault unit", info.text.text)
+        val redSpan = info.text.spanStyles.single()
+        assertEquals("需要科技等级 2", info.text.text.substring(redSpan.start, redSpan.end))
+        assertEquals(androidx.compose.ui.graphics.Color(0xffff6262), redSpan.item.color)
+
+        // Missing isLockedMessage falls back to locked text instead of staying silent.
+        reason = null
+        val fallbackNotice = hudActionStatusNotice(action, unit, listOf(unit), usable = false, demoBlocked = false, cooldownMillis = 0f)
+        assertNotNull(fallbackNotice)
+        assertTrue(fallbackNotice.text.isNotBlank())
+
+        // Status changes must invalidate CommandButton visual caching so open tooltips refresh live.
+        val before = CommandButton("Experimental Mech", statusNotice = notice)
+        val after = before.copy(statusNotice = fallbackNotice)
+        assertFalse(sameCommandVisuals(CommandFrame(buttons = listOf(before)), CommandFrame(buttons = listOf(after))))
+
+        // Cooldown applies when unlocked; usable actions emit no error notice.
+        locked = false
+        val cooldownNotice = hudActionStatusNotice(action, unit, listOf(unit), usable = false, demoBlocked = false, cooldownMillis = 5000f)
+        assertEquals(HudActionStatusNotice(com.corrodinggames.rts.gameFramework.CommonUtils.formatSeconds(5f)), cooldownNotice)
+        assertNull(hudActionStatusNotice(action, unit, listOf(unit), usable = true, demoBlocked = false, cooldownMillis = 5000f))
+
+        // IndirectedAction forwards lock checks to its wrapped action and target unit.
+        locked = true
+        reason = "Requires Tech Level 3"
+        val indirected = com.corrodinggames.rts.game.units.actions.IndirectedAction(action, unit, action.storedActionId)
+        assertEquals(
+            HudActionStatusNotice("Requires Tech Level 3"),
+            hudActionStatusNotice(indirected, null, emptyList(), usable = false, demoBlocked = false, cooldownMillis = 0f),
+        )
+    }
 }

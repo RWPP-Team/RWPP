@@ -12,14 +12,17 @@ package io.github.rwpp.api.ui.theme
 import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import io.github.rwpp.api.ui.core.AeroThemeState
+import io.github.rwpp.api.ui.core.AeroUiSettings
 import io.github.rwpp.api.ui.core.HudOpacity
 
 val RWOutlinedTextColors
@@ -101,11 +104,28 @@ fun RWPPTheme(default: Boolean = false, content: @Composable () -> Unit) {
     val jostFonts = JostFonts()
     val valoraxFont = ValoraxFont()
     val schemeName = if (default) "RWPP" else AeroThemeState.selectedColorSchemeName
-    val selectedColorScheme = remember(schemeName) { themes[schemeName] ?: defaultRWPPColorScheme }
+    val registryRevision = RwppThemeRegistry.revision
+    val activeTheme = remember(schemeName, registryRevision) {
+        RwppThemeRegistry.resolve(schemeName)
+    }
+    val selectedColorScheme = activeTheme.colorScheme
+    val themeClock = remember { RwppThemeClock() }
+    val animateClock = !default && activeTheme.style.requiresAnimationClock && AeroUiSettings.animationsEnabled
+
+    LaunchedEffect(animateClock) {
+        if (!animateClock) return@LaunchedEffect
+        var startNanos = -1L
+        while (true) {
+            withFrameNanos { frameNanos ->
+                if (startNanos < 0L) startNanos = frameNanos
+                themeClock.timeSeconds = ((frameNanos - startNanos) / 1_000_000_000.0).toFloat()
+            }
+        }
+    }
 
     if (!default) {
-        LaunchedEffect(schemeName) {
-            AeroThemeTransition.onThemeChanged(schemeName)
+        LaunchedEffect(activeTheme.id) {
+            AeroThemeTransition.onThemeChanged(activeTheme.id)
             AeroThemeState.onThemeColorApplied?.invoke(selectedColorScheme.primary)
         }
     }
@@ -149,14 +169,24 @@ fun RWPPTheme(default: Boolean = false, content: @Composable () -> Unit) {
         )
     )
 
-    MaterialTheme(
-        typography = typography,
-        colorScheme = selectedColorScheme,
-        content = content
-    )
+    CompositionLocalProvider(
+        LocalRwppTheme provides activeTheme,
+        LocalRwppThemeStyle provides activeTheme.style,
+        LocalRwppThemeClock provides themeClock,
+    ) {
+        MaterialTheme(
+            typography = typography,
+            colorScheme = selectedColorScheme,
+            content = content
+        )
+    }
 }
 
-val themes = mapOf(
+/** Live map of built-in and extension-registered color schemes keyed by theme id. */
+val themes: Map<String, ColorScheme>
+    get() = RwppThemeRegistry.colorSchemesMap()
+
+internal val builtInThemeColorSchemes = linkedMapOf(
     "RWPP" to defaultRWPPColorScheme,
     "Material Purple" to darkColorScheme(
         background = Color(48, 40, 56), // 偏紫的深灰色

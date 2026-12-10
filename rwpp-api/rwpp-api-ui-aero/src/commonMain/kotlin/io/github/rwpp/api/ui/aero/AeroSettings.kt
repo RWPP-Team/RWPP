@@ -20,13 +20,20 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.rwpp.api.ui.core.AeroUiSettings
 import io.github.rwpp.api.ui.core.UiSounds
+import io.github.rwpp.api.ui.theme.LocalRwppThemeClock
+import io.github.rwpp.api.ui.theme.LocalRwppThemeStyle
+import io.github.rwpp.api.ui.theme.ThemeControlDrawContext
+import io.github.rwpp.api.ui.theme.ThemePanelDrawContext
 
 @Composable
 fun AeroTabRow(
@@ -36,13 +43,47 @@ fun AeroTabRow(
     modifier: Modifier = Modifier,
     accentColor: Color = MaterialTheme.colorScheme.primary
 ) {
-    val shape = remember { AeroSciFiTheme.ChamferAeroShape(6f) }
+    val style = LocalRwppThemeStyle.current
+    val navStyle = style.navigation
+    val clock = LocalRwppThemeClock.current
+    val colors = MaterialTheme.colorScheme
+    val animationsEnabled = AeroUiSettings.animationsEnabled
+    val shape = style.shapes.control
+    val borderColor = colors.outlineVariant.copy(alpha = 0.45f)
+    val containerContext = ThemePanelDrawContext(
+        borderColor = borderColor,
+        accentColor = accentColor,
+        secondaryColor = colors.secondary,
+        tertiaryColor = colors.tertiary,
+        surfaceColor = colors.surfaceContainerHigh,
+        alpha = 1f,
+        timeSeconds = if (navStyle.animated && animationsEnabled) clock.timeSeconds else 0f,
+        animationsEnabled = animationsEnabled,
+    )
+    val bgPainter = navStyle.containerBackgroundPainter
+    val fgPainter = navStyle.containerForegroundPainter
 
     Box(
         modifier = modifier
             .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f))
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f), shape)
+            .then(
+                if (bgPainter != null) {
+                    Modifier.drawBehind { bgPainter.invoke(this, containerContext) }
+                } else {
+                    Modifier.background(colors.surfaceContainerHigh.copy(alpha = 0.5f))
+                }
+            )
+            .then(
+                if (fgPainter != null) {
+                    Modifier.drawWithContent {
+                        drawContent()
+                        fgPainter.invoke(this, containerContext)
+                    }
+                } else {
+                    Modifier
+                }
+            )
+            .border(navStyle.containerBorderWidth, borderColor, shape)
             .padding(4.dp)
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -81,6 +122,14 @@ fun AeroTab(
         if (isHovered) UiSounds.playSound(UiSounds.hover2)
     }
 
+    val style = LocalRwppThemeStyle.current
+    val navStyle = style.navigation
+    val clock = LocalRwppThemeClock.current
+    val colors = MaterialTheme.colorScheme
+    val animationsEnabled = AeroUiSettings.animationsEnabled
+    val shape = style.shapes.compact
+    val controlFont = if (style.typography.useMonospaceControls) FontFamily.Monospace else MaterialTheme.typography.bodyMedium.fontFamily
+
     val animBgColor by animateColorAsState(
         targetValue = when {
             isPressed -> accentColor.copy(alpha = 0.35f)
@@ -104,22 +153,51 @@ fun AeroTab(
 
     val textColor by animateColorAsState(
         targetValue = when {
-            selected -> Color.White
-            isHovered -> accentColor
-            else -> MaterialTheme.colorScheme.onSurfaceVariant
+            selected -> navStyle.selectedTextColor ?: Color.White
+            isHovered -> navStyle.hoverTextColor ?: accentColor
+            else -> colors.onSurfaceVariant
         },
         animationSpec = tween(120),
         label = "tabText"
     )
 
-    val shape = remember { AeroSciFiTheme.ChamferAeroShape(4f) }
+    val tabContext = ThemeControlDrawContext(
+        accentColor = accentColor,
+        secondaryColor = colors.secondary,
+        tertiaryColor = colors.tertiary,
+        borderColor = animBorderColor,
+        surfaceColor = colors.surfaceContainer,
+        isHovered = isHovered,
+        isPressed = isPressed,
+        isSelected = selected,
+        timeSeconds = if (navStyle.animated && animationsEnabled) clock.timeSeconds else 0f,
+        animationsEnabled = animationsEnabled,
+    )
+    val bgPainter = navStyle.tabBackgroundPainter
+    val fgPainter = navStyle.tabForegroundPainter
 
     Box(
         modifier = modifier
             .height(36.dp)
             .clip(shape)
-            .background(animBgColor)
-            .border(1.dp, animBorderColor, shape)
+            .then(
+                if (bgPainter != null) {
+                    Modifier.drawBehind { bgPainter.invoke(this, tabContext) }
+                } else {
+                    Modifier.background(animBgColor)
+                }
+            )
+            .then(
+                if (fgPainter != null) {
+                    Modifier.drawWithContent {
+                        drawContent()
+                        fgPainter.invoke(this, tabContext)
+                    }
+                } else {
+                    Modifier
+                }
+            )
+            .border(navStyle.tabBorderWidth, animBorderColor, shape)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -130,7 +208,7 @@ fun AeroTab(
             ),
         contentAlignment = Alignment.Center
     ) {
-        if (selected) {
+        if (selected && navStyle.showSelectedUnderline) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -145,7 +223,7 @@ fun AeroTab(
             color = textColor,
             fontSize = 11.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            fontFamily = FontFamily.Monospace,
+            fontFamily = controlFont,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 4.dp)
@@ -163,6 +241,8 @@ fun AeroSettingRow(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val colors = MaterialTheme.colorScheme
+    val style = LocalRwppThemeStyle.current
+    val controlFont = if (style.typography.useMonospaceControls) FontFamily.Monospace else MaterialTheme.typography.bodyMedium.fontFamily
     BoxWithConstraints {
         val controlWidth = minOf(220.dp, (maxWidth - 16.dp).coerceAtLeast(0.dp) * 0.62f)
         Row(
@@ -186,7 +266,7 @@ fun AeroSettingRow(
                     fontSize = 12.sp,
                     fontWeight = if (hovered) FontWeight.Bold else FontWeight.SemiBold,
                     color = if (hovered) colors.primary else colors.onSurface,
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = controlFont,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -195,7 +275,7 @@ fun AeroSettingRow(
                         text = subLabel,
                         fontSize = 10.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                        fontFamily = FontFamily.Monospace
+                        fontFamily = controlFont
                     )
                 }
             }

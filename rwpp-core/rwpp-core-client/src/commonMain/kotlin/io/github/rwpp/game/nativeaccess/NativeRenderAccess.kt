@@ -17,6 +17,7 @@ import com.corrodinggames.rts.gameFramework.gui.MinimapHandlerNotificationType
 internal interface NativeBattleAccess {
     fun rwppGroups(): ArrayList<*>
     fun rwppActionBlockFraction(action: SpecialAction): Float
+    fun rwppActionCooldown(action: SpecialAction): Float
     fun rwppActionVisible(action: SpecialAction, units: ArrayList<OrderableUnit>): Boolean
 }
 

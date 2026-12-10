@@ -38,7 +38,10 @@ internal object DiplomacyNative {
 
     fun rulesOf(room: GameRoom): RwppRoomRules = room.rwppOptions.value.rules
 
-    fun team(id: Int): Team? = Team.getTeam(id)
+    fun team(id: Int): Team? {
+        if (id < 0 || id >= Team.totalTeamSlots) return null
+        return Team.getTeam(id)
+    }
 
     fun teamColorArgb(id: Int): Int {
         val raw = runCatching { team(id)?.color }.getOrNull() ?: 0
@@ -46,9 +49,10 @@ internal object DiplomacyNative {
     }
 
     fun players(): Set<Int> = runCatching {
-        Team.getTeams().mapNotNull { (it as? Team)?.teamId }
-            .filter { Team.getTeam(it)?.isSpectator() == false }
-            .toSet()
+        Team.getTeams().mapNotNull { candidate ->
+            val team = candidate as? Team ?: return@mapNotNull null
+            if (team.teamId < 0 || team.isSpectator()) null else team.teamId
+        }.toSet()
     }.getOrDefault(emptySet())
 
     /** Current credit generation for a team, summed from the units that generate it. */
@@ -232,18 +236,17 @@ internal object DiplomacyNative {
         return id
     }
 
-    fun worldRectOf(unit: Unit): WorldRect? {
-        if (unit.dead) return null
-        val engine = GameEngine.getInstance() ?: return null
-        val map = engine.map ?: return null
+    fun worldRectOf(unit: Unit, map: com.corrodinggames.rts.game.map.Map? = GameEngine.getInstance()?.map): WorldRect? {
+        if (unit.dead || unit.isPlaceholder) return null
+        val resolvedMap = map ?: return null
         val construction = unit.getConstructionFootprint() ?: return null
         if (construction.right < construction.left || construction.bottom < construction.top) return null
-        val tileX = ((unit.x - map.halfTileWidth + 1.0f) * map.inverseTileWidth).toInt()
-        val tileY = ((unit.y - map.halfTileHeight + 1.0f) * map.inverseTileHeight).toInt()
-        val left = tileX * map.tileWidth + construction.left * map.tileWidth
-        val top = tileY * map.tileHeight + construction.top * map.tileHeight
-        val right = tileX * map.tileWidth + (construction.right + 1) * map.tileWidth
-        val bottom = tileY * map.tileHeight + (construction.bottom + 1) * map.tileHeight
+        val tileX = ((unit.x - resolvedMap.halfTileWidth + 1.0f) * resolvedMap.inverseTileWidth).toInt()
+        val tileY = ((unit.y - resolvedMap.halfTileHeight + 1.0f) * resolvedMap.inverseTileHeight).toInt()
+        val left = tileX * resolvedMap.tileWidth + construction.left * resolvedMap.tileWidth
+        val top = tileY * resolvedMap.tileHeight + construction.top * resolvedMap.tileHeight
+        val right = tileX * resolvedMap.tileWidth + (construction.right + 1) * resolvedMap.tileWidth
+        val bottom = tileY * resolvedMap.tileHeight + (construction.bottom + 1) * resolvedMap.tileHeight
         if (right <= left || bottom <= top) return null
         return WorldRect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
     }
@@ -256,18 +259,19 @@ internal object DiplomacyNative {
         val width = (map?.mapWidthInTiles ?: 256) * tileWidth
         val height = (map?.mapHeightInTiles ?: 256) * tileHeight
         val minimum = maxOf(tileWidth, tileHeight) * 2f
-        val bounded = maxOf(width.toFloat(), height.toFloat()) / 640f
+        val bounded = maxOf(width.toFloat(), height.toFloat()) / 256f
         return TerritoryGrid.forMap(width.toFloat(), height.toFloat(), maxOf(minimum, bounded))
     }
 
     fun rebuildTerritory(grid: TerritoryGrid, blocOf: (Int) -> Int = { it }): TerritoryGrid {
+        val map = GameEngine.getInstance()?.map
         val units = Unit.unitList
         val cores = ArrayList<Pair<WorldRect, Int>>()
         for (index in 0 until units.size) {
             val unit = units[index] as? Unit ?: continue
-            if (!unit.isBuilding() || unit.dead) continue
+            if (unit.isPlaceholder || !unit.isBuilding() || unit.dead) continue
             val team = unit.team?.takeUnless { it.isSpectator() }?.teamId?.takeIf { it >= 0 } ?: continue
-            val footprint = worldRectOf(unit) ?: continue
+            val footprint = worldRectOf(unit, map) ?: continue
             cores += footprint to team
         }
         return rebuildTerritoryFromCores(grid, cores, blocOf)

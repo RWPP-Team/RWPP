@@ -41,7 +41,11 @@ kotlin {
         }
         jvmMain.dependencies {
             compileOnly(files(tasks.named<Zip>("androidCompileStubs").flatMap { it.archiveFile }))
-            compileOnly(files("$rootDir/lib/slick.jar", "$rootDir/lib/lwjgl.jar"))
+            compileOnly(files("$rootDir/lib/slick.jar"))
+            compileOnly(libs.lwjgl.get().toString()) { isTransitive = false }
+        }
+        jvmTest.dependencies {
+            implementation(kotlin("test"))
         }
     }
 }

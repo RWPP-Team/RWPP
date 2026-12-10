@@ -55,11 +55,21 @@ allOpen {
     annotations("org.koin.core.annotation.Single")
 }
 
+val androidStubSource = configurations.create("androidStubSource") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+dependencies {
+    androidStubSource(libs.android.stubs) {
+        isTransitive = false
+    }
+}
+
 val androidCompileStubs = tasks.register<Zip>("androidCompileStubs") {
-    description = "Keep only android/ stubs from the bundled compatibility jar."
+    description = "Keep only android/ stubs from the Maven Android compatibility jar."
     archiveFileName.set("android-compile-stubs.jar")
     destinationDirectory.set(layout.buildDirectory.dir("compile-stubs"))
-    from(zipTree("$rootDir/lib/android.jar")) {
+    from(androidStubSource.elements.map { files -> zipTree(files.single().asFile) }) {
         include("android/**")
     }
 }
@@ -103,7 +113,9 @@ kotlin {
                 implementation(libs.rwml.core)
                 implementation(libs.asm.framework)
                 implementation(libs.asm.tree)
-                runtimeOnly(files("$rootDir/lib/android.jar", "$rootDir/lib/lwjgl.jar", "$rootDir/lib/slick.jar"))
+                runtimeOnly(files(androidCompileStubs.flatMap { it.archiveFile }))
+                runtimeOnly(libs.lwjgl.get().toString()) { isTransitive = false }
+                runtimeOnly(files("$rootDir/lib/slick.jar"))
                 compileOnly(files(androidCompileStubs.flatMap { it.archiveFile }))
             }
         }
@@ -186,8 +198,9 @@ kotlin {
             implementation(libs.game.lib)
             implementation(libs.asm.framework)
             implementation(libs.asm.tree)
-            runtimeOnly(files("$rootDir/lib/lwjgl.jar", "$rootDir/lib/slick.jar"))
-            runtimeOnly(files("$rootDir/lib/android.jar"))
+            runtimeOnly(libs.lwjgl.get().toString()) { isTransitive = false }
+            runtimeOnly(files("$rootDir/lib/slick.jar"))
+            runtimeOnly(files(androidCompileStubs.flatMap { it.archiveFile }))
             compileOnly(files(androidCompileStubs.flatMap { it.archiveFile }))
         }
 
@@ -202,7 +215,8 @@ kotlin {
             kotlin.srcDir("src/scopeTreeProbe/kotlin")
         }
         jvmMain.dependencies {
-            compileOnly(files("$rootDir/lib/slick.jar", "$rootDir/lib/lwjgl.jar"))
+            compileOnly(files("$rootDir/lib/slick.jar"))
+            compileOnly(libs.lwjgl.get().toString()) { isTransitive = false }
             api(libs.compose.desktop.common)
             compileOnly(files(androidCompileStubs.flatMap { it.archiveFile }))
             implementation(libs.desktop.jvm.windows.x64)

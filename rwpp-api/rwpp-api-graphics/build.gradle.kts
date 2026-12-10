@@ -40,7 +40,7 @@ kotlin {
         }
         jvmMain.dependencies {
             compileOnly(files(tasks.named<Zip>("androidCompileStubs").flatMap { it.archiveFile }))
-            compileOnly(files("$rootDir/lib/lwjgl.jar"))
+            compileOnly(libs.lwjgl.get().toString()) { isTransitive = false }
         }
     }
 }

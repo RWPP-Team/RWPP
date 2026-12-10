@@ -9,7 +9,9 @@ package io.github.rwpp.ui
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -18,12 +20,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -137,8 +143,51 @@ private fun CommandTooltipContent(tooltip: CommandTooltip, scale: Float) {
             tooltip.title, color = MaterialTheme.colorScheme.primary, fontSize = (13f * scale).sp,
             overflow = TextOverflow.Ellipsis,
         )
-        if (tooltip.text.isNotBlank()) {
-            Text(tooltip.text, fontSize = (11f * scale).sp, overflow = TextOverflow.Ellipsis)
+        if (tooltip.text.isNotBlank() || tooltip.inlineIcons.isNotEmpty()) {
+            CommandTooltipText(tooltip.text, tooltip.inlineIcons, scale)
         }
     }
+}
+
+@Composable
+internal fun CommandTooltipText(
+    text: AnnotatedString,
+    inlineIcons: Map<String, CommandTooltipInlineIcon>,
+    scale: Float,
+    overflow: TextOverflow = TextOverflow.Ellipsis,
+) {
+    val inlineContent = remember(inlineIcons, scale) {
+        if (inlineIcons.isEmpty()) emptyMap()
+        else inlineIcons.mapValues { (_, iconSpec) ->
+            val iconHeight = (13f * scale).sp
+            val iconWidth = (13f * scale * iconSpec.aspectRatio + 2f * scale).sp
+            InlineTextContent(
+                Placeholder(
+                    width = iconWidth,
+                    height = iconHeight,
+                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
+                )
+            ) {
+                rememberAeroResourceIcon(iconSpec.texture)?.let { bitmap ->
+                    Box(
+                        modifier = Modifier.fillMaxSize().padding(end = (2f * scale).dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            bitmap = bitmap,
+                            contentDescription = null,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Fit,
+                        )
+                    }
+                }
+            }
+        }
+    }
+    Text(
+        text = text,
+        inlineContent = inlineContent,
+        fontSize = (11f * scale).sp,
+        overflow = overflow,
+    )
 }

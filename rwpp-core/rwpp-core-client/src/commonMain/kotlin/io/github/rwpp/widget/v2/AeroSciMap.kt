@@ -87,16 +87,17 @@ fun AeroMapPreview(
 ) {
     // The Coil fetcher renders a preview from the TMX when no PNG ships beside the
     // map, so a joined multiplayer room is shown even before its network path exists.
+    val previewShape = io.github.rwpp.api.ui.theme.LocalRwppThemeStyle.current.shapes.button
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(170.dp)
-            .clip(AeroSciFiTheme.ChamferAeroShape(10f))
+            .clip(previewShape)
             .background(MaterialTheme.colorScheme.surface)
             .border(
                 1.dp,
                 MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
-                AeroSciFiTheme.ChamferAeroShape(10f)
+                previewShape
             ),
         contentAlignment = Alignment.Center
     ) {
@@ -357,11 +358,12 @@ fun MapInspectorDialog(
     if (!visible || map == null) return
 
     AnimatedDialog(onDismissRequest = onDismissRequest) { dismiss ->
+        val themeShapes = io.github.rwpp.api.ui.theme.LocalRwppThemeStyle.current.shapes
         Surface(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(24.dp),
-            shape = AeroSciFiTheme.ChamferAeroShape(16f),
+            shape = themeShapes.dialog,
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
             border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
         ) {
@@ -408,7 +410,7 @@ fun MapInspectorDialog(
                         .border(
                             1.dp,
                             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                            AeroSciFiTheme.ChamferAeroShape(8f)
+                            themeShapes.control
                         )
                 ) {
                     AeroZoomableImage(

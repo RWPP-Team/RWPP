@@ -10,6 +10,10 @@ import io.github.rwpp.api.ui.core.largeProportion
 import io.github.rwpp.api.game.mode.gameModes
 import io.github.rwpp.api.game.mode.features
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -24,8 +28,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontFamily
@@ -466,28 +474,58 @@ class BattleRoomScreen : Screen {
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                     Spacer(Modifier.height(8.dp))
+                                    val headerStyle = io.github.rwpp.api.ui.theme.LocalRwppThemeStyle.current
+                                    val headerClock = io.github.rwpp.api.ui.theme.LocalRwppThemeClock.current
+                                    val headerColors = MaterialTheme.colorScheme
+                                    val headerAnimations = io.github.rwpp.api.ui.core.AeroUiSettings.animationsEnabled
+                                    val headerShape = headerStyle.shapes.compact
+                                    val headerPainter = headerStyle.listCard.headerBackgroundPainter
+                                    val headerCtx = io.github.rwpp.api.ui.theme.ThemePanelDrawContext(
+                                        borderColor = headerColors.outlineVariant.copy(alpha = 0.5f),
+                                        accentColor = headerColors.primary,
+                                        secondaryColor = headerColors.secondary,
+                                        tertiaryColor = headerColors.tertiary,
+                                        surfaceColor = headerColors.surfaceContainerHigh,
+                                        alpha = 1f,
+                                        timeSeconds = if (headerStyle.listCard.animated && headerAnimations) headerClock.timeSeconds else 0f,
+                                        animationsEnabled = headerAnimations,
+                                    )
                                     Row(
-                                        Modifier.fillMaxWidth().clip(AeroSciFiTheme.ChamferAeroShape(6f))
-                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                        Modifier.fillMaxWidth()
+                                            .clip(headerShape)
+                                            .then(
+                                                if (headerPainter != null) {
+                                                    Modifier.drawBehind { headerPainter.invoke(this, headerCtx) }
+                                                } else {
+                                                    Modifier.background(headerColors.surfaceContainerHigh)
+                                                }
+                                            )
+                                            .border(
+                                                headerStyle.listCard.borderWidth,
+                                                headerColors.outlineVariant.copy(alpha = 0.45f),
+                                                headerShape
+                                            )
                                             .padding(vertical = 6.dp, horizontal = 8.dp),
                                     ) {
                                         TableCell(
                                             readI18n("rwpp.common.player"), .55f, drawStroke = false,
-                                            color = MaterialTheme.colorScheme.primary
+                                            color = headerColors.primary
                                         )
                                         TableCell(
                                             readI18n("rwpp.common.spawnPoint"),
                                             .15f,
-                                            color = MaterialTheme.colorScheme.primary
+                                            color = headerColors.primary,
+                                            strokeColor = headerColors.outlineVariant.copy(alpha = 0.45f),
                                         )
                                         TableCell(
                                             readI18n("rwpp.common.team"),
                                             .15f,
-                                            color = MaterialTheme.colorScheme.primary
+                                            color = headerColors.primary,
+                                            strokeColor = headerColors.outlineVariant.copy(alpha = 0.45f),
                                         )
                                         TableCell(
                                             readI18n("rwpp.common.ping"), .15f, drawStroke = false,
-                                            color = MaterialTheme.colorScheme.primary
+                                            color = headerColors.primary
                                         )
                                     }
                                     Spacer(Modifier.height(6.dp))
@@ -1445,6 +1483,37 @@ class BattleRoomScreen : Screen {
                             }
                         }
 
+                        if (room.isHost) item("clear-ai") {
+                            val aiCount = players.count { it.isAI }
+                            AeroSettingRow(readI18n("rwpp.multiplayer.room.clearAI")) {
+                                AeroButton(
+                                    text = if (aiCount > 0) {
+                                        readI18n("rwpp.multiplayer.room.clearAIWithCount", aiCount)
+                                    } else {
+                                        readI18n("rwpp.multiplayer.room.clearAI")
+                                    },
+                                    isDanger = true,
+                                    enabled = aiCount > 0,
+                                    clickSound = Sounds.closePopup,
+                                    onClick = {
+                                        GameScope.launch(io.github.rwpp.api.coroutines.GameMainDispatcher) {
+                                            val aiTeams = room.getPlayers().filter { it.isAI }
+                                            for (aiTeam in aiTeams) {
+                                                val ai = aiTeam as? AI
+                                                if (ai != null) {
+                                                    runCatching { AiManager.removeNativeAI(ai) }
+                                                        .onFailure { room.kickPlayer(aiTeam) }
+                                                } else {
+                                                    room.kickPlayer(aiTeam)
+                                                }
+                                            }
+                                            update()
+                                        }
+                                    },
+                                )
+                            }
+                        }
+
                         if (room.isHost) item("game-modes") {
                             RoomModeChoices(modeCatalog, selectedModes, draftPreview?.getOrNull(), ::previewModes, ::chooseModes) {
                                 val issue = selectionError ?: draftPreview?.exceptionOrNull()
@@ -1580,22 +1649,90 @@ class BattleRoomScreen : Screen {
             val startingUnit = if (player.startingUnit != -1) {
                 options.firstOrNull { it.first == player.startingUnit }?.second ?: readI18n("rwpp.common.defaultShort")
             } else null
+            val style = io.github.rwpp.api.ui.theme.LocalRwppThemeStyle.current
+            val listCardStyle = style.listCard
+            val clock = io.github.rwpp.api.ui.theme.LocalRwppThemeClock.current
+            val colors = MaterialTheme.colorScheme
+            val animationsEnabled = io.github.rwpp.api.ui.core.AeroUiSettings.animationsEnabled
+            val controlFont = if (style.typography.useMonospaceControls) FontFamily.Monospace else MaterialTheme.typography.bodyMedium.fontFamily
+            val isLocalPlayer = room.localPlayer == player
+            val rowShape = style.shapes.compact
+            val scale by animateFloatAsState(
+                targetValue = when {
+                    isClicked -> listCardStyle.pressScale
+                    isHovered -> listCardStyle.hoverScale
+                    else -> 1f
+                },
+                animationSpec = spring(dampingRatio = 0.65f, stiffness = 800f),
+                label = "playerRowScale"
+            )
+            val rowBgColor by animateColorAsState(
+                targetValue = when {
+                    isClicked -> colors.primary.copy(alpha = 0.24f)
+                    isHovered -> colors.primary.copy(alpha = 0.16f)
+                    isLocalPlayer -> colors.primary.copy(alpha = 0.10f)
+                    else -> colors.surfaceContainer.copy(alpha = 0.56f)
+                },
+                animationSpec = tween(140),
+                label = "playerRowBg"
+            )
+            val rowBorderColor by animateColorAsState(
+                targetValue = when {
+                    isClicked || isHovered -> colors.primary
+                    isLocalPlayer -> colors.primary.copy(alpha = 0.62f)
+                    else -> colors.outlineVariant.copy(alpha = 0.38f)
+                },
+                animationSpec = tween(140),
+                label = "playerRowBorder"
+            )
+            val rowContext = io.github.rwpp.api.ui.theme.ThemeControlDrawContext(
+                accentColor = colors.primary,
+                secondaryColor = colors.secondary,
+                tertiaryColor = colors.tertiary,
+                borderColor = rowBorderColor,
+                surfaceColor = colors.surfaceContainer,
+                isHovered = isHovered,
+                isPressed = isClicked,
+                isSelected = isLocalPlayer,
+                timeSeconds = if (listCardStyle.animated && animationsEnabled) clock.timeSeconds else 0f,
+                animationsEnabled = animationsEnabled,
+            )
+            val bgPainter = listCardStyle.backgroundPainter
+            val fgPainter = listCardStyle.foregroundPainter
             Box(modifier = modifier.padding(vertical = 2.dp)) {
                 val rowModifier = Modifier
                     .fillMaxWidth()
-                    .clip(AeroSciFiTheme.ChamferAeroShape(6f))
-                    .background(
-                        if (isHovered || isClicked)
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
-                        else
-                            MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.6f)
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                    }
+                    .clip(rowShape)
+                    .then(
+                        if (bgPainter != null) {
+                            Modifier.drawBehind { bgPainter.invoke(this, rowContext) }
+                        } else {
+                            Modifier.background(rowBgColor)
+                        }
                     )
-                    .border(
-                        1.dp,
-                        if (isHovered || isClicked) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
-                        AeroSciFiTheme.ChamferAeroShape(6f)
+                    .then(
+                        if (fgPainter != null) {
+                            Modifier.drawWithContent {
+                                drawContent()
+                                fgPainter.invoke(this, rowContext)
+                            }
+                        } else if (listCardStyle.showLeftAccentBar && (isHovered || isClicked || isLocalPlayer)) {
+                            Modifier.drawWithContent {
+                                drawContent()
+                                drawRect(
+                                    color = colors.primary,
+                                    size = Size(3.dp.toPx(), size.height),
+                                )
+                            }
+                        } else {
+                            Modifier
+                        }
                     )
+                    .border(listCardStyle.borderWidth, rowBorderColor, rowShape)
                     .clickable(
                         interactionSource = interactionSource,
                         indication = null,
@@ -1653,7 +1790,7 @@ class BattleRoomScreen : Screen {
                                 Modifier.weight(0.36f),
                                 color = getTeamColor(player.team),
                                 fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = controlFont,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -1664,7 +1801,7 @@ class BattleRoomScreen : Screen {
                                     player.spawnPoint
                                 ),
                                 fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = controlFont,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -1673,7 +1810,7 @@ class BattleRoomScreen : Screen {
                                 Modifier.weight(0.24f),
                                 color = pingColor(player.ping),
                                 fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = controlFont,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -1699,8 +1836,14 @@ class BattleRoomScreen : Screen {
                             tableSpawn,
                             .15f,
                             color = if (player.isSpectator) MaterialTheme.colorScheme.outline else getTeamColor(player.spawnPoint),
+                            strokeColor = colors.outlineVariant.copy(alpha = 0.35f),
                         )
-                        TableCell(player.teamAlias(), .15f, color = getTeamColor(player.team))
+                        TableCell(
+                            player.teamAlias(),
+                            .15f,
+                            color = getTeamColor(player.team),
+                            strokeColor = colors.outlineVariant.copy(alpha = 0.35f),
+                        )
                         TableCell(ping, .15f, color = pingColor(player.ping), drawStroke = false)
                     }
                 }

@@ -11,6 +11,7 @@ package io.github.rwpp.api
 
 import com.corrodinggames.rts.game.RWGameEngine
 import com.corrodinggames.rts.game.Team
+import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.network.NetworkEngine
 import com.corrodinggames.rts.gameFramework.network.Packet as NativePacket
 import com.corrodinggames.rts.gameFramework.network.PasswordPrompt
@@ -84,7 +85,8 @@ object ApiRuntime {
             }
         }
         GameDispatcherHooks.onGameTaskFailure = { engine, failure ->
-            if (engine != null) NativeGameFaults.report(engine, failure, "game task")
+            val gameEngine = engine as? GameEngine
+            if (gameEngine != null) NativeGameFaults.report(gameEngine, failure, "game task")
             else {
                 val error = nativeGameFailure(failure)
                 io.github.rwpp.api.logging.logger().warn("Game task failed before engine initialization", error)
@@ -113,7 +115,6 @@ object ApiRuntime {
         }
         MapResourceAccess.openGamePath = { path -> openGamePath(path) }
         MapResourceAccess.openGamePathWithModTag = { path -> openGamePathWithModTag(path) }
-        RoomFeatureProtocol.isPeerAdmitted = { peer -> RwppRoomProtocol.isAdmitted(peer) }
     }
 
     /** Starts the one Koin container used by the API and the application extension. */
@@ -179,6 +180,7 @@ object ApiRuntime {
             }.koin
             val roomOwner = EventOwner(extensionContext)
             RwppRoomProtocol.install(roomOwner)
+            RoomFeatureProtocol.isPeerAdmitted = { peer -> RwppRoomProtocol.isAdmitted(peer) }
             RoomFeatureProtocol.install(roomOwner)
             ExtensionDataProtocol.install(roomOwner)
             ProtectedSessionBridge.current.install(extensionContext, roomOwner)

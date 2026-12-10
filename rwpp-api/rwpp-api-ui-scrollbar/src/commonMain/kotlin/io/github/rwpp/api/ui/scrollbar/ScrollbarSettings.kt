@@ -18,7 +18,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import io.github.rwpp.api.ui.aero.AeroSciFiTheme
+import io.github.rwpp.api.ui.theme.LocalRwppThemeStyle
 
 /**
  * @param thumbMinLength Thumb minimum length proportional to total scrollbar's length (eg: 0.1 -> 10% of total)
@@ -71,23 +71,27 @@ data class ScrollbarSettings(
 
         val Aero: ScrollbarSettings
             @Composable
-            get() = ScrollbarSettings(
-                enabled = true,
-                side = ScrollbarLayoutSide.End,
-                alwaysShowScrollbar = false,
-                thumbThickness = 8.dp,
-                scrollbarPadding = 4.dp,
-                thumbMinLength = 0.12f,
-                thumbMaxLength = 1.0f,
-                thumbUnselectedColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                thumbSelectedColor = MaterialTheme.colorScheme.primary,
-                thumbShape = AeroSciFiTheme.ChamferAeroShape(3f),
-                selectionMode = ScrollbarSelectionMode.Thumb,
-                selectionActionable = ScrollbarSelectionActionable.Always,
-                hideDelayMillis = 300,
-                hideDisplacement = 12.dp,
-                hideEasingAnimation = FastOutLinearInEasing,
-                durationAnimationMillis = 200,
-            )
+            get() {
+                val style = LocalRwppThemeStyle.current
+                val scrollbarStyle = style.scrollbar
+                return ScrollbarSettings(
+                    enabled = true,
+                    side = ScrollbarLayoutSide.End,
+                    alwaysShowScrollbar = false,
+                    thumbThickness = scrollbarStyle.thumbThickness,
+                    scrollbarPadding = 4.dp,
+                    thumbMinLength = 0.12f,
+                    thumbMaxLength = 1.0f,
+                    thumbUnselectedColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
+                    thumbSelectedColor = MaterialTheme.colorScheme.primary,
+                    thumbShape = scrollbarStyle.thumbShape ?: style.shapes.compact,
+                    selectionMode = ScrollbarSelectionMode.Thumb,
+                    selectionActionable = ScrollbarSelectionActionable.Always,
+                    hideDelayMillis = 300,
+                    hideDisplacement = 12.dp,
+                    hideEasingAnimation = FastOutLinearInEasing,
+                    durationAnimationMillis = 200,
+                )
+            }
     }
 }

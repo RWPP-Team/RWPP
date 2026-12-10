@@ -41,6 +41,11 @@ internal fun installUiApiBridges() {
             }
         }
     }
+    AeroThemeState.onThemeSelected = { themeId ->
+        UI.selectedColorSchemeName = themeId
+        runCatching { appKoin.get<Settings>() }.getOrNull()?.selectedTheme = themeId
+        runCatching { appKoin.get<io.github.rwpp.api.config.ConfigIO>().saveAllConfig() }
+    }
     syncUiApiSettings()
 }
 

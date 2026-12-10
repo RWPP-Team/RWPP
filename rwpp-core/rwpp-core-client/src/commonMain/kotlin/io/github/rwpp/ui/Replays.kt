@@ -33,6 +33,8 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontFamily
@@ -958,7 +960,13 @@ internal fun ReplayCardItem(
     onClick: () -> Unit,
     onLongClick: () -> Unit = {},
 ) {
-    val accentColor: Color = MaterialTheme.colorScheme.primary
+    val style = io.github.rwpp.api.ui.theme.LocalRwppThemeStyle.current
+    val listCardStyle = style.listCard
+    val clock = io.github.rwpp.api.ui.theme.LocalRwppThemeClock.current
+    val colors = MaterialTheme.colorScheme
+    val animationsEnabled = io.github.rwpp.api.ui.core.AeroUiSettings.animationsEnabled
+    val controlFont = if (style.typography.useMonospaceControls) FontFamily.Monospace else MaterialTheme.typography.bodyMedium.fontFamily
+    val accentColor: Color = colors.primary
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     val isPressed by interactionSource.collectIsPressedAsState()
@@ -969,47 +977,87 @@ internal fun ReplayCardItem(
 
     val scale by animateFloatAsState(
         targetValue = when {
-            isPressed -> 0.96f
-            isHovered -> 1.02f
+            isPressed -> listCardStyle.pressScale
+            isHovered -> listCardStyle.hoverScale
             else -> 1.0f
         },
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = 800f),
-        label = "menuBtnScale"
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 800f),
+        label = "replayCardScale"
     )
 
     val animBgColor by animateColorAsState(
         targetValue = when {
-            isPressed -> accentColor.copy(alpha = 0.35f)
-            isHovered -> accentColor.copy(alpha = 0.2f)
-            else -> MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.4f)
+            isPressed -> accentColor.copy(alpha = 0.28f)
+            isSelected -> accentColor.copy(alpha = 0.20f)
+            isHovered -> accentColor.copy(alpha = 0.14f)
+            else -> colors.surfaceContainer.copy(alpha = 0.52f)
         },
         animationSpec = tween(150),
-        label = "menuBtnBg"
+        label = "replayCardBg"
     )
 
     val animBorderColor by animateColorAsState(
         targetValue = when {
-            isPressed -> Color.White
-            isHovered -> accentColor
-            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+            isPressed -> accentColor
+            isSelected -> accentColor
+            isHovered -> accentColor.copy(alpha = 0.85f)
+            else -> colors.outlineVariant.copy(alpha = 0.45f)
         },
         animationSpec = tween(150),
-        label = "menuBtnBorder"
+        label = "replayCardBorder"
     )
 
-    val shape = remember { AeroSciFiTheme.ChamferAeroShape(12f) }
+    val shape = style.shapes.control
+    val bgPainter = listCardStyle.backgroundPainter
+    val fgPainter = listCardStyle.foregroundPainter
+    val cardContext = io.github.rwpp.api.ui.theme.ThemeControlDrawContext(
+        accentColor = accentColor,
+        secondaryColor = colors.secondary,
+        tertiaryColor = colors.tertiary,
+        borderColor = animBorderColor,
+        surfaceColor = colors.surfaceContainer,
+        isHovered = isHovered,
+        isPressed = isPressed,
+        isSelected = isSelected,
+        timeSeconds = if (listCardStyle.animated && animationsEnabled) clock.timeSeconds else 0f,
+        animationsEnabled = animationsEnabled,
+    )
 
     Box(
         modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = if (compact) 2.dp else 3.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             }
             .clip(shape)
-            .background(animBgColor)
-            .border(1.dp, animBorderColor, shape)
-            .fillMaxWidth()
-            .padding(horizontal = 6.dp, vertical = if (compact) 2.dp else 4.dp)
+            .then(
+                if (bgPainter != null) {
+                    Modifier.drawBehind { bgPainter.invoke(this, cardContext) }
+                } else {
+                    Modifier.background(animBgColor)
+                }
+            )
+            .then(
+                if (fgPainter != null) {
+                    Modifier.drawWithContent {
+                        drawContent()
+                        fgPainter.invoke(this, cardContext)
+                    }
+                } else if (listCardStyle.showLeftAccentBar && (isSelected || isHovered || isPressed)) {
+                    Modifier.drawWithContent {
+                        drawContent()
+                        drawRect(
+                            color = accentColor,
+                            size = androidx.compose.ui.geometry.Size(3.dp.toPx(), size.height),
+                        )
+                    }
+                } else {
+                    Modifier
+                }
+            )
+            .border(listCardStyle.borderWidth, animBorderColor, shape)
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -1036,21 +1084,21 @@ internal fun ReplayCardItem(
             ) {
                 AeroBadge(
                     text = item.versionStr,
-                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                    color = if (isSelected) colors.primary else colors.outlineVariant
                 )
 
                 if (selectionMode) {
                     AeroBadge(
                         text = if (isBatchSelected) "SELECTED" else "SELECT",
-                        color = if (isBatchSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                        color = if (isBatchSelected) colors.primary else colors.outlineVariant,
                     )
                 }
 
                 Text(
                     text = item.dateTimeStr,
                     fontSize = 10.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontFamily = FontFamily.Monospace
+                    color = colors.onSurfaceVariant,
+                    fontFamily = controlFont
                 )
             }
 
@@ -1058,7 +1106,11 @@ internal fun ReplayCardItem(
                 text = item.mapName,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold,
-                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                color = when {
+                    isPressed || isSelected -> colors.primary
+                    else -> colors.onSurface
+                },
+                fontFamily = controlFont,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

@@ -10,8 +10,10 @@ package io.github.rwpp.api.ui.navigation
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -22,8 +24,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import io.github.rwpp.api.ui.aero.AeroCyberOverlay
 import io.github.rwpp.api.ui.aero.skiaGlitchEffect
+import io.github.rwpp.api.ui.theme.LocalRwppThemeStyle
+import io.github.rwpp.api.ui.theme.RwppSceneTransitionKind
+import io.github.rwpp.api.ui.theme.ThemeTransitionDrawContext
 
 /** Changes on navigation and when a different Aero color scheme has been selected. */
 data class SceneTransitionContext(val screen: Screen, val themeGeneration: Int)
@@ -65,9 +73,85 @@ object AeroSceneTransition : SceneTransitionEffect {
         }
         val amount = progress.value
         val time = amount * 0.28f
+        val transitionStyle = LocalRwppThemeStyle.current.transition
+        val colors = MaterialTheme.colorScheme
         Box(Modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxSize().skiaGlitchEffect(amount, time)) { content() }
-            AeroCyberOverlay(amount, time, Modifier.fillMaxSize())
+            when (transitionStyle.sceneEffect) {
+                RwppSceneTransitionKind.CYBER_GLITCH -> {
+                    Box(Modifier.fillMaxSize().skiaGlitchEffect(amount, time)) { content() }
+                    if (transitionStyle.sceneOverlayPainter != null) {
+                        if (amount > 0.01f) {
+                            Canvas(Modifier.fillMaxSize()) {
+                                transitionStyle.sceneOverlayPainter?.invoke(
+                                    this,
+                                    ThemeTransitionDrawContext(
+                                        progress = amount,
+                                        timeSeconds = time,
+                                        primaryColor = colors.primary,
+                                        secondaryColor = colors.secondary,
+                                        tertiaryColor = colors.tertiary,
+                                    )
+                                )
+                            }
+                        }
+                    } else {
+                        AeroCyberOverlay(amount, time, Modifier.fillMaxSize())
+                    }
+                }
+                RwppSceneTransitionKind.CLASSIC_FADE -> {
+                    Box(Modifier.fillMaxSize()) { content() }
+                    if (amount > 0.01f) {
+                        Canvas(Modifier.fillMaxSize()) {
+                            if (transitionStyle.sceneOverlayPainter != null) {
+                                transitionStyle.sceneOverlayPainter?.invoke(
+                                    this,
+                                    ThemeTransitionDrawContext(
+                                        progress = amount,
+                                        timeSeconds = time,
+                                        primaryColor = colors.primary,
+                                        secondaryColor = colors.secondary,
+                                        tertiaryColor = colors.tertiary,
+                                    )
+                                )
+                            } else {
+                                drawRect(Color.Black.copy(alpha = 0.28f * amount))
+                            }
+                        }
+                    }
+                }
+                RwppSceneTransitionKind.STARLIGHT_VEIL -> {
+                    Box(Modifier.fillMaxSize()) { content() }
+                    if (amount > 0.01f) {
+                        Canvas(Modifier.fillMaxSize()) {
+                            if (transitionStyle.sceneOverlayPainter != null) {
+                                transitionStyle.sceneOverlayPainter?.invoke(
+                                    this,
+                                    ThemeTransitionDrawContext(
+                                        progress = amount,
+                                        timeSeconds = time,
+                                        primaryColor = colors.primary,
+                                        secondaryColor = colors.secondary,
+                                        tertiaryColor = colors.tertiary,
+                                    )
+                                )
+                            } else {
+                                drawRect(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(
+                                            colors.tertiary.copy(alpha = 0.28f * amount),
+                                            colors.primary.copy(alpha = 0.22f * amount),
+                                            colors.secondary.copy(alpha = 0.14f * amount),
+                                            Color.Transparent,
+                                        ),
+                                        center = Offset(size.width * 0.5f, size.height * 0.4f),
+                                        radius = maxOf(size.width, size.height) * 0.85f,
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

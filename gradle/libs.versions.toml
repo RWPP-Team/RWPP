@@ -39,6 +39,9 @@ rwml-game-lib = "1.0.3"
 codeorigin = "0.2.1"
 asm-framework = "0.0.2"
 ice4j = "3.2-10-gfcadc70"
+android-stubs = "4.1.1.4"
+lwjgl = "2.9.3"
+jorbis = "0.0.17"
 
 [libraries]
 # Coroutines & Test
@@ -89,6 +92,9 @@ asm-framework = { module = "kim.der.relay-cn:ASM-Framework", version.ref = "asm-
 asm = { module = "org.ow2.asm:asm", version.ref = "asm" }
 asm-tree = { module = "org.ow2.asm:asm-tree", version.ref = "asm" }
 r8 = { module = "com.android.tools:r8", version.ref = "r8" }
+android-stubs = { module = "com.google.android:android", version.ref = "android-stubs" }
+lwjgl = { module = "org.lwjgl.lwjgl:lwjgl", version.ref = "lwjgl" }
+jorbis = { module = "org.jcraft:jorbis", version.ref = "jorbis" }
 
 [plugins]
 koin-compiler = { id = "io.insert-koin.compiler.plugin", version.ref = "koin-plugin" }

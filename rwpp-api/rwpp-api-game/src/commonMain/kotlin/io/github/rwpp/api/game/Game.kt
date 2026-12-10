@@ -13,6 +13,8 @@ import io.github.rwpp.api.game.map.GameMap
 import io.github.rwpp.api.game.map.Mission
 import io.github.rwpp.api.game.map.MissionType
 import io.github.rwpp.api.game.map.Replay
+import io.github.rwpp.api.game.sandbox.SandboxEditor
+import io.github.rwpp.api.game.sandbox.SandboxEditors
 import io.github.rwpp.api.net.RoomListProtocol
 import io.github.rwpp.api.net.RoomPublicationStatus
 import kotlinx.coroutines.flow.Flow
@@ -22,6 +24,9 @@ import kotlinx.coroutines.flow.flowOf
 interface Game {
     val gameRoom: GameRoom
     var state: GameState
+
+    /** The sandbox editor API service when provided by the active runtime. */
+    val sandboxEditor: SandboxEditor? get() = SandboxEditors.current
 
     /** The latest answer supplied to the game's question callback, if one is pending. */
     val questionAnswer: String?

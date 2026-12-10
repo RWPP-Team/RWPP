@@ -166,7 +166,7 @@ internal fun sandboxNativeEditorActionsAllowed(
     debugEditor: Boolean,
 ): Boolean = sandboxMode || (singlePlayer && debugEditor)
 
-private fun sandboxUnitDataSnapshot(engine: GameEngine, units: List<GameUnit>): SandboxUnitDataSnapshot? {
+internal fun sandboxUnitDataSnapshot(engine: GameEngine, units: List<GameUnit>): SandboxUnitDataSnapshot? {
     if (!sandboxUnitDataUiAllowed(engine)) return null
     val editable = units.asSequence().filterIsInstance<OrderableUnit>()
         .filterNot { it is EditorUnit }
@@ -219,16 +219,16 @@ internal fun requestSandboxUnitDataSnapshot(
 }
 
 /** Unit IDs are resolved only on GameMainDispatcher, then revalidated before command creation. */
-private fun resolveSandboxEditableUnits(unitIds: List<Long>): List<OrderableUnit> =
+internal fun resolveSandboxEditableUnits(unitIds: List<Long>): List<OrderableUnit> =
     unitIds.distinct().mapNotNull { id ->
         runCatching { GameObject.getOrderableUnitFromId(id, true) }
             .getOrNull()?.takeIf { it.id == id && !it.dead && it !is EditorUnit }
     }.toList()
 
-private const val SANDBOX_ATTACH_EXISTING_ACTION = 827300
-private const val SANDBOX_ATTACH_SPAWN_ACTION = 827301
-private const val SANDBOX_DETACH_ACTION = 827302
-private const val SANDBOX_DETACH_SLOT_ACTION = 827303
+internal const val SANDBOX_ATTACH_EXISTING_ACTION = 827300
+internal const val SANDBOX_ATTACH_SPAWN_ACTION = 827301
+internal const val SANDBOX_DETACH_ACTION = 827302
+internal const val SANDBOX_DETACH_SLOT_ACTION = 827303
 private const val SANDBOX_ATTACHMENT_ACTION_LIMIT = SANDBOX_DETACH_SLOT_ACTION + 1
 
 private fun sandboxNativeListSnapshot(list: FastArrayList?): List<Any?> {
@@ -241,7 +241,7 @@ private fun sandboxNativeListSnapshot(list: FastArrayList?): List<Any?> {
 }
 
 /** Snapshots the native UnitList through its backing array, without its fail-fast iterator. */
-private fun sandboxNativeUnitListSnapshot(list: UnitList?): List<Any?> {
+internal fun sandboxNativeUnitListSnapshot(list: UnitList?): List<Any?> {
     list ?: return emptyList()
     return runCatching {
         val items = list.items()
@@ -250,13 +250,13 @@ private fun sandboxNativeUnitListSnapshot(list: UnitList?): List<Any?> {
     }.getOrDefault(emptyList())
 }
 
-private fun sandboxUnitLabel(unit: OrderableUnit): String {
+internal fun sandboxUnitLabel(unit: OrderableUnit): String {
     val name = runCatching { unit.unitTypeInterface?.displayName }.getOrNull()
         ?.takeIf(String::isNotBlank) ?: unit.javaClass.simpleName.ifBlank { "Unit" }
     return "$name #${unit.id}"
 }
 
-private fun sandboxAttachmentSlotOptions(host: CustomUnit): List<SandboxAttachmentSlotOption> {
+internal fun sandboxAttachmentSlotOptions(host: CustomUnit): List<SandboxAttachmentSlotOption> {
     val definitions = sandboxNativeListSnapshot(host.meta?.attachmentSlots)
     return immutableSnapshotList(definitions.mapNotNull { item ->
         val slot = item as? UnitAttachmentsAttachmentSlot ?: return@mapNotNull null
@@ -369,8 +369,8 @@ internal fun sandboxAttachmentSlotFromPayload(value: Float): Int? =
     value.takeIf { it.isFinite() && it >= 0f && it <= Short.MAX_VALUE.toFloat() && it % 1f == 0f }
         ?.toInt()
 
-private const val SANDBOX_OWNER_ACTION_BASE = 827000
-private const val SANDBOX_ALLIANCE_ACTION_BASE = 827100
+internal const val SANDBOX_OWNER_ACTION_BASE = 827000
+internal const val SANDBOX_ALLIANCE_ACTION_BASE = 827100
 private const val SANDBOX_DATA_ACTION_BASE = 827200
 private const val SANDBOX_OWNER_ACTION_LIMIT = SANDBOX_OWNER_ACTION_BASE + 100
 private const val SANDBOX_ALLIANCE_ACTION_LIMIT = SANDBOX_ALLIANCE_ACTION_BASE + 5
@@ -856,7 +856,7 @@ internal fun submitSandboxAttachUnitType(hostId: Long, slotIndex: Int, unitTypeN
 }
 
 /** Includes active mod-defined UnitTypes as well as the built-in UnitType array. */
-private fun sandboxLoadedUnitTypes(): List<UnitTypeInterface> {
+internal fun sandboxLoadedUnitTypes(): List<UnitTypeInterface> {
     val types = ArrayList<UnitTypeInterface>()
     runCatching { appKoin.get<Game>().getAllUnitTypes().toList() }
         .getOrDefault(emptyList())
@@ -985,30 +985,30 @@ private fun submitSandboxUnitEdit(unitIds: List<Long>, actionId: Int, value: Flo
     GameScope.launch(GameMainDispatcher) { queueSandboxUnitEdit(selectionIds, actionId, value) }
 }
 
-private fun queueSandboxUnitEdit(
+internal fun queueSandboxUnitEdit(
     unitIds: List<Long>,
     actionId: Int,
     value: Float,
     commandStepRate: Float = 0f,
     targetPointX: Float? = null,
     targetPointY: Float? = null,
-) {
+): Boolean {
     val engine = GameEngine.getInstance()
-    if (!sandboxUnitDataUiAllowed(engine) || !isSandboxEditorAction(actionId)) return
+    if (!sandboxUnitDataUiAllowed(engine) || !isSandboxEditorAction(actionId)) return false
     val dataField = sandboxUnitDataFieldForCommand(actionId)
-    if (dataField != null && !dataField.accepts(value)) return
+    if (dataField != null && !dataField.accepts(value)) return false
     if (isSandboxUnitResourceAction(actionId)) {
         if (targetPointX == null || targetPointY == null ||
             sandboxJoinResourceAmount(commandStepRate, value, targetPointX, targetPointY) == null
-        ) return
+        ) return false
     } else if (dataField == null && (!value.isFinite() || value != 0f || commandStepRate != 0f ||
                 targetPointX != null || targetPointY != null)
     ) {
-        return
+        return false
     }
     val targets = resolveSandboxEditableUnits(unitIds)
-    if (targets.isEmpty() || engine.playerTeam == null) return
-    if (isSandboxUnitResourceAction(actionId) && sandboxResourceNameForAction(actionId, targets) == null) return
+    if (targets.isEmpty() || engine.playerTeam == null) return false
+    if (isSandboxUnitResourceAction(actionId) && sandboxResourceNameForAction(actionId, targets) == null) return false
 
     val command = (engine.interfaceEngine as NativeSandboxEditorCommandAccess).rwppCreatePlayerCommand()
     targets.forEach(command::addUnit)
@@ -1019,6 +1019,7 @@ private fun queueSandboxUnitEdit(
     if (targetPointX != null && targetPointY != null) {
         command.targetPoint = PointF(targetPointX, targetPointY)
     }
+    return true
 }
 
 /** Applies only when the native simulation dispatches the replicated/recorded command. */
@@ -1171,7 +1172,7 @@ private fun dispatchSandboxAttachmentCommand(command: CommandControllerCommand, 
     }
 }
 
-private fun sandboxEmptyAttachmentSlot(host: CustomUnit, index: Int): UnitAttachmentsAttachmentSlot? {
+internal fun sandboxEmptyAttachmentSlot(host: CustomUnit, index: Int): UnitAttachmentsAttachmentSlot? {
     if (host.dead || index !in 0..Short.MAX_VALUE) return null
     val slot = host.getAttachmentSlotById(index.toShort()) ?: return null
     if (slot.slotIndex.toInt() != index || host.getUnitInAttachmentSlot(slot) != null) return null

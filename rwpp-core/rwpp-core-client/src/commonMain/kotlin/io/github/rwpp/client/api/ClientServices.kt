@@ -10,10 +10,14 @@ package io.github.rwpp.client.api
 import io.github.rwpp.api.game.audio.GameSoundPool
 import io.github.rwpp.api.game.audio.GameSoundPoolImpl
 import io.github.rwpp.api.game.map.MapPreviewGenerationService
+import io.github.rwpp.api.game.sandbox.SandboxEditor
+import io.github.rwpp.api.game.sandbox.SandboxEditors
+import io.github.rwpp.game.sandbox.SandboxEditorImpl
 import org.koin.dsl.module
 
 /** Install into ApiRuntime.configureKoin before starting the client UI. No audio device opens here. */
 val clientServices = module {
     single<GameSoundPool> { GameSoundPoolImpl() }
     single { MapPreviewGenerationService() }
+    single<SandboxEditor> { SandboxEditorImpl().also(SandboxEditors::register) }
 }

@@ -101,4 +101,24 @@ class TerritoryGridTest {
         assertTrue(borders.all { it.colorArgb == allianceColor })
         assertTrue(borders.none { it.x1 == 100f && it.x2 == 100f })
     }
+
+    @Test
+    fun sharedLensOverlayOnlyResolvesColorsForPresentOwners() {
+        grid.mark(WorldRect(0f, 0f, 100f, 100f), owner = 0)
+        grid.mark(WorldRect(200f, 100f, 300f, 200f), owner = 3)
+        val queried = ArrayList<Int>()
+        val lens = buildSharedLensOverlayData(
+            current = grid,
+            blocByTeam = mapOf(0 to 0, 1 to 0, 3 to 3),
+            colorForBloc = { bloc ->
+                queried += bloc
+                if (bloc == 0) 0xff4cd964.toInt() else 0xff4da6ff.toInt()
+            },
+        )
+        // Must only query colors for blocs actually present on the grid (0 and 3), never all 0..254 slots.
+        assertEquals(setOf(0, 3), queried.toSet())
+        assertEquals(2, queried.size)
+        assertEquals(2, lens.tintAreas.size)
+        assertEquals(8, lens.borders.size)
+    }
 }

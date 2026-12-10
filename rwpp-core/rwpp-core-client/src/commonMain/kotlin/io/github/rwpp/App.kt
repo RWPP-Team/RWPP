@@ -10,6 +10,7 @@
 package io.github.rwpp
 import io.github.rwpp.widget.v2.MapInspectorDialog
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -167,6 +168,28 @@ fun App() {
             ) {
                 AeroScaledContainer(userScale = globalUiScale) {
                     Box(modifier = Modifier.fillMaxSize()) {
+                        val activeStyle = LocalRwppThemeStyle.current
+                        val backdropPainter = activeStyle.ambient.backdropPainter
+                        if (backdropPainter != null && !UI.nativeWorldOwnsSurface && navigator.current !is GameScreen) {
+                            val themeClock = LocalRwppThemeClock.current
+                            val colors = MaterialTheme.colorScheme
+                            val animationsEnabled = AeroUiSettings.animationsEnabled
+                            val hasWallpaper = UI.backgroundImagePath.isNotBlank()
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                backdropPainter.invoke(
+                                    this,
+                                    ThemeAmbientDrawContext(
+                                        primaryColor = colors.primary,
+                                        secondaryColor = colors.secondary,
+                                        tertiaryColor = colors.tertiary,
+                                        surfaceColor = colors.surface,
+                                        timeSeconds = if (activeStyle.ambient.animated && animationsEnabled) themeClock.timeSeconds else 0f,
+                                        animationsEnabled = animationsEnabled,
+                                        hasCustomWallpaper = hasWallpaper,
+                                    )
+                                )
+                            }
+                        }
                         navigator.Content()
                         AeroNetworkLoadingDialog(networkLoadingSnapshot)
                         AnimatedAlertDialog(
@@ -261,18 +284,19 @@ fun App() {
 
                                             Spacer(modifier = Modifier.height(16.dp))
 
+                                            val warningBoxShape = io.github.rwpp.api.ui.theme.LocalRwppThemeStyle.current.shapes.control
                                             Box(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .padding(horizontal = 8.dp)
                                                     .background(
                                                         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f),
-                                                        shape = AeroSciFiTheme.ChamferAeroShape(8f)
+                                                        shape = warningBoxShape
                                                     )
                                                     .border(
                                                         width = 1.dp,
                                                         color = MaterialTheme.colorScheme.error.copy(alpha = 0.35f),
-                                                        shape = AeroSciFiTheme.ChamferAeroShape(8f)
+                                                        shape = warningBoxShape
                                                     )
                                                     .padding(16.dp),
                                                 contentAlignment = Alignment.Center

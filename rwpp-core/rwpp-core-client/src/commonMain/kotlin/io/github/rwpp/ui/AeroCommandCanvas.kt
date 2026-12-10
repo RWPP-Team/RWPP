@@ -19,6 +19,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -60,9 +61,14 @@ import com.corrodinggames.rts.game.units.actions.UnitTypeInfo
 import com.corrodinggames.rts.game.units.custom.price.CustomPrice
 import com.corrodinggames.rts.game.units.custom.resources.CustomResource
 import com.corrodinggames.rts.game.units.custom.resources.StoredResource
+import com.corrodinggames.rts.game.units.custom.resources.StoredResources
+import com.corrodinggames.rts.gameFramework.CommonUtils
 import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.InputControllerButton
 import com.corrodinggames.rts.gameFramework.gui.BattleInterface
+import com.corrodinggames.rts.gameFramework.gui.InterfaceEngine
+import com.corrodinggames.rts.gameFramework.localization.LocaleEngine
+import com.corrodinggames.rts.gameFramework.render.BitmapOrTexture
 import io.github.rwml.api.Platform
 import io.github.rwml.api.Rwml
 import io.github.rwpp.api.i18n.readI18n
@@ -105,6 +111,7 @@ internal data class CommandButton(
     /** Minimum economy to keep every eligible factory producing this unit; null hides it. */
     val economy: FactoryEconomy? = null,
     val shortages: CommandCostShortages = CommandCostShortages.None,
+    val statusNotice: HudActionStatusNotice? = null,
     val restricted: Boolean = false,
 )
 
@@ -129,16 +136,38 @@ internal fun sameCommandVisuals(a: CommandFrame, b: CommandFrame): Boolean =
                 x.usable == y.usable && x.flash == y.flash && x.active == y.active &&
                 x.demoBlocked == y.demoBlocked && x.pendingProduction == y.pendingProduction &&
                 x.opensBuildingPlacement == y.opensBuildingPlacement && x.opensTouchQueue == y.opensTouchQueue &&
-                x.economy == y.economy && x.shortages == y.shortages && x.restricted == y.restricted
+                x.economy == y.economy && x.shortages == y.shortages && x.statusNotice == y.statusNotice &&
+                x.restricted == y.restricted
     }
 
-internal data class CommandInfo(val title: String, val text: AnnotatedString) {
+internal data class CommandTooltipInlineIcon(
+    val texture: BitmapOrTexture,
+    val textureId: Int = texture.id,
+    val textureVersion: Int = texture.version,
+    val aspectRatio: Float = tooltipIconAspectRatio(texture),
+)
+
+internal fun tooltipIconAspectRatio(texture: BitmapOrTexture): Float {
+    val width = texture.width.coerceAtLeast(1)
+    val height = texture.height.coerceAtLeast(1)
+    return (width.toFloat() / height.toFloat()).coerceIn(0.5f, 3f)
+}
+
+internal data class CommandInfo(
+    val title: String,
+    val text: AnnotatedString,
+    val inlineIcons: Map<String, CommandTooltipInlineIcon> = emptyMap(),
+) {
     constructor(title: String, text: String) : this(title, AnnotatedString(text))
 }
 
 internal data class CommandTooltip(
-    val anchor: Rect, val title: String, val text: AnnotatedString, val pointerY: Float? = null,
+    val anchor: Rect,
+    val title: String,
+    val text: AnnotatedString,
+    val pointerY: Float? = null,
     val placementPreview: Boolean = false,
+    val inlineIcons: Map<String, CommandTooltipInlineIcon> = emptyMap(),
 ) {
     constructor(anchor: Rect, title: String, text: String, pointerY: Float? = null) :
         this(anchor, title, AnnotatedString(text), pointerY)
@@ -153,7 +182,108 @@ internal data class CommandCostShortages(
     }
 }
 
+internal data class HudActionStatusNotice(
+    val text: String,
+    val demoBlocked: Boolean = false,
+)
+
 private val shortageColor = Color(0xffff6262)
+
+private fun hudLockedFallbackText(): String =
+    runCatching { readI18n("rwpp.hud.tooltip.locked") }
+        .getOrNull()?.takeIf { it.isNotBlank() && it != "rwpp.hud.tooltip.locked" }
+        ?: "Locked"
+
+private fun resolveHudActionLock(
+    action: SpecialAction,
+    command: SpecialAction,
+    source: com.corrodinggames.rts.game.units.Unit?,
+    selection: List<com.corrodinggames.rts.game.units.Unit>,
+    ui: InterfaceEngine?,
+): Pair<Boolean, String?> {
+    if (action is IndirectedAction) {
+        val target = action.targetUnit ?: return false to null
+        val locked = runCatching { action.isNoCostForUnit(target) }.getOrDefault(false)
+        val reason = runCatching { action.getLockedReason(target) }.getOrNull()
+        return locked to reason
+    }
+    val actionId = action.storedActionId
+    var matched = 0
+    var anyUnlocked = false
+    var firstReason: String? = null
+    for (unit in selection) {
+        if (unit !is OrderableUnit) continue
+        val controllable = ui == null || runCatching { ui.canPlayerControlUnit(unit) }.getOrDefault(false)
+        if (!controllable) continue
+        val owned = runCatching { unit.getSpecialAction(actionId) }.getOrNull() ?: continue
+        matched++
+        val unitLocked = runCatching { owned.isNoCostForUnit(unit) }.getOrDefault(false)
+        if (!unitLocked) {
+            anyUnlocked = true
+        } else if (firstReason == null) {
+            firstReason = runCatching { owned.getLockedReason(unit) }.getOrNull()
+        }
+    }
+    if (matched > 0) return (!anyUnlocked) to firstReason
+    val owner = source ?: return false to null
+    val owned = runCatching { owner.getSpecialAction(actionId) }.getOrNull() ?: command
+    val ownerLocked = runCatching { owned.isNoCostForUnit(owner) }.getOrDefault(false)
+    val ownerReason = if (ownerLocked) runCatching { owned.getLockedReason(owner) }.getOrNull() else null
+    return ownerLocked to ownerReason
+}
+
+/**
+ * Mirrors InterfaceEngine.drawSpecialActionTooltip status resolution so modded lock messages
+ * (isLockedMessage / isLockedAltMessage / isLockedAlt2Message), cooldowns and resource errors
+ * render in the Aero tooltip, placement card and touch queue panel.
+ */
+internal fun hudActionStatusNotice(
+    action: SpecialAction,
+    source: com.corrodinggames.rts.game.units.Unit?,
+    selection: List<com.corrodinggames.rts.game.units.Unit> = listOfNotNull(source),
+    usable: Boolean = false,
+    demoBlocked: Boolean = runCatching { BattleInterface.isSpecialActionDemoBlocked(action) }.getOrDefault(false),
+    cooldownMillis: Float = hudActionCooldownMillisForSelection(action),
+): HudActionStatusNotice? {
+    val wrapped = action as? IndirectedAction
+    val command = wrapped?.wrappedAction ?: action
+    if (command === HoldFireAction || (command is UnitInfoBox && command.showTeamInfo)) return null
+    if (demoBlocked) {
+        val demoMessage = runCatching { LocaleEngine.getString("gui.notAvailableInDemoText") }
+            .getOrNull()?.trim()?.takeIf(String::isNotEmpty) ?: hudLockedFallbackText()
+        return HudActionStatusNotice(demoMessage, demoBlocked = true)
+    }
+    if (usable) return null
+
+    val ui = runCatching { GameEngine.getInstance()?.interfaceEngine }.getOrNull()
+    val (locked, lockedReason) = resolveHudActionLock(action, command, source, selection, ui)
+    if (locked) {
+        val text = if (lockedReason != null) {
+            lockedReason.trim().takeIf(String::isNotEmpty)
+        } else {
+            hudLockedFallbackText()
+        }
+        if (text != null) return HudActionStatusNotice(text)
+    } else if (lockedReason != null) {
+        lockedReason.trim().takeIf(String::isNotEmpty)?.let { return HudActionStatusNotice(it) }
+    }
+
+    if (cooldownMillis.isFinite() && cooldownMillis > 0f) {
+        val formatted = runCatching { CommonUtils.formatSeconds(cooldownMillis / 1000f) }
+            .getOrNull()?.trim()?.takeIf(String::isNotEmpty)
+        if (formatted != null) return HudActionStatusNotice(formatted)
+    }
+
+    if (command.actionCategory != SpecialActionCategory.infoOnlyStockpile && ui != null) {
+        val resourceError = runCatching { ui.getSpecialActionResourceError(action) }.getOrNull()
+        if (resourceError != null) {
+            val text = runCatching { LocaleEngine.getString("gui.notEnoughResources") }
+                .getOrNull()?.trim()?.takeIf(String::isNotEmpty)
+            if (text != null) return HudActionStatusNotice(text)
+        }
+    }
+    return null
+}
 
 /** Compare amounts against the action's owner, independently of unlocks and production capacity. */
 internal fun hudActionCostShortages(
@@ -187,6 +317,7 @@ internal fun hudActionInfo(
     source: com.corrodinggames.rts.game.units.Unit?,
     shortages: CommandCostShortages,
     economy: FactoryEconomy? = null,
+    statusNotice: HudActionStatusNotice? = null,
 ): CommandInfo {
     val wrapped = action as? IndirectedAction
     val command = wrapped?.wrappedAction ?: action
@@ -201,22 +332,46 @@ internal fun hudActionInfo(
     }
     val title = if (command === HoldFireAction) readI18n("rwpp.hud.holdFire.enable")
     else command.getTooltipTitle(owner).orEmpty()
+    if (statusNotice?.demoBlocked == true) {
+        return CommandInfo(title, statusNotice.text)
+    }
     val showsPrice = command.actionCategory != SpecialActionCategory.infoOnlyStockpile
-    val price = if (showsPrice) command.customPrice?.tooltipCostText(shortages.upfront) else null
-    val streaming = if (showsPrice) command.secondaryPrice?.tooltipCostText(shortages.streaming) else null
-    return CommandInfo(title, buildAnnotatedString {
+    val inlineIcons = LinkedHashMap<String, CommandTooltipInlineIcon>()
+    val price = if (showsPrice) command.customPrice?.tooltipCostText(shortages.upfront, inlineIcons) else null
+    val streaming = if (showsPrice) command.secondaryPrice?.tooltipCostText(shortages.streaming, inlineIcons) else null
+    val text = buildAnnotatedString {
         if (price != null) appendTooltipCost("rwpp.hud.tooltip.cost", price)
         if (streaming != null) appendTooltipCost("rwpp.hud.tooltip.streamingCost", streaming)
-        listOfNotNull(
-            economy?.let { readI18n("rwpp.hud.tooltip.factoryEconomy", it.perMinute, it.factories) },
-            BattleInterface.getSpecialActionQueueTimeText(action, false),
-            owner?.takeIf { command is UnitTypeInfo }?.let { BattleInterface.getUnitInfoStatsText(it, false, true, false) },
-            command.getDisplayDescriptionForUnit(owner),
-        ).filter(String::isNotBlank).forEach {
+        statusNotice?.text?.takeIf(String::isNotBlank)?.let { notice ->
             if (length > 0) append('\n')
-            append(it)
+            val start = length
+            append(notice)
+            addStyle(SpanStyle(color = shortageColor), start, length)
         }
-    })
+        economy?.let { readI18n("rwpp.hud.tooltip.factoryEconomy", it.perMinute, it.factories) }
+            ?.takeIf(String::isNotBlank)?.let {
+                if (length > 0) append('\n')
+                append(it)
+            }
+        BattleInterface.getSpecialActionQueueTimeText(action, false)
+            ?.takeIf(String::isNotBlank)?.let {
+                if (length > 0) append('\n')
+                append(it)
+            }
+        owner?.takeIf { command is UnitTypeInfo }?.let { unit ->
+            appendUnitInfoStatsRichText(
+                unit,
+                BattleInterface.getUnitInfoStatsText(unit, false, true, false),
+                inlineIcons,
+            )
+        }
+        command.getDisplayDescriptionForUnit(owner)
+            ?.takeIf(String::isNotBlank)?.let {
+                if (length > 0) append('\n')
+                append(it)
+            }
+    }
+    return CommandInfo(title, text, if (inlineIcons.isEmpty()) emptyMap() else inlineIcons)
 }
 
 private inline fun CustomPrice.forEachCostAmount(consume: (CustomResource, Double) -> Unit) {
@@ -231,14 +386,84 @@ private inline fun CustomPrice.forEachCostAmount(consume: (CustomResource, Doubl
     }
 }
 
-private fun CustomPrice.tooltipCostText(shortages: Set<CustomResource>): AnnotatedString? = buildAnnotatedString {
+private fun AnnotatedString.Builder.appendResourceAmountRichText(
+    resource: CustomResource,
+    amount: Double,
+    shortage: Boolean,
+    inlineIcons: MutableMap<String, CommandTooltipInlineIcon>,
+) {
+    val icon = resource.getIconImage()
+    val showIcon = icon != null && resource.iconImageUseInText
+    if (showIcon) {
+        val iconId = "res_${inlineIcons.size}"
+        inlineIcons[iconId] = CommandTooltipInlineIcon(icon)
+        appendInlineContent(iconId, "\uFFFD")
+    }
+    val textStart = length
+    append(resource.formatAmountWithLabel(amount, false, showIcon))
+    val textColor = when {
+        shortage -> shortageColor
+        resource.displayColorUseInText -> resource.getDisplayColor()?.let(::Color)
+        else -> null
+    }
+    if (textColor != null && length > textStart) {
+        addStyle(SpanStyle(color = textColor), textStart, length)
+    }
+}
+
+internal fun CustomPrice.tooltipCostText(
+    shortages: Set<CustomResource>,
+    inlineIcons: MutableMap<String, CommandTooltipInlineIcon> = LinkedHashMap(),
+): AnnotatedString? = buildAnnotatedString {
     forEachCostAmount { resource, amount ->
         if (length > 0) append(" | ")
-        val start = length
-        append(resource.formatAmountWithLabel(amount, false, false))
-        if (resource in shortages) addStyle(SpanStyle(color = shortageColor), start, length)
+        appendResourceAmountRichText(resource, amount, resource in shortages, inlineIcons)
     }
 }.takeIf { it.isNotEmpty() }
+
+private fun StoredResources.hasTextIcons(): Boolean {
+    if (isEmpty) return false
+    for (value in values) {
+        val entry = value as? StoredResource ?: continue
+        if (entry.amount > 0 && entry.resource.getIconImage() != null && entry.resource.iconImageUseInText) return true
+    }
+    return false
+}
+
+internal fun AnnotatedString.Builder.appendUnitInfoStatsRichText(
+    unit: com.corrodinggames.rts.game.units.Unit,
+    statsText: String?,
+    inlineIcons: MutableMap<String, CommandTooltipInlineIcon>,
+) {
+    val raw = statsText?.takeIf(String::isNotBlank) ?: return
+    if (length > 0) append('\n')
+    val stored = runCatching { unit.storedResources }.getOrNull()
+    if (stored == null || !stored.hasTextIcons()) {
+        append(raw)
+        return
+    }
+    val plainStored = runCatching { stored.getDisplayText(true, true, 10, true, false) }.getOrNull().orEmpty()
+    val prefix = when {
+        plainStored.isEmpty() -> null
+        raw.endsWith("$plainStored\n") -> raw.removeSuffix("$plainStored\n")
+        raw.endsWith(plainStored) -> raw.removeSuffix(plainStored)
+        else -> null
+    }
+    if (prefix == null) {
+        append(raw)
+        return
+    }
+    append(prefix)
+    var rendered = 0
+    for (value in stored.values) {
+        val entry = value as? StoredResource ?: continue
+        if (entry.amount <= 0.0 || rendered >= 10) continue
+        if (rendered > 0) append('\n')
+        appendResourceAmountRichText(entry.resource, entry.amount, shortage = false, inlineIcons = inlineIcons)
+        rendered++
+    }
+    if (raw.endsWith("$plainStored\n")) append('\n')
+}
 
 private fun AnnotatedString.Builder.appendTooltipCost(key: String, cost: AnnotatedString) {
     if (length > 0) append('\n')
@@ -557,6 +782,9 @@ private class CommandButtonFrameBuilder {
             val active = holdFire == HoldFireState.ON ||
                     engine.interfaceEngine.activeSpecialAction === action && !salvoActive
             val demoBlocked = BattleInterface.isSpecialActionDemoBlocked(action)
+            val statusNotice = hudActionStatusNotice(
+                action, owner, selection, usable = usable, demoBlocked = demoBlocked,
+            )
             val techLevel = action.unitType?.techLevel ?: action.techLevel
             val economyValue = economy.sample(action)
             val old = published.getOrNull(buttonScratch.size)
@@ -569,7 +797,8 @@ private class CommandButtonFrameBuilder {
                             old, label, action.buttonWidthScale, action.buttonColumnSpan, enabled, progress, queued,
                             image, showInfo, glyph, canAdd, clickSound, identity, dimmed, hotkey,
                             category, techLevel, usable, flash, active, demoBlocked, cooldown, pending,
-                            action.actionType == ActionType.placeBuilding, queuePanel, economyValue, shortages, restricted,
+                            action.actionType == ActionType.placeBuilding, queuePanel, economyValue, shortages,
+                            statusNotice, restricted,
                         ),
                     )
                 ) old else CommandButton(
@@ -581,7 +810,7 @@ private class CommandButtonFrameBuilder {
                     cooldown = cooldown,
                     queued = queued,
                     image = image,
-                    info = { hudActionInfo(action, owner, shortages, economyValue) },
+                    info = { hudActionInfo(action, owner, shortages, economyValue, statusNotice) },
                     activate = actionCallbacks.activate,
                     showInfo = showInfo,
                     glyph = glyph,
@@ -601,6 +830,7 @@ private class CommandButtonFrameBuilder {
                     opensTouchQueue = queuePanel,
                     economy = economyValue,
                     shortages = shortages,
+                    statusNotice = statusNotice,
                     restricted = restricted,
                 )
             )
@@ -611,7 +841,7 @@ private class CommandButtonFrameBuilder {
                     identity = actionCallbacks.salvoIdentity,
                     hotkey = "",
                     info = {
-                        val details = hudActionInfo(action, owner, shortages, economyValue)
+                        val details = hudActionInfo(action, owner, shortages, economyValue, statusNotice)
                         details.copy(title = readI18n("rwpp.hud.targetedSalvo", details.title))
                     },
                     activate = actionCallbacks.activateSalvo,
@@ -728,6 +958,7 @@ private fun sameCommandButtonVisuals(
     opensTouchQueue: Boolean,
     economy: FactoryEconomy?,
     shortages: CommandCostShortages,
+    statusNotice: HudActionStatusNotice?,
     restricted: Boolean,
 ): Boolean = button.label == label && button.heightScale == heightScale && button.columns == columns &&
         button.enabled == enabled && button.progress == progress && button.cooldown == cooldown && button.queued == queued && button.image === image &&
@@ -737,7 +968,8 @@ private fun sameCommandButtonVisuals(
         button.usable == usable && button.flash == flash && button.active == active &&
         button.demoBlocked == demoBlocked && button.pendingProduction == pendingProduction &&
         button.opensBuildingPlacement == opensBuildingPlacement && button.opensTouchQueue == opensTouchQueue &&
-        button.economy == economy && button.shortages == shortages && button.restricted == restricted
+        button.economy == economy && button.shortages == shortages && button.statusNotice == statusNotice &&
+        button.restricted == restricted
 
 private data class CommandHotkey(
     val button: InputControllerButton?,
@@ -832,7 +1064,7 @@ internal fun CommandSurface(
 
     fun tooltip(point: Offset, info: CommandInfo, placementPreview: Boolean = false): CommandTooltip {
         val y = consoleCoordinates[0]?.takeIf { it.isAttached }?.localToRoot(point)?.y
-        return CommandTooltip(anchor, info.title, info.text, y, placementPreview)
+        return CommandTooltip(anchor, info.title, info.text, y, placementPreview, info.inlineIcons)
     }
 
     fun hasSelectionInfo(point: Offset): Boolean =
@@ -1463,11 +1695,20 @@ internal fun GameScreen.AeroCommandConsole() {
             cachedInfoPrimary[0] = primary
             cachedFrameInfo[0] = {
                 if (primary == null) CommandInfo(standbyTitle, "")
-                else CommandInfo(primary.unitTypeInterface.displayName,
-                    primary.unitTypeInterface.displayDescription + "\n" + BattleInterface.getUnitInfoStatsText(
-                            primary, false, true, false
-                        ),
-                )
+                else {
+                    val inlineIcons = LinkedHashMap<String, CommandTooltipInlineIcon>()
+                    val description = primary.unitTypeInterface.displayDescription.orEmpty()
+                    val stats = BattleInterface.getUnitInfoStatsText(primary, false, true, false)
+                    val text = buildAnnotatedString {
+                        if (description.isNotEmpty()) append(description)
+                        appendUnitInfoStatsRichText(primary, stats, inlineIcons)
+                    }
+                    CommandInfo(
+                        primary.unitTypeInterface.displayName,
+                        text,
+                        if (inlineIcons.isEmpty()) emptyMap() else inlineIcons,
+                    )
+                }
             }
         }
         val nextButtons = buttonFrameBuilder.build(

@@ -45,6 +45,8 @@ object AeroThemeState {
     var selectedColorSchemeName by mutableStateOf("RWPP")
     @Volatile
     var onThemeColorApplied: ((Color) -> Unit)? = null
+    @Volatile
+    var onThemeSelected: ((String) -> Unit)? = null
 }
 
 val LocalWindowManager = compositionLocalOf<WindowManager> {

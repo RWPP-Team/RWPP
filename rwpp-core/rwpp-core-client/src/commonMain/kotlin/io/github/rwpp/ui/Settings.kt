@@ -9,7 +9,10 @@ package io.github.rwpp.ui
 import io.github.rwpp.api.ui.core.HudOpacity
 
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -34,6 +37,8 @@ import io.github.rwpp.api.ui.navigation.LocalScreenNavigator
 import io.github.rwpp.api.ui.navigation.Screen
 import io.github.rwpp.sound.Sounds
 import io.github.rwpp.api.ui.core.WindowManager
+import io.github.rwpp.api.ui.theme.RwppThemeDefinition
+import io.github.rwpp.api.ui.theme.RwppThemeRegistry
 import io.github.rwpp.api.ui.theme.themes
 import io.github.rwpp.api.ui.aero.*
 import io.github.rwpp.widget.v2.*
@@ -625,11 +630,19 @@ class SettingsScreen(
                                     }
 
                                     "rwpp-theme" -> {
-                                        val themeList = remember { themes.keys.toList() }
-                                        var themeIndex by remember {
-                                            mutableIntStateOf(
-                                                themeList.indexOf(defaultTheme).coerceAtLeast(0)
-                                            )
+                                        val messages = remember { Rwml.get().ui().messages() }
+                                        val registryRevision = RwppThemeRegistry.revision
+                                        val themeEntries = remember(registryRevision) { RwppThemeRegistry.entries.toList() }
+                                        val activeThemeId = UI.selectedColorSchemeName
+                                        val themeIndex = themeEntries.indexOfFirst { it.id == activeThemeId }
+                                            .takeIf { it >= 0 }
+                                            ?: themeEntries.indexOfFirst { it.id == defaultTheme }.coerceAtLeast(0)
+                                        val themeLabels = remember(themeEntries, messages.language()) {
+                                            themeEntries.map { entry ->
+                                                entry.displayNameKey
+                                                    ?.let { key -> messages.text(key).takeUnless { it == key } }
+                                                    ?: entry.displayName
+                                            }
                                         }
                                         val appContext = koinInject<AppContext>()
 
@@ -637,6 +650,16 @@ class SettingsScreen(
                                             title = "THEME",
                                             tag = "AESTHETICS"
                                         ) {
+                                            AeroSettingDropDown(
+                                                label = readI18n("rwpp.settings.colorScheme"),
+                                                items = themeLabels,
+                                                selectedIndex = themeIndex,
+                                                onItemSelected = { idx, _ ->
+                                                    val chosen = themeEntries.getOrNull(idx) ?: return@AeroSettingDropDown
+                                                    UI.selectedColorSchemeName = chosen.id
+                                                    settings.selectedTheme = chosen.id
+                                                }
+                                            )
                                             AeroSettingToggle(
                                                 label = readI18n("rwpp.settings.enableAnimations"),
                                                 defaultValue = settings.enableAnimations,
@@ -669,16 +692,6 @@ class SettingsScreen(
                                                 label = readI18n("rwpp.settings.changeGameTheme"),
                                                 defaultValue = settings.changeGameTheme,
                                                 onCheckedChange = { settings.changeGameTheme = it }
-                                            )
-                                            AeroSettingDropDown(
-                                                label = readI18n("rwpp.settings.colorScheme"),
-                                                items = themeList,
-                                                selectedIndex = themeIndex,
-                                                onItemSelected = { idx, theme ->
-                                                    UI.selectedColorSchemeName = theme
-                                                    settings.selectedTheme = theme
-                                                    themeIndex = idx
-                                                }
                                             )
                                             AeroSettingSlider(
                                                 label = readI18n("rwpp.settings.backgroundTransparency"),

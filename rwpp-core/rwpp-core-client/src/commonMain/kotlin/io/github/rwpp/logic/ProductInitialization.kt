@@ -8,6 +8,9 @@
 package io.github.rwpp.logic
 
 import io.github.rwpp.api.Initialization
+import io.github.rwpp.api.appKoin
+import io.github.rwpp.api.game.sandbox.SandboxEditor
+import io.github.rwpp.api.game.sandbox.SandboxEditors
 import io.github.rwpp.core.Logic
 import org.koin.core.annotation.Single
 
@@ -17,6 +20,7 @@ class ProductInitialization : Initialization {
     private val initialized = java.util.concurrent.atomic.AtomicBoolean()
     override fun init() {
         if (!initialized.compareAndSet(false, true)) return
+        appKoin.getOrNull<SandboxEditor>()?.let(SandboxEditors::register)
         Logic.init()
     }
 

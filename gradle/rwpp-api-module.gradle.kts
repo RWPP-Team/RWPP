@@ -21,11 +21,21 @@ group = "io.github.rwpp-team"
 version = moduleVersions.getProperty(project.name)
     ?: error("Missing version for ${project.name} in gradle/module-versions.properties")
 
-tasks.register<Zip>("androidCompileStubs") {
-    description = "Keep only android/ stubs from the bundled compatibility jar."
+val androidStubSource = configurations.create("androidStubSource") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+dependencies {
+    androidStubSource("com.google.android:android:4.1.1.4") {
+        isTransitive = false
+    }
+}
+
+val androidCompileStubs = tasks.register<Zip>("androidCompileStubs") {
+    description = "Keep only android/ stubs from the Maven Android compatibility jar."
     archiveFileName.set("android-compile-stubs.jar")
     destinationDirectory.set(layout.buildDirectory.dir("compile-stubs"))
-    from(zipTree(rootProject.file("lib/android.jar"))) { include("android/**") }
+    from(androidStubSource.elements.map { files -> zipTree(files.single().asFile) }) { include("android/**") }
 }
 
 val verifyApiDependencies = tasks.register("verifyApiDependencies") {
@@ -59,7 +69,7 @@ afterEvaluate {
     tasks.withType<Test>().configureEach {
         if (name == "jvmTest") {
             val runtimeClasspath = classpath
-            val androidApiStubs = files(rootProject.file("lib/android.jar"))
+            val androidApiStubs = files(androidCompileStubs.flatMap { it.archiveFile })
             classpath = runtimeClasspath.filter { it.name.startsWith("game-lib-") } + runtimeClasspath + androidApiStubs
         }
     }

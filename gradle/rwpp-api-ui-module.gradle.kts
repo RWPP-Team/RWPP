@@ -21,11 +21,21 @@ group = "io.github.rwpp-team"
 version = moduleVersions.getProperty(project.name)
     ?: error("Missing version for ${project.name} in gradle/module-versions.properties")
 
+val androidStubSource = configurations.create("androidStubSource") {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+dependencies {
+    androidStubSource("com.google.android:android:4.1.1.4") {
+        isTransitive = false
+    }
+}
+
 tasks.register<Zip>("androidCompileStubs") {
-    description = "Keep only android/ stubs from the bundled compatibility jar."
+    description = "Keep only android/ stubs from the Maven Android compatibility jar."
     archiveFileName.set("android-compile-stubs.jar")
     destinationDirectory.set(layout.buildDirectory.dir("compile-stubs"))
-    from(zipTree(rootProject.file("lib/android.jar"))) { include("android/**") }
+    from(androidStubSource.elements.map { files -> zipTree(files.single().asFile) }) { include("android/**") }
 }
 
 val verifyUiApiDependencies = tasks.register("verifyUiApiDependencies") {

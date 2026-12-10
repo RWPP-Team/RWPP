@@ -29,6 +29,18 @@ object SandboxModReloadMixin {
         true
     } ?: false
 
+    internal inline fun <T> withAlertCapture(block: () -> T): Pair<T, List<String>> {
+        val messages = linkedSetOf<String>()
+        val previous = alerts.get()
+        alerts.set(messages)
+        return try {
+            val result = block()
+            result to messages.toList()
+        } finally {
+            if (previous != null) alerts.set(previous) else alerts.remove()
+        }
+    }
+
     @AsmInject(method = EDITOR_ACTION, target = InjectionPoint.HEAD, cancellable = true, require = 1)
     fun retryFailedMods(callback: CallbackInfo, self: Any, action: SpecialAction, alternate: Boolean, point: PointF?, unit: GameUnit?) {
         if (alternate || action.actionIdString != "reloadOnlyActiveUnits") return

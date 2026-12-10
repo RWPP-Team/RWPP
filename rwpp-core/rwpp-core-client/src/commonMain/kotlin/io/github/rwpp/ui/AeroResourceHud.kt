@@ -110,7 +110,7 @@ private fun AeroCustomResourceSegment(line: AeroResourceHudLine, segment: AeroRe
 
 /** Reads the owned CPU pixel copy of a native texture; a broken asset never hides the row. */
 @Composable
-private fun rememberAeroResourceIcon(texture: BitmapOrTexture): ImageBitmap? = remember(
+internal fun rememberAeroResourceIcon(texture: BitmapOrTexture): ImageBitmap? = remember(
     texture, texture.id, texture.version,
 ) {
     runCatching {

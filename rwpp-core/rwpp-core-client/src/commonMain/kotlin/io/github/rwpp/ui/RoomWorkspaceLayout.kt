@@ -33,8 +33,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -58,6 +61,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.rwpp.sound.Sounds
 import io.github.rwpp.api.ui.aero.*
+import io.github.rwpp.api.ui.core.AeroUiSettings
+import io.github.rwpp.api.ui.theme.LocalRwppThemeClock
+import io.github.rwpp.api.ui.theme.LocalRwppThemeStyle
+import io.github.rwpp.api.ui.theme.ThemeControlDrawContext
 import io.github.rwpp.widget.v2.*
 import io.github.rwpp.api.ui.aero.*
 import kotlin.ranges.coerceAtLeast
@@ -432,11 +439,17 @@ private fun RoomAiActionButton(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
+    val style = LocalRwppThemeStyle.current
+    val buttonStyle = style.button
+    val clock = LocalRwppThemeClock.current
+    val colors = MaterialTheme.colorScheme
+    val animationsEnabled = AeroUiSettings.animationsEnabled
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
     val isPressed by interactionSource.collectIsPressedAsState()
-    val accent = MaterialTheme.colorScheme.primary
-    val shape = remember { AeroSciFiTheme.ChamferAeroShape(8f) }
+    val accent = colors.primary
+    val shape = style.shapes.control
+    val controlFont = if (style.typography.useMonospaceControls) FontFamily.Monospace else MaterialTheme.typography.bodyMedium.fontFamily
 
     LaunchedEffect(isHovered) {
         if (isHovered) Sounds.playSound(Sounds.hover)
@@ -444,8 +457,8 @@ private fun RoomAiActionButton(
 
     val scale by animateFloatAsState(
         targetValue = when {
-            isPressed -> 0.92f
-            isHovered -> 1.04f
+            isPressed -> buttonStyle.pressScale
+            isHovered -> buttonStyle.hoverScale
             else -> 1f
         },
         animationSpec = spring(dampingRatio = 0.62f, stiffness = 750f),
@@ -455,7 +468,7 @@ private fun RoomAiActionButton(
         targetValue = when {
             isPressed -> accent.copy(alpha = 0.35f)
             isHovered -> accent.copy(alpha = 0.18f)
-            else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.15f)
+            else -> colors.surfaceVariant.copy(alpha = 0.15f)
         },
         animationSpec = tween(120),
         label = "addAiBackground",
@@ -464,10 +477,33 @@ private fun RoomAiActionButton(
         targetValue = when {
             isPressed -> Color.White
             isHovered -> accent
-            else -> MaterialTheme.colorScheme.outlineVariant
+            else -> colors.outlineVariant
         },
         animationSpec = tween(120),
         label = "addAiBorder",
+    )
+    val iconTint by animateColorAsState(
+        targetValue = when {
+            isPressed -> buttonStyle.pressTextColor ?: Color.White
+            isHovered -> buttonStyle.hoverTextColor ?: accent
+            else -> colors.onSurfaceVariant
+        },
+        animationSpec = tween(120),
+        label = "addAiIconTint",
+    )
+
+    val bgPainter = buttonStyle.iconButtonBackgroundPainter ?: buttonStyle.buttonBackgroundPainter
+    val fgPainter = buttonStyle.foregroundOverlayPainter
+    val controlContext = ThemeControlDrawContext(
+        accentColor = accent,
+        secondaryColor = colors.secondary,
+        tertiaryColor = colors.tertiary,
+        borderColor = borderColor,
+        surfaceColor = colors.surfaceContainer,
+        isHovered = isHovered,
+        isPressed = isPressed,
+        timeSeconds = if (buttonStyle.animated && animationsEnabled) clock.timeSeconds else 0f,
+        animationsEnabled = animationsEnabled,
     )
 
     Box(
@@ -478,8 +514,25 @@ private fun RoomAiActionButton(
                 scaleY = scale
             }
             .clip(shape)
-            .background(backgroundColor)
-            .border(if (isHovered || isPressed) 1.5.dp else 1.dp, borderColor, shape)
+            .then(
+                if (bgPainter != null) {
+                    Modifier.drawBehind { bgPainter.invoke(this, controlContext) }
+                } else {
+                    Modifier.background(backgroundColor)
+                }
+            )
+            .then(
+                if (fgPainter != null) {
+                    Modifier.drawWithContent {
+                        drawContent()
+                        fgPainter.invoke(this, controlContext)
+                    }
+                } else {
+                    Modifier
+                }
+            )
+            .border(buttonStyle.borderWidth, borderColor, shape)
+            .hoverable(interactionSource)
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -495,6 +548,15 @@ private fun RoomAiActionButton(
             ),
         contentAlignment = Alignment.Center,
     ) {
+        if (buttonStyle.showLeftAccentBar && (isHovered || isPressed)) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .fillMaxHeight(if (isPressed) 0.6f else 0.4f)
+                    .align(Alignment.CenterStart)
+                    .background(if (isPressed) Color.White else accent, RoundedCornerShape(2.dp))
+            )
+        }
         Row(
             Modifier.fillMaxSize().padding(horizontal = if (compact) 0.dp else 8.dp),
             horizontalArrangement = Arrangement.Center,
@@ -503,15 +565,20 @@ private fun RoomAiActionButton(
             Icon(
                 Icons.Default.Add,
                 contentDescription = label,
-                tint = if (isHovered || isPressed) accent else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = iconTint,
                 modifier = Modifier.size(if (compact) 16.dp else 18.dp),
             )
             if (!compact) {
                 Spacer(Modifier.width(4.dp))
                 Text(
                     label,
-                    color = if (isHovered || isPressed) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = when {
+                        isPressed -> buttonStyle.pressTextColor ?: Color.White
+                        isHovered -> buttonStyle.hoverTextColor ?: colors.onSurface
+                        else -> colors.onSurfaceVariant
+                    },
                     fontSize = 12.sp,
+                    fontFamily = controlFont,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -531,47 +598,137 @@ private fun RoomChatComposer(
     modifier: Modifier,
     onFocusChanged: (Boolean) -> Unit,
 ) {
+    var isFocused by remember { mutableStateOf(false) }
+    val style = LocalRwppThemeStyle.current
+    val inputStyle = style.input
+    val clock = LocalRwppThemeClock.current
+    val colors = MaterialTheme.colorScheme
+    val animationsEnabled = AeroUiSettings.animationsEnabled
+    val accent = colors.primary
+    val shape = style.shapes.control
+    val controlFont = if (style.typography.useMonospaceControls) FontFamily.Monospace else MaterialTheme.typography.bodyMedium.fontFamily
+
+    val borderColor by animateColorAsState(
+        targetValue = if (isFocused) accent else colors.outlineVariant.copy(alpha = 0.7f),
+        animationSpec = tween(120),
+        label = "chatInputBorder",
+    )
+    val bgColor by animateColorAsState(
+        targetValue = if (isFocused) accent.copy(alpha = 0.08f) else colors.surfaceContainer.copy(alpha = 0.75f),
+        animationSpec = tween(120),
+        label = "chatInputBg",
+    )
+    val inputContext = ThemeControlDrawContext(
+        accentColor = accent,
+        secondaryColor = colors.secondary,
+        tertiaryColor = colors.tertiary,
+        borderColor = borderColor,
+        surfaceColor = colors.surfaceContainer,
+        isHovered = false,
+        isPressed = false,
+        isFocused = isFocused,
+        timeSeconds = if (inputStyle.animated && animationsEnabled) clock.timeSeconds else 0f,
+        animationsEnabled = animationsEnabled,
+    )
+    val bgPainter = inputStyle.backgroundPainter
+    val fgPainter = inputStyle.foregroundPainter
+
     Row(
         modifier.heightIn(min = 48.dp).padding(horizontal = 2.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            "> ", style = TextStyle(
-                color = MaterialTheme.colorScheme.primary,
-                fontSize = 13.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold
-            )
-        )
-        BasicTextField(
-            value = message,
-            onValueChange = onMessageChange,
-            textStyle = TextStyle(
-                color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 12.sp, fontFamily = FontFamily.Monospace
-            ),
-            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-            keyboardActions = KeyboardActions(onSend = { if (message.isNotBlank()) onSend() }),
-            modifier = Modifier.weight(1f).heightIn(min = 44.dp).focusRequester(chatFocusRequester)
-                .onFocusChanged { onFocusChanged(it.isFocused) }.onKeyEvent {
-                    if (it.type == KeyEventType.KeyDown &&
-                        (it.key == Key.Enter || it.key == Key.NumPadEnter) && message.isNotEmpty()
-                    ) {
-                        onSend(); true
-                    } else false
-                },
-            decorationBox = { innerTextField ->
-                Box(contentAlignment = Alignment.CenterStart) {
-                    if (message.isEmpty()) Text(
-                        placeholder,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                        fontSize = 12.sp, fontFamily = FontFamily.Monospace,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 44.dp)
+                .clip(shape)
+                .then(
+                    if (bgPainter != null) {
+                        Modifier.drawBehind { bgPainter.invoke(this, inputContext) }
+                    } else {
+                        Modifier.background(bgColor)
+                    }
+                )
+                .then(
+                    if (fgPainter != null) {
+                        Modifier.drawWithContent {
+                            drawContent()
+                            fgPainter.invoke(this, inputContext)
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
+                .border(inputStyle.borderWidth, borderColor, shape)
+                .padding(horizontal = 10.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (isFocused && inputStyle.showFocusAccentBar) {
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .height(20.dp)
+                        .align(Alignment.CenterStart)
+                        .background(accent, RoundedCornerShape(1.dp))
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = if (inputStyle.showFocusAccentBar) 6.dp else 0.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (inputStyle.showBracketedLabel) {
+                    Text(
+                        "> ",
+                        style = TextStyle(
+                            color = accent,
+                            fontSize = 13.sp,
+                            fontFamily = controlFont,
+                            fontWeight = FontWeight.Bold,
+                        ),
                     )
-                    innerTextField()
                 }
-            },
-        )
+                BasicTextField(
+                    value = message,
+                    onValueChange = onMessageChange,
+                    textStyle = TextStyle(
+                        color = colors.onSurface,
+                        fontSize = 12.sp,
+                        fontFamily = controlFont,
+                    ),
+                    cursorBrush = SolidColor(accent),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { if (message.isNotBlank()) onSend() }),
+                    modifier = Modifier.weight(1f).heightIn(min = 40.dp).focusRequester(chatFocusRequester)
+                        .onFocusChanged {
+                            isFocused = it.isFocused
+                            onFocusChanged(it.isFocused)
+                        }.onKeyEvent {
+                            if (it.type == KeyEventType.KeyDown &&
+                                (it.key == Key.Enter || it.key == Key.NumPadEnter) && message.isNotEmpty()
+                            ) {
+                                onSend(); true
+                            } else false
+                        },
+                    decorationBox = { innerTextField ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (message.isEmpty()) Text(
+                                placeholder,
+                                color = colors.onSurfaceVariant.copy(alpha = 0.55f),
+                                fontSize = 12.sp,
+                                fontFamily = controlFont,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            innerTextField()
+                        }
+                    },
+                )
+            }
+        }
         AeroIconButton(
             rememberVectorPainter(Icons.AutoMirrored.Filled.ArrowForward), onClick = onSend,
             contentDescription = placeholder, size = 48.dp,
