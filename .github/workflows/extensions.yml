@@ -104,7 +104,19 @@ jobs:
         if: '!github.event.release.prerelease'
         env:
           ORG_GRADLE_PROJECT_rwmlVersion: ${{ vars.RWML_VERSION }}
-        run: ./gradlew releasePackages
+        run: |
+          set -euo pipefail
+          ./gradlew releasePackages
+          rm -rf build/github-release-assets
+          mkdir -p build/github-release-assets
+          for platform in jvm android; do
+            src=$(ls extensions/rwpp-extension-client/build/extensions/rwpp-extension-client-*-"${platform}".jar)
+            ver="${src##*rwpp-extension-client-}"
+            ver="${ver%-${platform}.jar}"
+            cp "$src" "build/github-release-assets/rwpp-client-${ver}-${platform}.jar"
+            cp "build/distributions/rwpp-${ver}-${platform}-extensions.zip" "build/github-release-assets/"
+          done
+          (cd build/github-release-assets && sha256sum rwpp-* > SHA256SUMS.txt)
       - name: Verify and stage the preview packages
         if: github.event.release.prerelease
         env:
@@ -120,6 +132,12 @@ jobs:
         with:
           name: rwpp-extensions-${{ github.sha }}
           path: build/release-assets/*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: '!github.event.release.prerelease'
+        with:
+          name: rwpp-github-release-${{ github.sha }}
+          path: build/github-release-assets/*
           if-no-files-found: error
       - name: Publish preview archives only to Cloudflare R2
         if: github.event.release.prerelease
@@ -155,29 +173,17 @@ jobs:
         with:
           name: rwpp-extensions-${{ github.sha }}
           path: release-assets
-      - name: Upload the application archives and library manifest
+      - uses: actions/download-artifact@v4
+        with:
+          name: rwpp-github-release-${{ github.sha }}
+          path: github-release-assets
+      - name: Upload standalone rwpp-client archives to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if [[ ! -f release-assets/rwpp-parts.json ]]; then
-            gh release upload "$RELEASE_TAG" release-assets/* --clobber
-            exit 0
-          fi
-          gh release upload "$RELEASE_TAG" release-assets/rwpp-extension-*.jar \
-            release-assets/rwpp-api-legacy-tombstone-*.jar \
-            release-assets/rwpp-parts.json release-assets/SHA256SUMS.txt --clobber
-          if ! gh release view rwpp-runtimes >/dev/null 2>&1; then
-            gh release create rwpp-runtimes --target "$GITHUB_SHA" --prerelease --title 'RWPP shared runtimes'
-          fi
-          existing=$(gh release view rwpp-runtimes --json assets --jq '.assets[].name')
-          for archive in release-assets/rwpp-part-*.jar; do
-            [[ -f "$archive" ]] || continue
-            if ! grep -Fxq "${archive##*/}" <<<"$existing"; then
-              gh release upload rwpp-runtimes "$archive"
-            fi
-          done
+          gh release upload "$RELEASE_TAG" github-release-assets/* --clobber
       - name: Check out the current registry publisher
         uses: actions/checkout@v4
         with:

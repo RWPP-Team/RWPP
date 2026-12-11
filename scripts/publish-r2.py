@@ -310,7 +310,6 @@ def main() -> int:
     assets = pathlib.Path(os.environ.get("ASSETS_DIR", "release-assets"))
     registry_key = os.environ.get("REGISTRY_KEY", "extensions/registry.json")
     github_base = f"https://github.com/{repository}/releases/download/{tag}"
-    runtime_base = f"https://github.com/{repository}/releases/download/{RUNTIME_TAG}"
 
     split = json.loads((assets / "rwpp-parts.json").read_text(encoding="utf-8"))
     platforms = tuple(p for p in PLATFORM_ORDER if p in split["parts"])
@@ -397,8 +396,6 @@ def main() -> int:
                     raise SystemExit(f"Fragment does not match manifest: {file}")
                 fragments[file] = path_part
                 sources[file] = {"size": part["size"], "sha256": part["sha256"]}
-                if channel == "stable":
-                    sources[file]["github"] = f"{runtime_base}/{urllib.parse.quote(file)}"
                 artifact["parts"].append(
                     {key: part[key] for key in ("name", "version", "target", "sha256", "size")}
                     | {"url": f"{ARCHIVE_BASE}/{urllib.parse.quote(file)}"}
@@ -406,8 +403,6 @@ def main() -> int:
         artifacts.append(artifact)
         upload_archives.append((path, size))
         sources[name] = {"size": size, "sha256": sha}
-        if channel == "stable":
-            sources[name]["github"] = f"{github_base}/{urllib.parse.quote(name)}"
         print(f"{platform:7} {properties['id']:28} {size:>10} bytes  {sha[:12]}...")
 
     entry["version"] = version
@@ -450,8 +445,6 @@ def main() -> int:
             })
             upload_archives.append((path, size))
             sources[name] = {"size": size, "sha256": sha}
-            if channel == "stable":
-                sources[name]["github"] = f"{github_base}/{urllib.parse.quote(name)}"
             print(f"{platform:7} {properties['id']:28} {size:>10} bytes  {sha[:12]}...")
 
         tags = [t.strip() for t in first_props.get("tags", "").split(",") if t.strip()]
