@@ -165,7 +165,7 @@ jobs:
             gh release upload "$RELEASE_TAG" release-assets/* --clobber
             exit 0
           fi
-          gh release upload "$RELEASE_TAG" release-assets/rwpp-extension-client-*.jar \
+          gh release upload "$RELEASE_TAG" release-assets/rwpp-extension-*.jar \
             release-assets/rwpp-api-legacy-tombstone-*.jar \
             release-assets/rwpp-parts.json release-assets/SHA256SUMS.txt --clobber
           if ! gh release view rwpp-runtimes >/dev/null 2>&1; then

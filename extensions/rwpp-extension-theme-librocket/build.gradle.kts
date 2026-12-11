@@ -12,7 +12,8 @@ val moduleVersions = Properties().apply {
 }
 version = moduleVersions.getProperty("rwpp-extension-theme-librocket")
     ?: error("Missing rwpp-extension-theme-librocket in gradle/module-versions.properties")
-val coreExtensionVersion = moduleVersions.getProperty("rwpp-extension-client")
+val coreExtensionVersion = providers.gradleProperty("rwppPreviewVersion").orNull?.takeIf { it.isNotBlank() }
+    ?: moduleVersions.getProperty("rwpp-extension-client")
     ?: error("Missing rwpp-extension-client in gradle/module-versions.properties")
 
 kotlin {
@@ -61,6 +62,7 @@ val themeDescriptor = tasks.register<Copy>("generateLibRocketThemeDescriptor") {
 val themeJar = tasks.named<Jar>("jvmJar") {
     archiveFileName.set("${project.name}-$extensionVersion-jvm.jar")
     from(themeDescriptor) { into("META-INF") }
+    from(rootProject.file("LICENSE-APACHE")) { into("META-INF") }
 }
 
 tasks.register("verifyJvmLibRocketThemeExtension") {
@@ -90,3 +92,11 @@ tasks.register("verifyJvmLibRocketThemeExtension") {
         logger.lifecycle("LIBROCKET_THEME_PACK_OK")
     }
 }
+
+extra["optionalExtensionId"] = "io.github.rwpp.theme.librocket"
+extra["optionalExtensionPackagePrefix"] = "io/github/rwpp/theme/librocket/"
+extra["optionalExtensionI18nPrefix"] = "theme_librocket"
+extra["optionalExtensionDescriptorTaskName"] = "generateLibRocketThemeDescriptor"
+extra["optionalExtensionCoreVersion"] = coreExtensionVersion
+extra["optionalExtensionRwmlVersion"] = rwmlVersion
+apply(from = rootProject.file("gradle/optional-extension-android.gradle.kts"))

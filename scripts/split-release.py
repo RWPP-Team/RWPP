@@ -140,6 +140,7 @@ def main():
     parser.add_argument("--compose", required=True)
     parser.add_argument("--skiko", required=True)
     parser.add_argument("--platforms", nargs="+", default=["jvm", "android"], choices=("jvm", "android"))
+    parser.add_argument("--optional-jar", action="append", default=[], type=Path)
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
@@ -167,6 +168,10 @@ def main():
                 args.skiko,
                 ext_root / "dex/android-release-parts",
             )
+        for optional_jar in args.optional_jar:
+            if not optional_jar.is_file():
+                raise FileNotFoundError(f"Missing official optional extension archive: {optional_jar}")
+            shutil.copy2(optional_jar, stage / optional_jar.name)
         (stage / "rwpp-parts.json").write_text(
             json.dumps({"compose": args.compose, "skiko": args.skiko, "parts": manifest}, indent=2) + "\n",
             encoding="utf-8",

@@ -12,7 +12,8 @@ val moduleVersions = Properties().apply {
 }
 version = moduleVersions.getProperty("rwpp-extension-diplomacy")
     ?: error("Missing rwpp-extension-diplomacy in gradle/module-versions.properties")
-val coreExtensionVersion = moduleVersions.getProperty("rwpp-extension-client")
+val coreExtensionVersion = providers.gradleProperty("rwppPreviewVersion").orNull?.takeIf { it.isNotBlank() }
+    ?: moduleVersions.getProperty("rwpp-extension-client")
     ?: error("Missing rwpp-extension-client in gradle/module-versions.properties")
 
 kotlin {
@@ -68,6 +69,7 @@ val diplomacyDescriptor = tasks.register<Copy>("generateDiplomacyDescriptor") {
 val diplomacyJar = tasks.named<Jar>("jvmJar") {
     archiveFileName.set("${project.name}-$extensionVersion-jvm.jar")
     from(diplomacyDescriptor) { into("META-INF") }
+    from(rootProject.file("LICENSE-APACHE")) { into("META-INF") }
 }
 
 tasks.register("verifyJvmDiplomacyExtension") {
@@ -110,3 +112,11 @@ tasks.register("verifyJvmDiplomacyExtension") {
         logger.lifecycle("DIPLOMACY_PACK_OK")
     }
 }
+
+extra["optionalExtensionId"] = "io.github.rwpp.diplomacy"
+extra["optionalExtensionPackagePrefix"] = "io/github/rwpp/diplomacy/"
+extra["optionalExtensionI18nPrefix"] = "diplomacy"
+extra["optionalExtensionDescriptorTaskName"] = "generateDiplomacyDescriptor"
+extra["optionalExtensionCoreVersion"] = coreExtensionVersion
+extra["optionalExtensionRwmlVersion"] = rwmlVersion
+apply(from = rootProject.file("gradle/optional-extension-android.gradle.kts"))

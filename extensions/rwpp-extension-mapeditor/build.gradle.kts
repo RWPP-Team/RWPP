@@ -14,7 +14,8 @@ val moduleVersions = Properties().apply {
 }
 version = moduleVersions.getProperty("rwpp-extension-mapeditor")
     ?: error("Missing rwpp-extension-mapeditor in gradle/module-versions.properties")
-val coreExtensionVersion = moduleVersions.getProperty("rwpp-extension-client")
+val coreExtensionVersion = providers.gradleProperty("rwppPreviewVersion").orNull?.takeIf { it.isNotBlank() }
+    ?: moduleVersions.getProperty("rwpp-extension-client")
     ?: error("Missing rwpp-extension-client in gradle/module-versions.properties")
 
 description = "Compose TMX map editor for Rusted Warfare, contributed to the RWPP main menu."
@@ -219,4 +220,9 @@ tasks.register("verifyAndroidMapEditorExtension") {
         }
         logger.lifecycle("MAPEDITOR_ANDROID_PACK_OK")
     }
+}
+
+tasks.register("verifyAndroidExtension") {
+    group = "verification"
+    dependsOn("verifyAndroidMapEditorExtension")
 }

@@ -3,7 +3,9 @@
 
 Stable releases also have GitHub fallback links. Preview archives are uploaded
 to R2 only. Shared per-module fragments retain their content-addressed names and
-are skipped via HEAD when unchanged.
+are skipped via HEAD when unchanged. Official optional extensions (map editor,
+diplomacy, late join, and official themes) are published alongside the unified
+RWPP client extension.
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ ENTRY_ID = "io.github.rwpp"
 DESCRIPTOR = "META-INF/extension.properties"
 PLATFORM_ORDER = ("jvm", "android")
 MANAGED_NAME = re.compile(
-    r"rwpp-(?:(?:api|client|extension-client|api-legacy-tombstone)-[0-9A-Za-z.+-]+-(?:jvm|android)\.jar|"
+    r"rwpp-(?:(?:api|client|extension-[0-9A-Za-z-]+|api-legacy-tombstone)-[0-9A-Za-z.+-]+-(?:jvm|android)\.jar|"
     r"(?:part-[0-9A-Za-z-]+|compose|skia|skiko)-[0-9A-Za-z.+-]+-[0-9a-f]{16}\.jar)"
 )
 FRAGMENT_NAME = re.compile(
@@ -38,6 +40,69 @@ FRAGMENT_NAME = re.compile(
 )
 RUNTIME_TAG = "rwpp-runtimes"
 RETIRED_STABLE_BY_PREVIEW = {"2.1.0-rc02": "2.0.2"}
+
+OFFICIAL_OPTIONAL_EXTENSIONS: tuple[dict[str, object], ...] = (
+    {
+        "id": "io.github.rwpp.mapeditor",
+        "file_prefix": "rwpp-extension-mapeditor",
+        "name": "RWPP 地图编辑器",
+        "summary": "内置于主菜单的 Compose TMX 地图编辑器，支持自动拼接地形、图层、单位对象、生存波次与一键沙盒试玩。",
+        "description": "全屏 Compose TMX 地图编辑器（移植自 RELAY-CN/TMX-Web-Edit，Apache-2.0），支持桌面与 Android 平台直接编辑并一键进入沙盒试玩。依赖 RWPP 客户端（io.github.rwpp）。",
+        "authors": ["RWPP Team"],
+        "categories": ["工具"],
+        "license": "Apache-2.0",
+        "homepage": "https://github.com/RWPP-Team/RWPP",
+        "notes": "需安装 RWPP 2.1.0 或更高版本，并在 RWML 扩展页启用。",
+    },
+    {
+        "id": "io.github.rwpp.diplomacy",
+        "file_prefix": "rwpp-extension-diplomacy",
+        "name": "RWPP 外交模式",
+        "summary": "基于房主纯数据通道的外交玩法扩展，支持结盟、领土与停战条约，访客免装即可游玩。",
+        "description": "为 RWPP 专属房间提供完整外交规则与条约系统，支持 20+ 人对局优化；借助通用房主纯数据通道同步界面与地图叠层，访客无需安装本扩展。依赖 RWPP 客户端（io.github.rwpp）。",
+        "authors": ["RWPP Team"],
+        "categories": ["玩法模式"],
+        "license": "Apache-2.0",
+        "homepage": "https://github.com/RWPP-Team/RWPP",
+        "notes": "需安装 RWPP 2.1.0 或更高版本，房主启用后访客免装即可游玩。",
+    },
+    {
+        "id": "io.github.rwpp.latejoin",
+        "file_prefix": "rwpp-extension-latejoin",
+        "name": "RWPP 中途加入",
+        "summary": "允许玩家或观察者在对局进行中途加入 RWPP 房间，支持快速同步快照与出生点分配。",
+        "description": "为 RWPP 专属房间提供中途以玩家或观察者身份加入对局的可选游戏模式。依赖 RWPP 客户端（io.github.rwpp）。",
+        "authors": ["RWPP Team"],
+        "categories": ["玩法模式"],
+        "license": "Apache-2.0",
+        "homepage": "https://github.com/RWPP-Team/RWPP",
+        "notes": "需安装 RWPP 2.1.0 或更高版本。",
+    },
+    {
+        "id": "io.github.rwpp.theme.gemini",
+        "file_prefix": "rwpp-extension-theme-gemini",
+        "name": "RWPP 星辉主题（Gemini）",
+        "summary": "星空与月光风格的官方 Aero 扩展主题，提供深邃星辉配色与质感组件。",
+        "description": "RWPP 官方扩展主题，安装并重启后可在客户端「设置 → 外观」中切换使用。依赖 RWPP 客户端（io.github.rwpp）。",
+        "authors": ["RWPP Team"],
+        "categories": ["主题"],
+        "license": "Apache-2.0",
+        "homepage": "https://github.com/RWPP-Team/RWPP",
+        "notes": "需安装 RWPP 2.1.0 或更高版本。",
+    },
+    {
+        "id": "io.github.rwpp.theme.librocket",
+        "file_prefix": "rwpp-extension-theme-librocket",
+        "name": "RWPP 原版风格主题（libRocket）",
+        "summary": "还原原版铁锈战争 libRocket 装甲石板与森林绿斜角边框风格的官方主题。",
+        "description": "RWPP 官方经典怀旧主题扩展，安装并重启后可在客户端「设置 → 外观」中切换使用。依赖 RWPP 客户端（io.github.rwpp）。",
+        "authors": ["RWPP Team"],
+        "categories": ["主题"],
+        "license": "Apache-2.0",
+        "homepage": "https://github.com/RWPP-Team/RWPP",
+        "notes": "需安装 RWPP 2.1.0 或更高版本。",
+    },
+)
 
 
 def required(name: str) -> str:
@@ -181,6 +246,41 @@ def collect(assets: pathlib.Path, version: str, platforms: tuple[str, ...]) -> l
     return found
 
 
+def collect_optional_extensions(
+    assets: pathlib.Path,
+    client_version: str,
+    platforms: tuple[str, ...],
+) -> list[tuple[dict[str, object], list[tuple[str, pathlib.Path, dict[str, str], str, int]]]]:
+    collected = []
+    expected_dep = f"{ENTRY_ID}>={client_version}"
+    for spec in OFFICIAL_OPTIONAL_EXTENSIONS:
+        prefix = str(spec["file_prefix"])
+        ext_id = str(spec["id"])
+        per_platform = []
+        for platform in platforms:
+            matches = sorted(assets.glob(f"{prefix}-*-{platform}.jar"))
+            if not matches:
+                continue
+            if len(matches) != 1:
+                raise SystemExit(f"expected one {prefix}-*-{platform}.jar, found {matches}")
+            path = matches[0]
+            properties = descriptor(path)
+            if properties["id"] != ext_id:
+                raise SystemExit(f"{path.name} declares id={properties['id']}, expected {ext_id}")
+            if properties.get("dependsOn") != expected_dep:
+                raise SystemExit(
+                    f"{path.name} declares dependsOn={properties.get('dependsOn')!r}, expected {expected_dep!r}"
+                )
+            sha, size = digest(path)
+            per_platform.append((platform, path, properties, sha, size))
+        if per_platform:
+            versions = {props["version"] for _, _, props, _, _ in per_platform}
+            if len(versions) != 1:
+                raise SystemExit(f"{ext_id} platform archives declare mismatched versions: {versions}")
+            collected.append((spec, per_platform))
+    return collected
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -215,6 +315,7 @@ def main() -> int:
     split = json.loads((assets / "rwpp-parts.json").read_text(encoding="utf-8"))
     platforms = tuple(p for p in PLATFORM_ORDER if p in split["parts"])
     archives = collect(assets, version, platforms)
+    optional_bundles = collect_optional_extensions(assets, version, platforms)
 
     if local_input:
         body = pathlib.Path(local_input).read_bytes()
@@ -237,6 +338,13 @@ def main() -> int:
     template = stable_entry or preview_entry
     if template is None:
         raise SystemExit(f"registry has no entry for {ENTRY_ID}")
+
+    managed_ids = {ENTRY_ID, *(str(spec["id"]) for spec, _ in optional_bundles)}
+    old_files = set()
+    for item in (*entries, *previews):
+        if item.get("id") in managed_ids:
+            old_files |= managed_names(item)
+
     if channel == "preview":
         entry = preview_entry
         if entry is None:
@@ -254,15 +362,25 @@ def main() -> int:
         if entry is None:
             entry = {key: value for key, value in template.items() if key != "artifacts"}
             entries.append(entry)
+        # Retire superseded prereleases for this exact stable version (e.g. 2.1.0-rc02 when 2.1.0 ships).
+        superseded_prefix = f"{version}-"
+        previews[:] = [
+            item for item in previews
+            if not (item.get("id") in managed_ids and str(item.get("version", "")).startswith(superseded_prefix))
+        ]
+        registry["previews"] = previews
 
+    today = datetime.date.today().isoformat()
     artifacts = []
     sources = {}
     fragments = {}
-    old_files = managed_names(entry)
+    upload_archives: list[tuple[pathlib.Path, int]] = []
+
     for platform, path, properties, sha, size in archives:
         name = path.name
         artifact = {
             "id": properties["id"],
+            "version": properties["version"],
             "platform": platform,
             "url": f"{ARCHIVE_BASE}/{urllib.parse.quote(name)}",
             "sha256": sha,
@@ -286,20 +404,77 @@ def main() -> int:
                     | {"url": f"{ARCHIVE_BASE}/{urllib.parse.quote(file)}"}
                 )
         artifacts.append(artifact)
+        upload_archives.append((path, size))
         sources[name] = {"size": size, "sha256": sha}
         if channel == "stable":
             sources[name]["github"] = f"{github_base}/{urllib.parse.quote(name)}"
-        print(f"{platform:7} {properties['id']:24} {size:>10} bytes  {sha[:12]}...")
+        print(f"{platform:7} {properties['id']:28} {size:>10} bytes  {sha[:12]}...")
 
     entry["version"] = version
+    entry["summary"] = "Rusted Warfare 统一客户端扩展与扩展平台，提供 Aero 界面、自定义 HUD、建造辅助、沙盒工具与模块化 API。"
+    entry["description"] = (
+        "自 2.1.0 起，RWPP 将核心 API、UI API 与客户端整合为统一的 RWML 扩展（io.github.rwpp），"
+        "提供 Aero 界面、双端可定制 HUD、矩形建筑规划、安全守护、房主纯数据通道、战绩回放与沙盒编辑工具。"
+    )
+    entry["license"] = "Apache-2.0 / RWPP-Team Shield 1.0.0"
     api_versions = [properties.get("apiVersion") for _, _, properties, _, _ in archives if properties.get("apiVersion")]
     if api_versions:
         entry["apiVersion"] = api_versions[0]
     entry["platforms"] = list(platforms)
-    entry["updatedAt"] = datetime.date.today().isoformat()
+    entry["updatedAt"] = today
     entry["artifacts"] = artifacts
     entry["composeVersion"] = split["compose"]
     entry["skikoVersion"] = split["skiko"]
+
+    target_list = previews if channel == "preview" else entries
+    for spec, per_platform in optional_bundles:
+        ext_id = str(spec["id"])
+        ext_entry = next((item for item in target_list if item.get("id") == ext_id), None)
+        if ext_entry is None:
+            ext_entry = {"id": ext_id, "downloads": 0, "icon": ""}
+            target_list.append(ext_entry)
+
+        first_props = per_platform[0][2]
+        ext_artifacts = []
+        ext_platforms = []
+        for platform, path, properties, sha, size in per_platform:
+            name = path.name
+            ext_platforms.append(platform)
+            ext_artifacts.append({
+                "id": properties["id"],
+                "version": properties["version"],
+                "platform": platform,
+                "url": f"{ARCHIVE_BASE}/{urllib.parse.quote(name)}",
+                "sha256": sha,
+                "size": size,
+            })
+            upload_archives.append((path, size))
+            sources[name] = {"size": size, "sha256": sha}
+            if channel == "stable":
+                sources[name]["github"] = f"{github_base}/{urllib.parse.quote(name)}"
+            print(f"{platform:7} {properties['id']:28} {size:>10} bytes  {sha[:12]}...")
+
+        tags = [t.strip() for t in first_props.get("tags", "").split(",") if t.strip()]
+        ext_entry["name"] = str(spec["name"])
+        ext_entry["version"] = first_props["version"]
+        if first_props.get("apiVersion"):
+            ext_entry["apiVersion"] = first_props["apiVersion"]
+        if first_props.get("minRwmlVersion"):
+            ext_entry["minRwmlVersion"] = first_props["minRwmlVersion"]
+        if first_props.get("dependsOn"):
+            ext_entry["dependsOn"] = [first_props["dependsOn"]]
+        ext_entry["summary"] = str(spec["summary"])
+        ext_entry["description"] = str(spec["description"])
+        ext_entry["authors"] = list(spec["authors"])
+        ext_entry["tags"] = tags
+        ext_entry["categories"] = list(spec["categories"])
+        ext_entry["license"] = str(spec["license"])
+        ext_entry["homepage"] = str(spec["homepage"])
+        ext_entry["platforms"] = ext_platforms
+        ext_entry["updatedAt"] = today
+        ext_entry["notes"] = str(spec["notes"])
+        ext_entry["artifacts"] = ext_artifacts
+
     obsolete = old_files - set().union(*(managed_names(item) for item in (*entries, *previews, *archived)))
     old_sources = registry.get("sources", {})
     stable_files = set().union(*(managed_names(item) for item in (*entries, *archived)))
@@ -315,7 +490,10 @@ def main() -> int:
 
     payload = (json.dumps(registry, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     github_retirement = retired_github_assets(obsolete, old_sources, repository, tag) if channel == "stable" else []
-    print(f"registry: {entry['version']}, {len(artifacts)} archives, {len(fragments)} fragments, {len(payload)} bytes")
+    print(
+        f"registry: {entry['version']}, {1 + len(optional_bundles)} extensions, "
+        f"{len(upload_archives)} archives, {len(fragments)} fragments, {len(payload)} bytes"
+    )
     if arguments.dry_run:
         dump = os.environ.get("DRY_RUN_PAYLOAD")
         if dump:
@@ -332,7 +510,7 @@ def main() -> int:
         else:
             ok(status, body, f"check {name}")
 
-    for platform, path, _, _, size in archives:
+    for path, size in upload_archives:
         status, body = s3_request("PUT", f"extensions/{path.name}", path.read_bytes(), "application/java-archive")
         ok(status, body, f"upload {path.name}")
         print(f"PUT extensions/{path.name}: {size} bytes HTTP {status}")

@@ -162,12 +162,49 @@ val releaseSkikoVersion = providers.provider {
         .filter { it.group == "org.jetbrains.skiko" }.map { it.version }.distinct().single()
 }
 
+val officialOptionalExtensions = listOf(
+    "rwpp-extension-diplomacy" to "verifyJvmDiplomacyExtension",
+    "rwpp-extension-latejoin" to "verifyJvmLateJoinExtension",
+    "rwpp-extension-mapeditor" to "verifyJvmMapEditorExtension",
+    "rwpp-extension-theme-gemini" to "verifyJvmGeminiThemeExtension",
+    "rwpp-extension-theme-librocket" to "verifyJvmLibRocketThemeExtension",
+)
+
+listOf("jvm", "android").forEach { platform ->
+    val suffix = platform.replaceFirstChar(Char::uppercaseChar)
+    tasks.register<JavaExec>("verify${suffix}OfficialExtensions") {
+        group = "verification"
+        description = "Verify RWML dependency resolution and $platform packaging across client + all official optional extensions."
+        dependsOn("verify${suffix}ExtensionPack", compileExtensionPackCheck)
+        officialOptionalExtensions.forEach { (projectName, jvmVerifyTask) ->
+            dependsOn(":$projectName:${if (platform == "jvm") jvmVerifyTask else "verifyAndroidExtension"}")
+        }
+        classpath = files(compileExtensionPackCheck.flatMap { it.destinationDirectory }) + extensionPackCheckHost
+        mainClass.set("ExtensionPackCheck")
+        javaLauncher.set(javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(25)) })
+        doFirst {
+            val clientJar = project(":rwpp-extension-client")
+                .tasks.named<Jar>("rwpp${suffix}ExtensionJar").get().archiveFile.get().asFile
+            val optionalJars = officialOptionalExtensions.map { (projectName, _) ->
+                val extProject = project(":$projectName")
+                val jarTaskName = if (platform == "jvm") "jvmJar"
+                else if (projectName == "rwpp-extension-mapeditor") "androidMapEditorJar"
+                else "androidExtensionJar"
+                extProject.tasks.named<Jar>(jarTaskName).get().archiveFile.get().asFile
+            }
+            setArgs(listOf("verify-official-extensions", platform, clientJar.absolutePath) + optionalJars.map { it.absolutePath })
+        }
+    }
+}
+
 val releasePackages = tasks.register<Exec>("releasePackages") {
     group = "distribution"
-    description = "Verify standalone packs and stage thin application archive plus per-module content-addressed fragments."
+    description = "Verify standalone packs and official extensions, then stage thin application archive, fragments, and official extensions."
     dependsOn(
         "verifyJvmExtensionPack",
         "verifyAndroidExtensionPack",
+        "verifyJvmOfficialExtensions",
+        "verifyAndroidOfficialExtensions",
         ":rwpp-extension-client:generateJvmExtensionPartsManifest",
         ":rwpp-extension-client:generateAndroidExtensionPartsManifest",
         ":rwpp-extension-client:rwppAndroidSplitDex",
@@ -189,18 +226,39 @@ val releasePackages = tasks.register<Exec>("releasePackages") {
         inputs.file(project(":rwpp-extension-client").layout.buildDirectory.file(provider {
             "extensions/rwpp-api-legacy-tombstone-${project(":rwpp-extension-client").version}-$platform.jar"
         }))
+        officialOptionalExtensions.forEach { (projectName, _) ->
+            val extProject = project(":$projectName")
+            val jarTaskName = if (platform == "jvm") "jvmJar"
+            else if (projectName == "rwpp-extension-mapeditor") "androidMapEditorJar"
+            else "androidExtensionJar"
+            inputs.file(extProject.tasks.named<Jar>(jarTaskName).flatMap { it.archiveFile })
+        }
     }
     outputs.dir(output)
     doFirst {
         val python = providers.gradleProperty("splitReleasePython").getOrElse(
             if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3"
         )
+        val optionalArgs = buildList {
+            for (platform in listOf("jvm", "android")) {
+                officialOptionalExtensions.forEach { (projectName, _) ->
+                    val extProject = project(":$projectName")
+                    val jarTaskName = if (platform == "jvm") "jvmJar"
+                    else if (projectName == "rwpp-extension-mapeditor") "androidMapEditorJar"
+                    else "androidExtensionJar"
+                    add("--optional-jar")
+                    add(extProject.tasks.named<Jar>(jarTaskName).get().archiveFile.get().asFile.absolutePath)
+                }
+            }
+        }
         commandLine(
-            python, "scripts/split-release.py",
-            "--version", project(":rwpp-extension-client").version.toString(),
-            "--compose", releaseComposeVersion,
-            "--skiko", releaseSkikoVersion.get(),
-            "--output", output.get().asFile.absolutePath
+            listOf(
+                python, "scripts/split-release.py",
+                "--version", project(":rwpp-extension-client").version.toString(),
+                "--compose", releaseComposeVersion,
+                "--skiko", releaseSkikoVersion.get(),
+                "--output", output.get().asFile.absolutePath
+            ) + optionalArgs
         )
     }
 }

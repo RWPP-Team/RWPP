@@ -34,6 +34,14 @@ public final class ExtensionPackCheck {
             verifySplitJoin(args[1], Path.of(args[2]), Path.of(args[3]), args.length > 4 ? Path.of(args[4]) : null);
             return;
         }
+        if (args.length >= 4 && args[0].equals("verify-official-extensions")) {
+            List<Path> optionalJars = new ArrayList<>();
+            for (int i = 3; i < args.length; i++) {
+                optionalJars.add(Path.of(args[i]));
+            }
+            verifyOfficialExtensions(args[1], Path.of(args[2]), optionalJars);
+            return;
+        }
         boolean android = args[0].equals("android");
         Path staging = Path.of(args[2]);
         Files.createDirectories(staging);
@@ -166,6 +174,58 @@ public final class ExtensionPackCheck {
         var descriptor = ExtensionDescriptorReader.read(joined);
         verifyUnifiedArchive(joined, android, descriptor);
         System.out.println("SPLIT_JOIN_OK platform=" + platform + " parts=" + parts.size() + " joinedBytes=" + Files.size(joined));
+    }
+
+    private static void verifyOfficialExtensions(String platform, Path clientJar, List<Path> optionalJars) throws Exception {
+        boolean android = platform.equals("android");
+        var clientDescriptor = ExtensionDescriptorReader.read(clientJar);
+        require("io.github.rwpp".equals(clientDescriptor.id()), "Expected unified client id io.github.rwpp, got " + clientDescriptor.id());
+
+        List<ExtensionDescriptor> allDescriptors = new ArrayList<>();
+        allDescriptors.add(clientDescriptor);
+        for (Path jar : optionalJars) {
+            var descriptor = ExtensionDescriptorReader.read(jar);
+            require(descriptor.dependencyIds().contains("io.github.rwpp"),
+                    descriptor.id() + " must declare hard dependency on io.github.rwpp: " + descriptor.dependsOn());
+            require(descriptor.accepts("io.github.rwpp", clientDescriptor.version()),
+                    descriptor.id() + " dependency " + descriptor.dependsOn() + " is not satisfied by io.github.rwpp " + clientDescriptor.version());
+            require(!descriptor.minRwmlVersion().isBlank(),
+                    descriptor.id() + " must declare minRwmlVersion");
+            allDescriptors.add(descriptor);
+        }
+
+        var resolution = new ExtensionDependencyResolver().resolve(allDescriptors);
+        require(resolution.excluded().isEmpty(), "Official extension dependency resolution excluded: " + resolution.excluded());
+        var order = resolution.loadOrder();
+        require(order.size() == allDescriptors.size(), "Expected " + allDescriptors.size() + " loaded extensions, got " + order.size());
+        require("io.github.rwpp".equals(order.get(0).id()), "io.github.rwpp must load first, got " + order.get(0).id());
+
+        if (android) {
+            for (Path jar : optionalJars) {
+                var descriptor = ExtensionDescriptorReader.read(jar);
+                try (ZipFile zip = new ZipFile(jar.toFile())) {
+                    require(zip.getEntry("classes.dex") != null, "Missing classes.dex in " + jar.getFileName());
+                    Set<String> dex = dexClasses(zip);
+                    String mainDexName = "L" + descriptor.mainClass().replace('.', '/') + ";";
+                    require(dex.contains(mainDexName), "Missing mainClass " + mainDexName + " in DEX of " + jar.getFileName());
+                }
+            }
+        } else {
+            ClassLoader host = ExtensionPackCheck.class.getClassLoader();
+            try (var clientLoader = new URLClassLoader(new URL[]{clientJar.toUri().toURL()}, host)) {
+                for (Path jar : optionalJars) {
+                    var descriptor = ExtensionDescriptorReader.read(jar);
+                    try (var extLoader = new URLClassLoader(new URL[]{jar.toUri().toURL()}, clientLoader)) {
+                        var extClass = Class.forName(descriptor.mainClass(), false, extLoader);
+                        require(Extension.class.isAssignableFrom(extClass),
+                                descriptor.mainClass() + " in " + descriptor.id() + " is not an RWML Extension");
+                    }
+                }
+            }
+        }
+        System.out.println("OFFICIAL_EXTENSIONS_OK platform=" + platform + " count=" + allDescriptors.size()
+                + " client=" + clientDescriptor.version()
+                + " order=" + order.stream().map(ExtensionDescriptor::id).toList());
     }
 
     private static Set<String> dexClasses(ZipFile archive) throws Exception {
