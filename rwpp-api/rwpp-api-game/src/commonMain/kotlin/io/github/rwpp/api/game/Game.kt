@@ -15,6 +15,8 @@ import io.github.rwpp.api.game.map.MissionType
 import io.github.rwpp.api.game.map.Replay
 import io.github.rwpp.api.game.sandbox.SandboxEditor
 import io.github.rwpp.api.game.sandbox.SandboxEditors
+import io.github.rwpp.api.game.world.GameWorld
+import io.github.rwpp.api.game.world.GameWorlds
 import io.github.rwpp.api.net.RoomListProtocol
 import io.github.rwpp.api.net.RoomPublicationStatus
 import kotlinx.coroutines.flow.Flow
@@ -27,6 +29,9 @@ interface Game {
 
     /** The sandbox editor API service when provided by the active runtime. */
     val sandboxEditor: SandboxEditor? get() = SandboxEditors.current
+
+    /** The world mutation API service for spawning effects, projectiles, and editing terrain. */
+    val world: GameWorld? get() = GameWorlds.current
 
     /** The latest answer supplied to the game's question callback, if one is pending. */
     val questionAnswer: String?
@@ -108,4 +113,12 @@ interface Game {
     fun watchReplay(replay: Replay)
     fun isGameCouldContinue(): Boolean
     fun continueGame()
+
+    /** Starts a local single-player or sandbox playtest match directly on the TMX map at [mapPath]. */
+    fun startPlaytestMap(mapPath: String, sandbox: Boolean = true) {
+        throw UnsupportedOperationException("Playtest launch is unavailable")
+    }
+
+    /** Directory where temporary playtest TMX maps may be staged for the native map loader. */
+    fun playtestMapDirectory(): String = "mods/maps"
 }

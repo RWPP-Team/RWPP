@@ -154,14 +154,14 @@ object WorldPostShaderSources {
           float exposed = clamp(sharpenedLuma,0.0,1.0);
           float exposure = 1.0+(sunlight-0.45)*0.30;
           float baseLuma = exposed*exposure/(1.0+exposed*(exposure-1.0));
-          float outputLuma = baseLuma+bloom*(1.0-baseLuma);
 
-          // Scale RGB together to retain the source hue. Cap by channel headroom so highlights
-          // never clip a single channel and white stays white.
+          // Scale RGB together by exposure/contrast only; add bloom separately so near-black
+          // smoke/shadows next to bright fire never amplify 1-LSB color noise into neon hues.
           float sourceMax = max(center.r, max(center.g, center.b));
-          float scale = outputLuma / max(centerLuma, 0.0001);
+          float scale = baseLuma / max(centerLuma, 0.0001);
           scale = min(scale, 1.0 / max(sourceMax, 0.0001));
-          vec3 detailed = centerLuma > 0.0001 ? center * scale : vec3(outputLuma);
+          vec3 detailed = centerLuma > 0.0001 ? center * scale : vec3(baseLuma);
+          detailed += bloom * (vec3(1.0) - detailed);
           detailed=mix(detailed,sourceCenter,spriteCoverage);
           return vec4(clamp(detailed, vec3(0.0), vec3(1.0)), 1.0);
         }

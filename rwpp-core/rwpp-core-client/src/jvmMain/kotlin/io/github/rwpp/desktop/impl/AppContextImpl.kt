@@ -35,17 +35,39 @@ class AppContextImpl : BaseAppContextImpl() {
         return (System.getProperty("user.dir") + "/$path").replace("\\", "/")
     }
 
+    private fun showTopMostFileDialog(
+        title: String,
+        mode: Int,
+        configure: (FileDialog) -> Unit = {},
+    ): Pair<String, String>? {
+        val owner = Frame().apply {
+            isUndecorated = true
+            isAlwaysOnTop = true
+            setSize(1, 1)
+            setLocationRelativeTo(null)
+            runCatching { opacity = 0f }
+            isVisible = true
+            toFront()
+        }
+        val dialog = FileDialog(owner, title, mode).apply {
+            isAlwaysOnTop = true
+            configure(this)
+        }
+        return try {
+            dialog.isVisible = true
+            val directory = dialog.directory ?: return null
+            val fileName = dialog.file ?: return null
+            directory to fileName
+        } finally {
+            dialog.dispose()
+            owner.dispose()
+        }
+    }
+
     override fun openFileChooser(onChooseFile: (File) -> Unit) {
         thread(isDaemon = true) {
-            val fileDialog = FileDialog(null as Frame?, "选择文件", FileDialog.LOAD)
-            fileDialog.isVisible = true
-
-            val directory = fileDialog.directory
-            val fileName = fileDialog.file
-
-            if (directory != null && fileName != null) {
-                onChooseFile(File(directory, fileName))
-            }
+            val (directory, fileName) = showTopMostFileDialog("选择文件", FileDialog.LOAD) ?: return@thread
+            onChooseFile(File(directory, fileName))
         }
     }
 
@@ -56,16 +78,12 @@ class AppContextImpl : BaseAppContextImpl() {
         onResult: (Result<Unit>) -> Unit
     ) {
         thread(isDaemon = true) {
-            val dialog = FileDialog(
-                null as Frame?,
+            val (directory, chosen) = showTopMostFileDialog(
                 io.github.rwpp.api.i18n.readI18n("rwpp.replay.saveCopy"),
-                FileDialog.SAVE
-            ).apply {
-                file = name
-                isVisible = true
-            }
-            val directory = dialog.directory ?: return@thread
-            val chosen = dialog.file ?: return@thread
+                FileDialog.SAVE,
+            ) {
+                it.file = name
+            } ?: return@thread
             val result = runCatching {
                 val destination = File(directory, chosen)
                 require(destination.canonicalFile != File(sourcePath).canonicalFile) { "Choose a different file for the exported replay" }

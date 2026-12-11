@@ -95,6 +95,7 @@ object ConnectedMapPlacementMixin {
         graphics: GraphicsEngine, endX: Float, endY: Float, startX: Float, startY: Float,
         paint: Paint, original: Operation<Unit>,
     ) {
+        if (io.github.rwpp.game.building.BuildingPlanningController.isRectBuildActive()) return
         val engine = GameEngine.getInstance()
         val periods = connectedMapPeriods(engine)
         if (!periods.active) {

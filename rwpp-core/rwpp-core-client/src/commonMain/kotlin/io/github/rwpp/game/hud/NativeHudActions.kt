@@ -62,6 +62,12 @@ internal fun hudActionCooldownMillisForSelection(action: SpecialAction): Float {
 }
 
 internal fun hudActionLabelForUnit(action: SpecialAction, owner: GameUnit?): String {
+    if (action is com.corrodinggames.rts.game.units.actions.EditorActionButton ||
+        owner is com.corrodinggames.rts.game.units.EditorUnit
+    ) {
+        val withCount = runCatching { action.displayNameWithCount }.getOrNull()
+        if (!withCount.isNullOrBlank()) return withCount
+    }
     return owner?.let(action::getDisplayNameForUnit) ?: action.displayName
 }
 

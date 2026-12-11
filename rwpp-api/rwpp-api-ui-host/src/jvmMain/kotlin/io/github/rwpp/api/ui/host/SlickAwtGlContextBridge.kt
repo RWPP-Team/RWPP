@@ -151,7 +151,7 @@ class SlickAwtComposeInputListener(
     }
 
     override fun mouseDragged(oldx: Int, oldy: Int, newx: Int, newy: Int) = bridge.callOnAwt {
-        renderer.mouseDragged(oldx, oldy, newx, newy)
+        if (renderer.mouseDraggedConsumed(oldx, oldy, newx, newy)) onRequestFrame()
     }
 
     override fun mousePressed(button: Int, x: Int, y: Int) = bridge.call {

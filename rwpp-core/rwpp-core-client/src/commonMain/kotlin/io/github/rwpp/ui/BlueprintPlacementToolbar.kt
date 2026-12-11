@@ -12,6 +12,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Create
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.List
 import androidx.compose.foundation.rememberScrollState
@@ -53,9 +55,10 @@ internal fun GameScreen.BlueprintPlacementToolbar(
         val next = BuildingPlanningController.snapshot
         if (state != next) state = next
     }
+    val ready = state.mode == BuildingPlanningMode.READY
     val selecting = state.mode == BuildingPlanningMode.SELECT_BLUEPRINT
     val placing = state.mode == BuildingPlanningMode.PLACE_BLUEPRINT
-    if (!selecting && !placing) return
+    if (!ready && !selecting && !placing) return
     if (libraryOpen) {
         DisposableEffect(Unit) { onDispose { onLibraryOpenChanged(false) } }
         BlueprintLibrary(if (placing) state.blueprint else emptyList(), onDismiss = { onLibraryOpenChanged(false) })
@@ -66,6 +69,23 @@ internal fun GameScreen.BlueprintPlacementToolbar(
                 rememberVectorPainter(Icons.Default.List), { onLibraryOpenChanged(true) },
                 contentDescription = readI18n("rwpp.planning.library"), size = 44.dp,
             )
+            if (ready || selecting) {
+                AeroIconButton(
+                    rememberVectorPainter(Icons.Default.Create),
+                    {
+                        if (selecting) BuildingPlanningController.returnToReady()
+                        else BuildingPlanningController.beginBlueprintSelection()
+                    },
+                    contentDescription = readI18n(if (selecting) "rwpp.planning.rectBuild" else "rwpp.planning.selectBlueprint"),
+                    size = 44.dp,
+                    forceHover = selecting,
+                    accentColor = if (selecting) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                )
+                AeroIconButton(
+                    rememberVectorPainter(Icons.Default.Delete), BuildingPlanningController::beginReclaimSelection,
+                    contentDescription = readI18n("rwpp.planning.reclaim"), size = 44.dp,
+                )
+            }
             if (placing) Text(
                 readI18n("rwpp.planning.buildingCount", state.blueprint.size),
                 color = MaterialTheme.colorScheme.onSurface,

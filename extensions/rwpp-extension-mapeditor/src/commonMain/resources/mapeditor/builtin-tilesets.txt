@@ -1,0 +1,220 @@
+# Rusted Warfare built-in tilesets (paths relative to assets/tilesets). Generated from the game assets.
+tsx:decoration.tsx
+tsx:misc.tsx
+tsx:ridges/Dirt Dirt - Ridge.tsx
+tsx:ridges/Dirt ShalowWater - Ridge.tsx
+tsx:ridges/Ice Ice - Flat.tsx
+tsx:ridges/Ice ShallowWater - Broken.tsx
+tsx:ridges/Ice ShallowWater - Ridge.tsx
+tsx:ridges/LongGrass Dirt - Flat.tsx
+tsx:ridges/LongGrass Dirt - Ridge.tsx
+tsx:ridges/LongGrass LongGrass - Hill.tsx
+tsx:ridges/LongGrass LongGrass - Ridge.tsx
+tsx:ridges/LongGrass ShallowWater - Flat.tsx
+tsx:ridges/LongGrass ShallowWater - Ridge.tsx
+tsx:ridges/LongGrass ShortGrass - Flat.tsx
+tsx:ridges/Mountain Dirt - Flat.tsx
+tsx:ridges/Mountain Dirt - Ridge.tsx
+tsx:ridges/Mountain LongGrass - Flat.tsx
+tsx:ridges/Mountain Mountain - Hill.tsx
+tsx:ridges/Mountain Mountain - Ridge.tsx
+tsx:ridges/Mountain Nothing - Flat.tsx
+tsx:ridges/Mountain Nothing - Ridge.tsx
+tsx:ridges/Mountain Sand - Flat.tsx
+tsx:ridges/Mountain Sand - Ridge.tsx
+tsx:ridges/Mountain ShallowWater - Flat.tsx
+tsx:ridges/Mountain ShallowWater - Ridge.tsx
+tsx:ridges/Mountain Snow - Flat.tsx
+tsx:ridges/Mountain Stone - Flat.tsx
+tsx:ridges/Mountain Stone - Ridge.tsx
+tsx:ridges/Nothing Dust - Flat.tsx
+tsx:ridges/Nothing Road - Flat.tsx
+tsx:ridges/Nothing Sand - Flat.tsx
+tsx:ridges/Sand Dirt - Flat.tsx
+tsx:ridges/Sand Dirt - Ridge.tsx
+tsx:ridges/Sand LandGrass - Flat.tsx
+tsx:ridges/Sand Nothing - Flat - 2.tsx
+tsx:ridges/Sand Nothing - Flat.tsx
+tsx:ridges/Sand Sand - Hill.tsx
+tsx:ridges/Sand Sand - Ridge.tsx
+tsx:ridges/Sand ShallowWater - Flat.tsx
+tsx:ridges/Sand ShallowWater - Ridge.tsx
+tsx:ridges/ShallowWater Water - Flat.tsx
+tsx:ridges/Snow Dirt - Flat.tsx
+tsx:ridges/Snow Dirt - Ridge.tsx
+tsx:ridges/Snow Ice - Ridge.tsx
+tsx:ridges/Snow Snow - Hill.tsx
+tsx:ridges/Snow Snow - ridge.tsx
+tsx:ridges/Stone Lava - Ridge.tsx
+tsx:ridges/Stone Sand - Flat.tsx
+tsx:ridges/Stone ShallowWater - ridge.tsx
+tsx:ridges/Stone Snow - ridge.tsx
+tsx:ridges/Stone Stone - Ridge.tsx
+tsx:ridges/Water DeepWater - Flat.tsx
+tsx:terrain/Deep Water.tsx
+tsx:terrain/Dirt.tsx
+tsx:terrain/Dirt_Details.tsx
+tsx:terrain/Dust.tsx
+tsx:terrain/Ice.tsx
+tsx:terrain/Lava.tsx
+tsx:terrain/Long Grass.tsx
+tsx:terrain/Mountain.tsx
+tsx:terrain/Sand.tsx
+tsx:terrain/Shallow Water.tsx
+tsx:terrain/Short Grass.tsx
+tsx:terrain/Snow.tsx
+tsx:terrain/Stone.tsx
+tsx:terrain/Water.tsx
+tsx:units.tsx
+img:bridge.png
+img:decoration.png
+img:deepwater.png
+img:dirt.png
+img:dirt_details.png
+img:dirt2dirt_flat.png
+img:dirt2dirt_ridge.png
+img:dirt2dirt_ridge_old.png
+img:dirt2ice_ridge.png
+img:dirt2lava_ridge.png
+img:dirt2longgrass_flat.png
+img:dirt2longgrass_ridge.png
+img:dirt2mountain_ridge.png
+img:dirt2sand_flat.png
+img:dirt2sand_ridge.png
+img:dirt2shallowwater_ridge.png
+img:dirt2snow_flat.png
+img:dirt2snow_ridge.png
+img:dirt2stone_ridge.png
+img:dust.png
+img:fauna.png
+img:fauna_dark.png
+img:fauna_highland.png
+img:ice.png
+img:ice2dirt_flat.png
+img:ice2ice_flat.png
+img:ice2longgrass_flat.png
+img:ice2nothing_ridge.png
+img:ice2sand_flat.png
+img:ice2shallowwater_broken.png
+img:ice2shallowwater_ridge.png
+img:ice2snow_flat.png
+img:lava.png
+img:lava2dirt_flat.png
+img:lava2longgrass_flat.png
+img:lava2sand_flat.png
+img:lava2snow_flat.png
+img:longgrass.png
+img:longgrass2dirt_flat.png
+img:longgrass2dirt_ridge.png
+img:longgrass2ice_flat.png
+img:longgrass2ice_ridge.png
+img:longgrass2lava_flat.png
+img:longgrass2lava_ridge.png
+img:longgrass2longgrass_flat.png
+img:longgrass2longgrass_hill.png
+img:longgrass2longgrass_ridge.png
+img:longgrass2mountain_flat.png
+img:longgrass2mountain_ridge.png
+img:longgrass2sand_flat.png
+img:longgrass2sand_ridge.png
+img:longgrass2shallowwater_flat.png
+img:longgrass2shallowwater_ridge.png
+img:longgrass2shortgrass_flat.png
+img:longgrass2snow_flat.png
+img:longgrass2snow_ridge.png
+img:longgrass2stone_flat.png
+img:longgrass2stone_ridge.png
+img:longrass2darkgrass_flat.png
+img:misc.png
+img:mountain.png
+img:mountain2dirt_flat.png
+img:mountain2dirt_ridge.png
+img:mountain2highland_flat.png
+img:mountain2ice_flat.png
+img:mountain2ice_ridge.png
+img:mountain2lava_flat.png
+img:mountain2lava_ridge.png
+img:mountain2longgrass_flat.png
+img:mountain2longgrass_ridge.png
+img:mountain2mountain_flat.png
+img:mountain2mountain_hill.png
+img:mountain2mountain_ridge.png
+img:mountain2nothing_flat.png
+img:mountain2nothing_ridge.png
+img:mountain2sand_flat.png
+img:mountain2sand_ridge.png
+img:mountain2shallowwater_flat.png
+img:mountain2shallowwater_ridge.png
+img:mountain2snow_flat.png
+img:mountain2snow_ridge.png
+img:mountain2stone_flat.png
+img:mountain2stone_ridge.png
+img:nothing2dust_flat.png
+img:nothing2road_flat.png
+img:nothing2sand_flat.png
+img:sand.png
+img:sand_dark.png
+img:sand2.png
+img:sand2darksand_flat.png
+img:sand2darksand_ridge.png
+img:sand2dirt_flat.png
+img:sand2dirt_ridge.png
+img:sand2ice_flat.png
+img:sand2ice_ridge.png
+img:sand2lava_flat.png
+img:sand2lava_ridge.png
+img:sand2longgrass_flat.png
+img:sand2longgrass_ridge.png
+img:sand2mountain_flat.png
+img:sand2mountain_ridge.png
+img:sand2nothing_flat.png
+img:sand2sand_flat.png
+img:sand2sand_hill.png
+img:sand2sand_ridge.png
+img:sand2shallowwater_flat.png
+img:sand2shallowwater_ridge.png
+img:sand2snow_flat.png
+img:sand2snow_ridge.png
+img:sand2stone_flat.png
+img:sand2stone_ridge.png
+img:shallowwater.png
+img:shallowwater2dirt_flat.png
+img:shallowwater2longgrass_flat.png
+img:shallowwater2sand_flat.png
+img:shallowwater2snow_flat.png
+img:shallowwater2water_flat.png
+img:shortgrass.png
+img:snow.png
+img:snow2dirt_flat.png
+img:snow2dirt_ridge.png
+img:snow2ice_ridge.png
+img:snow2lava_ridge.png
+img:snow2longgrass_flat.png
+img:snow2longgrass_ridge.png
+img:snow2mountain_ridge.png
+img:snow2sand_flat.png
+img:snow2sand_ridge.png
+img:snow2shallowwater_ridge.png
+img:snow2snow_flat.png
+img:snow2snow_hill.png
+img:snow2snow_ridge.png
+img:snow2stone_ridge.png
+img:stone.png
+img:stone2dirt_flat.png
+img:stone2dirt_ridge.png
+img:stone2ice_ridge.png
+img:stone2lava.png
+img:stone2lava_ridge.png
+img:stone2longgrass_flat.png
+img:stone2longgrass_ridge.png
+img:stone2mountain_ridge.png
+img:stone2sand_flat.png
+img:stone2sand_ridge.png
+img:stone2shallowwater_ridge.png
+img:stone2snow.png
+img:stone2snow_flat.png
+img:stone2snow_ridge.png
+img:stone2stone_ridge.png
+img:units.png
+img:water.png
+img:water2deepwater_flat.png

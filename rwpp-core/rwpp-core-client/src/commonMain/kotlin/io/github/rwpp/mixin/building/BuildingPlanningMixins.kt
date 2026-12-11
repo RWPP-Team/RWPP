@@ -122,3 +122,36 @@ object BuildingPlanningIndependentInputMixin {
     fun previewDragDoesNotPanCamera(value: Boolean): Boolean =
         value && !BuildingPlanningController.suppressNativeTouchPlacementPan()
 }
+
+/**
+ * MDT-style planning placement keeps the active building armed and queues consecutive
+ * rectangular batches without deselecting builders on submit or right-click cancel.
+ */
+@AsmMixin("com/corrodinggames/rts/gameFramework/gui/InterfaceEngine", priority = 1050)
+object BuildingPlanningRectPlacementMixin {
+    private const val IS_SHIFT_DOWN =
+        "com/corrodinggames/rts/gameFramework/gui/InterfaceEngine.isShiftKeyDown(Lcom/corrodinggames/rts/gameFramework/GameEngine;)Z"
+    private const val CLEAR_UNIT_SELECTION =
+        "com/corrodinggames/rts/gameFramework/gui/InterfaceEngine.clearUnitSelection()V"
+
+    @ModifyExpressionValue(
+        method = HANDLE_BUILDING_PLACEMENT,
+        ordinal = 0,
+        at = At(InjectionPoint.INVOKE, target = IS_SHIFT_DOWN),
+        require = 1,
+    )
+    fun keepPlanningBuildingArmed(shiftDown: Boolean): Boolean =
+        shiftDown || BuildingPlanningController.isRectBuildActive()
+
+    @WrapOperation(
+        method = HANDLE_BUILDING_PLACEMENT,
+        ordinal = -1,
+        at = At(InjectionPoint.INVOKE, target = CLEAR_UNIT_SELECTION),
+        require = 2,
+    )
+    fun keepBuildersSelectedInPlanningMode(self: Any, original: Operation<kotlin.Unit>) {
+        if (!BuildingPlanningController.isRectBuildActive()) {
+            original.call(self)
+        }
+    }
+}

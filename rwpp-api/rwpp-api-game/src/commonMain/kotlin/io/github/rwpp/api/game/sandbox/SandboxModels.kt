@@ -196,4 +196,5 @@ data class SandboxEditorState(
     val allAiFrozen: Boolean,
     val activePlayerTeamId: Int,
     val hasTrackedTerrainEdits: Boolean,
+    val hasUnitDataEdits: Boolean = false,
 )

@@ -16,6 +16,10 @@ interface NativePaintFlagsAccess {
 }
 
 /** Desktop's Android compatibility Paint has a no-op setFilterBitmap; bridge its real flag storage. */
+actual fun copyNativePaint(target: Paint, source: Paint) {
+    if (target !== source) target.set(source)
+}
+
 actual fun enableNativePaintFiltering(paint: Paint) {
     val access = paint as? NativePaintFlagsAccess
     if (access != null) {

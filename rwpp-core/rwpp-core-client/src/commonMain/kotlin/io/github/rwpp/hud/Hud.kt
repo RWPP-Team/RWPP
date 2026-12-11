@@ -217,9 +217,13 @@ private fun hudComponentDisplayName(id: String, fallback: String): String = when
     "chat" -> readI18n("rwpp.hud.component.chat")
     "events" -> readI18n("rwpp.hud.component.events")
     "touch_selection_controls" -> readI18n("rwpp.hud.component.touchControls")
+    io.github.rwpp.game.hud.TOUCH_ZOOM_BUTTON_HUD_ID -> readI18n("rwpp.hud.component.touchZoom")
+    io.github.rwpp.game.hud.TOUCH_PROMPT_CONFIRM_HUD_ID -> readI18n("rwpp.hud.component.touchPromptConfirm")
+    io.github.rwpp.game.hud.TOUCH_PROMPT_CANCEL_HUD_ID -> readI18n("rwpp.hud.component.touchPromptCancel")
+    io.github.rwpp.game.hud.TOUCH_PROMPT_REPEAT_HUD_ID -> readI18n("rwpp.hud.component.touchPromptRepeat")
     "hud_console_vertical" -> readI18n("rwpp.hud.component.commandConsole")
     "replay_controls" -> readI18n("rwpp.replay.controls")
-    else -> fallback
+    else -> io.github.rwpp.ui.TouchQuickButton.byHudId[id]?.let { readI18n(it.displayNameKey) } ?: fallback
 }
 
 @Composable

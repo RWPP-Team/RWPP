@@ -1,17 +1,26 @@
 package io.github.rwpp.ui
 
 import androidx.compose.ui.graphics.toArgb
+import com.corrodinggames.rts.game.Team
+import com.corrodinggames.rts.game.units.UnitTypeInterface
+import com.corrodinggames.rts.game.units.custom.CustomUnitMetadata
 import com.corrodinggames.rts.gameFramework.GameEngine
+import io.github.rwpp.api.game.Game
 import io.github.rwpp.api.ui.coil.CoilFallbackImages
 import io.github.rwpp.api.ui.core.AeroThemeState
 import io.github.rwpp.api.ui.core.AeroUiSettings
+import io.github.rwpp.api.ui.core.ExtensionFileBridge
+import io.github.rwpp.api.ui.core.RenderThreadBridge
 import io.github.rwpp.api.ui.core.UiSounds
+import io.github.rwpp.api.ui.core.UnitTypeIconBridge
 import io.github.rwpp.api.ui.hud.HudFrameHooks
 import io.github.rwpp.AppContext
 import io.github.rwpp.appKoin
 import io.github.rwpp.config.Settings
 import io.github.rwpp.generated.Res
+import io.github.rwpp.graphics.ActionImages
 import io.github.rwpp.sound.Sounds
+import java.io.ByteArrayInputStream
 
 internal fun installUiApiBridges() {
     UiSounds.hover = Sounds.hover
@@ -46,7 +55,49 @@ internal fun installUiApiBridges() {
         runCatching { appKoin.get<Settings>() }.getOrNull()?.selectedTheme = themeId
         runCatching { appKoin.get<io.github.rwpp.api.config.ConfigIO>().saveAllConfig() }
     }
+    UnitTypeIconBridge.loadUnitTypeIcon = ::loadExtensionUnitTypeIcon
+    ExtensionFileBridge.openDocument = { onSelected ->
+        runCatching { appKoin.get<AppContext>().openFileChooser(onSelected) }
+    }
+    ExtensionFileBridge.releaseImportedDocument = { file ->
+        runCatching { appKoin.get<AppContext>().releasePickerFile(file) }
+    }
+    ExtensionFileBridge.exportDocument = { suggestedName, bytes, onResult ->
+        val ctx = runCatching { appKoin.get<AppContext>() }.getOrNull()
+        if (ctx == null) {
+            onResult(Result.failure(IllegalStateException("AppContext is unavailable")))
+        } else {
+            ctx.shareFile(suggestedName, "", { ByteArrayInputStream(bytes) }, onResult)
+        }
+    }
+    RenderThreadBridge.runOnRenderThread = ::runOnPlatformRenderThread
     syncUiApiSettings()
+}
+
+private fun loadExtensionUnitTypeIcon(internalName: String, teamId: Int): androidx.compose.ui.graphics.ImageBitmap? {
+    val type = resolveLoadedUnitType(internalName) ?: return null
+    val team = runCatching {
+        if (teamId >= 0) Team.getTeam(teamId) else Team.grayTeam
+    }.getOrNull() ?: Team.grayTeam
+    return runCatching { ActionImages.loadUnitType(type, team, visible = true) }.getOrNull()
+}
+
+private fun resolveLoadedUnitType(internalName: String): UnitTypeInterface? {
+    val needle = internalName.trim()
+    if (needle.isEmpty()) return null
+    runCatching { appKoin.get<Game>().getAllUnitTypes() }.getOrDefault(emptyList())
+        .firstOrNull { runCatching { it.internalName.equals(needle, true) }.getOrDefault(false) }
+        ?.let { return it }
+    return runCatching {
+        val active = CustomUnitMetadata.activeCustomUnits
+        val backing = active.toArray()
+        val count = active.size.coerceIn(0, backing.size)
+        for (i in 0 until count) {
+            val meta = backing[i] as? CustomUnitMetadata ?: continue
+            if (meta.internalName.equals(needle, true)) return@runCatching meta
+        }
+        null
+    }.getOrNull()
 }
 
 internal fun syncUiApiSettings() {
@@ -58,3 +109,5 @@ internal fun syncUiApiSettings() {
 }
 
 internal expect fun requestClientTouchPauseMenu()
+
+internal expect fun runOnPlatformRenderThread(action: () -> Unit)

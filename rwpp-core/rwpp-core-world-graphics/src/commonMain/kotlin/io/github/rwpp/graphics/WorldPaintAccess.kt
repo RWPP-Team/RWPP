@@ -23,7 +23,7 @@ object WorldFilteredPaints {
         val slot = pool.depth++
         if (slot == pool.paints.size) pool.paints.add(Paint())
         val copy = pool.paints[slot]
-        if (original == null) copy.reset() else copy.set(original)
+        if (original == null) copy.reset() else copyNativePaint(copy, original)
         configure(copy)
         return try {
             block(copy)
@@ -33,6 +33,7 @@ object WorldFilteredPaints {
     }
 }
 
+expect fun copyNativePaint(target: Paint, source: Paint)
 expect fun enableNativePaintFiltering(paint: Paint)
 fun invokeNativeWorld(engine: Any, canvas: Any?, frameDelta: Float) =
     (engine as NativeWorldAccess).rwppDrawWorld(canvas as CanvasLike?, frameDelta)

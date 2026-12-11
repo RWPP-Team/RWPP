@@ -97,6 +97,40 @@ class WorldShaderParityTest : DesktopComposeGraphicsTest() {
     }
 
     @Test
+    fun darkSmokePixelsNextToBrightFireNeverAmplifyIntoRainbowHues() {
+        val pixels = IntArray(w * h) { i ->
+            val x = i % w
+            val y = i / w
+            // Bright fire cluster right next to near-black smoke pixels with 1-LSB channel residuals.
+            if (x in 24..36 && y in 24..36) {
+                -0x1000000 or (255 shl 16) or (240 shl 8) or 190
+            } else if (x in 37..48 && y in 24..36) {
+                when ((x + y) % 4) {
+                    0 -> -0x1000000 or (1 shl 16)
+                    1 -> -0x1000000 or (1 shl 8)
+                    2 -> -0x1000000 or 1
+                    else -> -0x1000000
+                }
+            } else {
+                -0x1000000 or (50 shl 16) or (65 shl 8) or 45
+            }
+        }
+        val androidInputs = inputs("post", pixels, android = true)
+        val out = renderSkia(WorldCanvasShaderSources.POST, androidInputs, separate = true)
+        for (y in 26..34) for (x in 38..44) {
+            val c = out[y * w + x]
+            val r = (c ushr 16) and 255
+            val g = (c ushr 8) and 255
+            val b = c and 255
+            val chroma = maxOf(r, g, b) - minOf(r, g, b)
+            assertTrue(
+                chroma <= 6 && maxOf(r, g, b) <= 45,
+                "Near-black smoke pixel at ($x,$y) must stay dark & neutral near bright fire, got rgb=($r,$g,$b)",
+            )
+        }
+    }
+
+    @Test
     fun terrainWaterShadowsSpritesAndFullScenePostMatchAcrossDialects() {
         val native = Path.of("D:/steam/steamapps/common/Rusted Warfare")
         Assume.assumeTrue("LWJGL native library is required", java.nio.file.Files.exists(native.resolve("lwjgl64.dll")))

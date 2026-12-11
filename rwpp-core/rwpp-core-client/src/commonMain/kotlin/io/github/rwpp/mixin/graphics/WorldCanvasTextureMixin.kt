@@ -67,7 +67,7 @@ object WorldCanvasTextureMixin {
         val ringColor = UnitAppearanceRenderBridge.selectionRingColor()
         if (ringColor == null && NativeObjectOpacity.current() >= 1f) return original
         return shapePaint.get()!!.also { copy ->
-            copy.set(original)
+            copyNativePaint(copy, original)
             ringColor?.let(copy::setColor)
             NativeObjectOpacity.adjust(copy)
         }

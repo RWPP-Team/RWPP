@@ -7,7 +7,14 @@
 
 package io.github.rwpp.ui
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import com.corrodinggames.rts.game.units.UnitTypeInterface
+import com.corrodinggames.rts.game.units.actions.EditorActionButton
+import com.corrodinggames.rts.game.units.actions.SpecialAction
 import io.github.rwpp.api.game.sandbox.SandboxUnitField
+import io.github.rwpp.api.ui.aero.AeroFocusTracker
+import io.github.rwpp.game.hud.hudActionLabelForUnit
 import io.github.rwpp.game.sandbox.SandboxUnitDataField
 import io.github.rwpp.game.sandbox.toApiField
 import io.github.rwpp.game.sandbox.toInternalField
@@ -50,5 +57,39 @@ class SandboxEditorApiBindingTest {
         assertEquals("ok", outerResult)
         assertEquals(listOf("warn-1", "warn-2"), outerWarnings)
         assertFalse(SandboxModReloadMixin.captureAlert("after"))
+    }
+
+    @Test
+    fun editorActionButtonUsesDynamicDisplayNameWithCount() {
+        var aiFrozen = false
+        val action = object : EditorActionButton("freezeAllAI_test") {
+            override fun getDisplayDescription(): String = "Freeze all AI"
+            override fun getDisplayName(): String = "Freeze AI"
+            override fun getDisplayNameWithCount(): String = if (aiFrozen) "Unfreeze AIs" else "Freeze AI"
+            override fun getUnitType(): UnitTypeInterface? = null
+            override fun compareTo(other: Any?): Int = 0
+        }
+        assertEquals("Freeze AI", hudActionLabelForUnit(action, null))
+        aiFrozen = true
+        assertEquals("Unfreeze AIs", hudActionLabelForUnit(action, null))
+        aiFrozen = false
+        assertEquals("Freeze AI", hudActionLabelForUnit(action, null))
+    }
+
+    @Test
+    fun aeroFocusTrackerTracksBoundsAndClearsOnBlur() {
+        val tracker = AeroFocusTracker()
+        val token = Any()
+        assertFalse(tracker.hasActiveFocus())
+        tracker.onFocused(token, Rect(10f, 20f, 110f, 60f))
+        assertTrue(tracker.hasActiveFocus())
+        assertTrue(tracker.containsRootPoint(Offset(50f, 40f)))
+        assertFalse(tracker.containsRootPoint(Offset(200f, 40f)))
+        tracker.updateBounds(token, Rect(100f, 20f, 200f, 60f))
+        assertTrue(tracker.containsRootPoint(Offset(150f, 40f)))
+        assertFalse(tracker.containsRootPoint(Offset(50f, 40f)))
+        tracker.onBlurred(token)
+        assertFalse(tracker.hasActiveFocus())
+        assertFalse(tracker.containsRootPoint(Offset(150f, 40f)))
     }
 }

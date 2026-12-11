@@ -9,6 +9,9 @@ package io.github.rwpp.logic.hud
 
 import io.github.rwpp.config.HudComponentData
 import io.github.rwpp.config.HudComponentDataList
+import io.github.rwpp.game.hud.NATIVE_TOUCH_CONTROL_HUD_IDS
+import io.github.rwpp.ui.LEGACY_TOUCH_SELECTION_CONTROLS_HUD_ID
+import io.github.rwpp.ui.TouchQuickButton
 import kotlin.math.abs
 
 internal const val REPLAY_CONTROLS_HUD_ID = "replay_controls"
@@ -36,7 +39,12 @@ private val previousDefaultAnchors = mapOf(
     "observer_statistics" to (0.70f to 0.16f),
 )
 
-private val separatelySeededHudIds = setOf("sandbox_editor", "survival_wave", "touch_selection_controls", REPLAY_CONTROLS_HUD_ID)
+private val separatelySeededHudIds = setOf(
+    "sandbox_editor",
+    "survival_wave",
+    LEGACY_TOUCH_SELECTION_CONTROLS_HUD_ID,
+    REPLAY_CONTROLS_HUD_ID,
+) + TouchQuickButton.allHudIds + NATIVE_TOUCH_CONTROL_HUD_IDS
 private val consoleAndStatusAnchors = mapOf("hud_console_vertical" to (1f to 0f), "telemetry" to (1f to 0f))
 private val messageHudAnchors = consoleAndStatusAnchors + previousDefaultAnchors.filterKeys { it == "chat" || it == "events" }
 

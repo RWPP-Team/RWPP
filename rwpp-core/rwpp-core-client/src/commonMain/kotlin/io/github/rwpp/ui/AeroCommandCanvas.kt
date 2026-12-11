@@ -636,7 +636,8 @@ private class HudActionCallbacks(
 
     fun label(price: Int, nowNanos: Long): String {
         val priceChanged = price != cachedPrice
-        val sampleDue = hudActionLabelSampleDue(lastNameSampleAtNanos, nowNanos)
+        val isEditorToggle = action is com.corrodinggames.rts.game.units.actions.EditorActionButton
+        val sampleDue = isEditorToggle || hudActionLabelSampleDue(lastNameSampleAtNanos, nowNanos)
         if (priceChanged || sampleDue) {
             val owner = source()
             val displayName = if (action.actionType == ActionType.infoOnly) action.displayNameWithCount

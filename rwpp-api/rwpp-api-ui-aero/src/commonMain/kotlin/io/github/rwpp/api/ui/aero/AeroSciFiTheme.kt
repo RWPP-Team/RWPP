@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -179,63 +180,65 @@ fun AeroPanel(
     val borderBrush = panelStyle.borderBrush?.invoke(borderColor)
     val animationsEnabled = AeroUiSettings.animationsEnabled
 
-    Box(
-        modifier = modifier
-            .clip(shape)
-            .background(Brush.verticalGradient(colors = listOf(topColor, bottomColor)))
-            .then(
-                if (panelStyle.backgroundPainter != null) {
-                    Modifier.drawBehind {
-                        panelStyle.backgroundPainter?.invoke(
-                            this,
-                            ThemePanelDrawContext(
-                                borderColor = borderColor,
-                                accentColor = colors.primary,
-                                secondaryColor = colors.secondary,
-                                tertiaryColor = colors.tertiary,
-                                surfaceColor = colors.surface,
-                                alpha = bottomAlpha,
-                                timeSeconds = if (panelStyle.animated && animationsEnabled) clock.timeSeconds else 0f,
-                                animationsEnabled = animationsEnabled,
+    CompositionLocalProvider(LocalContentColor provides colors.onSurface) {
+        Box(
+            modifier = modifier
+                .clip(shape)
+                .background(Brush.verticalGradient(colors = listOf(topColor, bottomColor)))
+                .then(
+                    if (panelStyle.backgroundPainter != null) {
+                        Modifier.drawBehind {
+                            panelStyle.backgroundPainter?.invoke(
+                                this,
+                                ThemePanelDrawContext(
+                                    borderColor = borderColor,
+                                    accentColor = colors.primary,
+                                    secondaryColor = colors.secondary,
+                                    tertiaryColor = colors.tertiary,
+                                    surfaceColor = colors.surface,
+                                    alpha = bottomAlpha,
+                                    timeSeconds = if (panelStyle.animated && animationsEnabled) clock.timeSeconds else 0f,
+                                    animationsEnabled = animationsEnabled,
+                                )
                             )
-                        )
+                        }
+                    } else {
+                        Modifier
                     }
-                } else {
-                    Modifier
-                }
-            )
-            .then(
-                if (borderBrush != null) {
-                    Modifier.border(panelStyle.borderWidth, borderBrush, shape)
-                } else {
-                    Modifier.border(panelStyle.borderWidth, borderColor, shape)
-                }
-            )
-            .then(
-                if (panelStyle.foregroundPainter != null) {
-                    Modifier.drawWithContent {
-                        drawContent()
-                        panelStyle.foregroundPainter?.invoke(
-                            this,
-                            ThemePanelDrawContext(
-                                borderColor = borderColor,
-                                accentColor = colors.primary,
-                                secondaryColor = colors.secondary,
-                                tertiaryColor = colors.tertiary,
-                                surfaceColor = colors.surface,
-                                alpha = bottomAlpha,
-                                timeSeconds = if (panelStyle.animated && animationsEnabled) clock.timeSeconds else 0f,
-                                animationsEnabled = animationsEnabled,
+                )
+                .then(
+                    if (borderBrush != null) {
+                        Modifier.border(panelStyle.borderWidth, borderBrush, shape)
+                    } else {
+                        Modifier.border(panelStyle.borderWidth, borderColor, shape)
+                    }
+                )
+                .then(
+                    if (panelStyle.foregroundPainter != null) {
+                        Modifier.drawWithContent {
+                            drawContent()
+                            panelStyle.foregroundPainter?.invoke(
+                                this,
+                                ThemePanelDrawContext(
+                                    borderColor = borderColor,
+                                    accentColor = colors.primary,
+                                    secondaryColor = colors.secondary,
+                                    tertiaryColor = colors.tertiary,
+                                    surfaceColor = colors.surface,
+                                    alpha = bottomAlpha,
+                                    timeSeconds = if (panelStyle.animated && animationsEnabled) clock.timeSeconds else 0f,
+                                    animationsEnabled = animationsEnabled,
+                                )
                             )
-                        )
+                        }
+                    } else {
+                        Modifier
                     }
-                } else {
-                    Modifier
-                }
-            )
-            .padding(1.dp),
-        content = content
-    )
+                )
+                .padding(1.dp),
+            content = content
+        )
+    }
 }
 
 @Composable
@@ -1320,10 +1323,13 @@ fun AeroTextField(
             }
         }
 
+        val focusRegistration = rememberAeroFocusRegistration(isFocused)
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(38.dp),
+                .height(38.dp)
+                .then(focusRegistration),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

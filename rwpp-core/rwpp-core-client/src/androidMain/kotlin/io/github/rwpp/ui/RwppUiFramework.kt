@@ -88,6 +88,10 @@ internal actual fun requestClientTouchPauseMenu() {
     nativePauseMenuHandler.post { showAndroidAeroPauseMenu() }
 }
 
+internal actual fun runOnPlatformRenderThread(action: () -> Unit) {
+    if (Looper.myLooper() == Looper.getMainLooper()) action() else nativePauseMenuHandler.post(action)
+}
+
 /** Android services that need the host handle after the framework entry point returns. */
 internal object AndroidUiRuntime {
     private val lock = Any()

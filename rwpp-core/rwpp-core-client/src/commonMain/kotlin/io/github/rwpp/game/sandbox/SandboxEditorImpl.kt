@@ -79,7 +79,16 @@ internal class SandboxEditorImpl : SandboxEditor {
         val engine = GameEngine.getInstance()
         val map = engine?.map
         val aiTeams = liveTeams().filterIsInstance<AI>()
-        val allFrozen = aiTeams.isNotEmpty() && aiTeams.all { it.aiUpdatePaused || it.aiDelayTimer > 0f }
+        val editorAiFrozen = (engine?.interfaceEngine as? NativeSandboxTerrainInterfaceAccess)
+            ?.rwppTerrainEditor()
+            ?.takeUnless { it.dead || it.removed }
+            ?.let { (it as? NativeSandboxTerrainTabAccess)?.rwppAiFrozen() }
+            ?: false
+        val allFrozen = if (aiTeams.isNotEmpty()) {
+            aiTeams.all { it.aiUpdatePaused || it.aiDelayTimer > 0f }
+        } else {
+            editorAiFrozen
+        }
         val trackedTerrain = map != null && runCatching {
             val snap = TerrainTilerWriteCapture.snapshotFor(map)
             snap != null && snap.layers.isNotEmpty()
@@ -89,7 +98,7 @@ internal class SandboxEditorImpl : SandboxEditor {
             nativeEditorAllowed = engine != null && sandboxNativeEditorActionsAllowed(engine),
             debugEditorMode = engine?.debugEditorMode == true,
             forceBuildEnabled = forceBuildEnabled,
-            paused = engine?.isGamePaused() == true,
+            paused = engine?.isGamePaused() == true || engine?.gameSpeed == 0f,
             gameSpeed = engine?.gameSpeed ?: 1f,
             fogOfWarEnabled = map?.fogOfWarEnabled == true,
             fogRevealedAll = map?.fogRevealedAll == true,
@@ -99,6 +108,7 @@ internal class SandboxEditorImpl : SandboxEditor {
             allAiFrozen = allFrozen,
             activePlayerTeamId = engine?.playerTeam?.teamId ?: -1,
             hasTrackedTerrainEdits = trackedTerrain,
+            hasUnitDataEdits = hasSandboxUnitDataEdits(map),
         )
     }
 
@@ -114,6 +124,12 @@ internal class SandboxEditorImpl : SandboxEditor {
     override suspend fun setPaused(paused: Boolean): Boolean = withContext(GameMainDispatcher) {
         val engine = GameEngine.getInstance() ?: return@withContext false
         if (!sandboxNativeEditorActionsAllowed(engine)) return@withContext false
+        if (sandboxUnitDataUiAllowed(engine)) {
+            engine.gameSpeed = if (paused) 0f else 1f
+            if (!paused && engine.gamePaused) engine.gamePaused = false
+            InterfaceEngine.markUiDirty()
+            return@withContext true
+        }
         val room = runCatching { appKoin.get<Game>().gameRoom }.getOrNull()
         if (room != null) {
             room.pauseOrResumeGame(paused)
@@ -479,6 +495,7 @@ internal class SandboxEditorImpl : SandboxEditor {
             command.systemActionId = SANDBOX_ATTACH_EXISTING_ACTION
             command.changeStepRate = 0f
             command.PENDING_systemCommandFloat = slotPayload
+            markSandboxUnitDataEdited(engine.map)
             true
         }
 
@@ -503,6 +520,7 @@ internal class SandboxEditorImpl : SandboxEditor {
             command.systemActionId = SANDBOX_ATTACH_SPAWN_ACTION
             command.changeStepRate = 0f
             command.PENDING_systemCommandFloat = slotPayload
+            markSandboxUnitDataEdited(engine.map)
             true
         }
 
@@ -521,6 +539,7 @@ internal class SandboxEditorImpl : SandboxEditor {
         command.systemActionId = SANDBOX_DETACH_ACTION
         command.changeStepRate = 0f
         command.PENDING_systemCommandFloat = 0f
+        markSandboxUnitDataEdited(engine.map)
         true
     }
 
@@ -541,6 +560,7 @@ internal class SandboxEditorImpl : SandboxEditor {
         command.systemActionId = SANDBOX_DETACH_SLOT_ACTION
         command.changeStepRate = 0f
         command.PENDING_systemCommandFloat = slotPayload
+        markSandboxUnitDataEdited(engine.map)
         true
     }
 
@@ -599,8 +619,9 @@ internal class SandboxEditorImpl : SandboxEditor {
         val engine = GameEngine.getInstance() ?: return@withContext false
         if (!sandboxUnitDataUiAllowed(engine)) return@withContext false
         val ai = safeTeam(teamId) as? AI ?: return@withContext false
-        ai.aiUpdatePaused = frozen
-        ai.aiDelayTimer = if (frozen) 10_800f else 0f
+        if (!frozen) ai.aiUpdatePaused = false
+        ai.aiDelayTimer = if (frozen) Float.MAX_VALUE else 0f
+        InterfaceEngine.markUiDirty()
         true
     }
 
@@ -609,10 +630,23 @@ internal class SandboxEditorImpl : SandboxEditor {
         if (!sandboxUnitDataUiAllowed(engine)) return@withContext false
         val ais = liveTeams().filterIsInstance<AI>()
         for (ai in ais) {
-            ai.aiUpdatePaused = frozen
-            ai.aiDelayTimer = if (frozen) 10_800f else 0f
+            if (!frozen) ai.aiUpdatePaused = false
+            ai.aiDelayTimer = if (frozen) Float.MAX_VALUE else 0f
         }
-        ais.isNotEmpty()
+        val ui = engine.interfaceEngine
+        val access = ui as NativeSandboxTerrainInterfaceAccess
+        val editor = access.rwppTerrainEditor()?.takeUnless { it.dead || it.removed }
+            ?: if (engine.debugEditorMode) {
+                EditorUnit(false).also {
+                    it.setTeamDirect(engine.playerTeam)
+                    access.rwppSetTerrainEditor(it)
+                }
+            } else {
+                null
+            }
+        (editor as? NativeSandboxTerrainTabAccess)?.rwppSetAiFrozen(frozen)
+        InterfaceEngine.markUiDirty()
+        ais.isNotEmpty() || editor != null
     }
 
     override suspend fun openTerrainEditor(): Boolean = withContext(GameMainDispatcher) {
@@ -670,6 +704,25 @@ internal class SandboxEditorImpl : SandboxEditor {
             val out = ByteArrayOutputStream(sourceTmx.size.coerceAtLeast(4096))
             writeSandboxMapWithTerrain(map, ByteArrayInputStream(sourceTmx), out)
             out.toByteArray()
+        }
+    }
+
+    override suspend fun saveGameAsRwSave(saveName: String): Result<String> = withContext(GameMainDispatcher) {
+        runCatching {
+            val engine = checkNotNull(GameEngine.getInstance()) { "GameEngine is unavailable" }
+            val cleanName = saveName.trim().removeSuffix(".rwsave")
+            require(
+                cleanName.isNotBlank() &&
+                    cleanName.length <= 80 &&
+                    cleanName.none { it.isISOControl() || it in "\\/:*?\"<>|." }
+            ) { "Invalid save name: $saveName" }
+            engine.gameSaver.autoSaveGame(cleanName, false)
+            val savedFile = engine.gameSaver.getSaveFile("$cleanName.rwsave", false)
+            check(savedFile != null && savedFile.length() > 0L) {
+                "Failed to write save file $cleanName.rwsave"
+            }
+            runCatching { appKoin.get<Game>().invalidateMapCatalog() }
+            savedFile.absolutePath
         }
     }
 

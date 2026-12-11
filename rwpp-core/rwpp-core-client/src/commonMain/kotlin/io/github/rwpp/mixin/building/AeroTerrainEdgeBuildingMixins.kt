@@ -50,6 +50,12 @@ private fun placeAlongTerrainEdge(
     val engine = GameEngine.getInstance()
     val periods = connectedMapPeriods(engine)
     val end = periods.imageNear(Offset(endX, endY), placementPointerWorld(engine))
+    if (BuildingPlanningController.isRectBuildActive()) {
+        val ui = self as? com.corrodinggames.rts.gameFramework.gui.InterfaceEngine
+        if (ui != null && PlanningRectBuild.execute(ui, building, startX, startY, end.x, end.y, drawPreview, positions, rangeUnit)) {
+            return
+        }
+    }
     val aligned = if (terrainEdgeBuildingEnabled()) {
         TerrainEdgeBuildAlignment.samples(engine, building, startX, startY, end.x, end.y)
     } else null

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyItemScope
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -281,8 +282,11 @@ fun AnimatedTransitionDialog(
         // Dialogs are read against their own panel, not the battlefield: force an opaque fill so
         // neither the HUD slider nor the designed 85/95% gradient lets terrain or native text show
         // through alert copy.
-        CompositionLocalProvider(LocalPanelAlphaOverride provides 1f) {
-            Box(
+        CompositionLocalProvider(
+            LocalPanelAlphaOverride provides 1f,
+            LocalContentColor provides MaterialTheme.colorScheme.onSurface,
+        ) {
+            AeroAutoClearFocusHost(
                 contentAlignment = contentAlignment,
                 modifier = Modifier.fillMaxSize().padding(12.dp)
             ) {
@@ -374,12 +378,14 @@ fun AnimatedAeroPopup(
                 dismissOnClickOutside = enableDismiss,
             )
         ) {
-            Box(contentAlignment = contentAlignment) {
-                SciFiContentContainer(
-                    visible = animatedVisible,
-                    isDanger = isDanger
-                ) {
-                    content(requestDismiss)
+            CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+                AeroAutoClearFocusHost(contentAlignment = contentAlignment) {
+                    SciFiContentContainer(
+                        visible = animatedVisible,
+                        isDanger = isDanger
+                    ) {
+                        content(requestDismiss)
+                    }
                 }
             }
         }

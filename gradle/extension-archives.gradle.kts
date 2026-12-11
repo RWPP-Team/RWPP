@@ -45,10 +45,15 @@ fun createExtensionRuntimeConfiguration(platform: String, baseName: String) {
     )
     configurations.matching { it.name == baseName }.configureEach {
         runtime.extendsFrom(this)
-        this.attributes.keySet().forEach { key ->
-            @Suppress("UNCHECKED_CAST")
-            runtime.attributes.attribute(key as Attribute<Any>, this.attributes.getAttribute(key)!!)
+        val sourceCfg = this
+        fun syncAttributes() {
+            sourceCfg.attributes.keySet().forEach { key ->
+                @Suppress("UNCHECKED_CAST")
+                runtime.attributes.attribute(key as Attribute<Any>, sourceCfg.attributes.getAttribute(key)!!)
+            }
         }
+        syncAttributes()
+        afterEvaluate { syncAttributes() }
     }
 }
 createExtensionRuntimeConfiguration("jvm", "jvmRuntimeClasspath")
@@ -340,13 +345,13 @@ val androidProgram: TaskProvider<Jar> = tasks.register<Jar>("rwppAndroidProgramJ
     group = "build"
     archiveFileName.set("$extensionName-android-program.jar")
     destinationDirectory.set(layout.buildDirectory.dir("intermediates/extension"))
-    dependsOn("createFullJarRelease")
+    dependsOn("createFullJarRelease", androidRuntimeAars, androidRuntimeJars)
     from({ androidRuntimeJars.files.map { zipTree(it) } }) { include(aoiPathAccessor) }
     from({ androidClasses.get().outputs.files.files.map { zipTree(it) } }) {
         exclude("META-INF/extension.properties", aoiPathAccessor)
     }
-    from({ androidRuntimeJars.files.map { zipTree(it) } }) { exclude("META-INF/extension.properties", aoiPathAccessor) }
     from({ androidRuntimeAars.files.map { zipTree(it) } }) { exclude("META-INF/extension.properties", aoiPathAccessor) }
+    from({ androidRuntimeJars.files.map { zipTree(it) } }) { exclude("META-INF/extension.properties", aoiPathAccessor) }
     from("src/commonMain/resources") { exclude("META-INF/extension.properties") }
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     exclude(

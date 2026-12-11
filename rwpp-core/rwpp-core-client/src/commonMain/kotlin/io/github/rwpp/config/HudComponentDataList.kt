@@ -20,6 +20,7 @@ data class HudComponentDataList(
     var messageDefaultsInitialized: Boolean = false,
     var modeDefaultsInitialized: Boolean = false,
     var touchControlsInitialized: Boolean = false,
+    var touchNativeControlsInitialized: Boolean = false,
     var survivalHudInitialized: Boolean = false,
     var replayControlsInitialized: Boolean = false,
     var diplomacyHudInitialized: Boolean = false,

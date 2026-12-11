@@ -59,10 +59,16 @@ import io.github.rwpp.game.hotkeys.NativeGameHotkeys
 import io.github.rwpp.game.hotkeys.SelectionCameraFollowController
 import io.github.rwpp.game.hud.AdvancedRally
 import io.github.rwpp.game.hud.AeroDamageSignals
+import io.github.rwpp.game.hud.NativeTouchHudLayout
 import io.github.rwpp.game.hud.SurvivalWaveHud
 import io.github.rwpp.game.hud.SurvivalWavePresentation
 import io.github.rwpp.game.hud.SurvivalWaveSampler
+import io.github.rwpp.game.hud.TOUCH_PROMPT_CANCEL_HUD_ID
+import io.github.rwpp.game.hud.TOUCH_PROMPT_CONFIRM_HUD_ID
+import io.github.rwpp.game.hud.TOUCH_PROMPT_REPEAT_HUD_ID
+import io.github.rwpp.game.hud.TOUCH_ZOOM_BUTTON_HUD_ID
 import io.github.rwpp.game.hud.normalizeHudComponents
+import com.corrodinggames.rts.gameFramework.gui.PromptResult
 import io.github.rwpp.game.room.nativePauseMenuOptions
 import io.github.rwpp.hud.*
 import io.github.rwpp.logic.hud.GameUiPauseState
@@ -71,6 +77,7 @@ import io.github.rwpp.logic.hud.NativeHudVisibility
 import io.github.rwpp.logic.hud.defaultHudComponents
 import io.github.rwpp.logic.hud.REPLAY_CONTROLS_HUD_ID
 import io.github.rwpp.api.ui.navigation.LocalScreenNavigator
+import io.github.rwpp.api.ui.navigation.PauseMenuActions
 import io.github.rwpp.api.ui.navigation.Screen
 import io.github.rwpp.sound.Sounds
 import io.github.rwpp.api.ui.aero.*
@@ -93,13 +100,29 @@ class GameScreen : Screen {
             .hudComponentDataList
             .toMutableStateList()
             .also {
-                if (appKoin.get<AppContext>().isAndroid() && !dataListInstance.touchControlsInitialized) {
-                    if (it.none { data -> data.id == "touch_selection_controls" }) {
-                        it.add(HudComponentData("touch_selection_controls", 0f, 0f, relativeX = 0.02f, relativeY = 0.88f))
-                    }
-                    dataListInstance.touchControlsInitialized = true
-                }
                 normalizeHudComponents(it)
+                if (appKoin.get<AppContext>().isAndroid()) {
+                    if (!dataListInstance.touchControlsInitialized) {
+                        val existingIds = it.mapTo(mutableSetOf()) { data -> data.id }
+                        for (quick in defaultTouchQuickButtonComponents()) {
+                            if (quick.id !in existingIds) {
+                                it.add(quick)
+                                existingIds.add(quick.id)
+                            }
+                        }
+                        dataListInstance.touchControlsInitialized = true
+                    }
+                    if (!dataListInstance.touchNativeControlsInitialized) {
+                        val existingIds = it.mapTo(mutableSetOf()) { data -> data.id }
+                        for (nativeControl in defaultTouchNativeControlComponents()) {
+                            if (nativeControl.id !in existingIds) {
+                                it.add(nativeControl)
+                                existingIds.add(nativeControl.id)
+                            }
+                        }
+                        dataListInstance.touchNativeControlsInitialized = true
+                    }
+                }
                 dataListInstance.hudComponentDataList = it
             }
     }
@@ -178,15 +201,57 @@ class GameScreen : Screen {
         ) { AeroSurvivalHud(survivalWave, isEditMode) },
     ).apply {
         if (appKoin.get<AppContext>().isAndroid()) {
+            for (button in TouchQuickButton.entries) {
+                put(
+                    button.hudId,
+                    HudComponentTemplate(
+                        readI18n(button.displayNameKey),
+                        60f,
+                        76f,
+                        compactHeight = true,
+                        compactWidth = true,
+                    ) { AeroTouchQuickButton(button) }
+                )
+            }
             put(
-                "touch_selection_controls",
+                TOUCH_ZOOM_BUTTON_HUD_ID,
                 HudComponentTemplate(
-                    readI18n("rwpp.hud.component.touchControls"),
-                    220f,
-                    220f,
+                    readI18n("rwpp.hud.component.touchZoom"),
+                    48f,
+                    54f,
                     compactHeight = true,
                     compactWidth = true,
-                ) { AeroTouchSelectionControls() }
+                ) { AeroTouchZoomControlAnchor(isEditMode) }
+            )
+            put(
+                TOUCH_PROMPT_CONFIRM_HUD_ID,
+                HudComponentTemplate(
+                    readI18n("rwpp.hud.component.touchPromptConfirm"),
+                    60f,
+                    60f,
+                    compactHeight = true,
+                    compactWidth = true,
+                ) { AeroTouchPromptControlAnchor(PromptResult.yes, isEditMode) }
+            )
+            put(
+                TOUCH_PROMPT_CANCEL_HUD_ID,
+                HudComponentTemplate(
+                    readI18n("rwpp.hud.component.touchPromptCancel"),
+                    60f,
+                    60f,
+                    compactHeight = true,
+                    compactWidth = true,
+                ) { AeroTouchPromptControlAnchor(PromptResult.no, isEditMode) }
+            )
+            put(
+                TOUCH_PROMPT_REPEAT_HUD_ID,
+                HudComponentTemplate(
+                    readI18n("rwpp.hud.component.touchPromptRepeat"),
+                    60f,
+                    60f,
+                    compactHeight = true,
+                    compactWidth = true,
+                ) { AeroTouchPromptControlAnchor(PromptResult.more, isEditMode) }
             )
         }
     }
@@ -481,6 +546,7 @@ class GameScreen : Screen {
                     NativeHudVisibility.aeroBars = false
                     NativeHudVisibility.aeroOrders = false
                     NativeHudVisibility.aeroRallyPoints = false
+                    NativeTouchHudLayout.clearAll()
                 }
                 AeroDamageSignals.enabled = false
                 AeroDamageSignals.clear()
@@ -597,6 +663,7 @@ class GameScreen : Screen {
 
         // showImportantScreenMessage and friends are painted by the Aero HUD while the native one is hidden.
         AeroScreenMessage(visible = hideOriginalHud && !showPauseMenu && !isEditMode && !interfaceHidden)
+        if (android) SmartSelectionExtraBuilderTypePickerHost(hotkeySettings)
 
         AnimatedVisibility(
             visible = showPauseMenu,
@@ -833,6 +900,21 @@ class GameScreen : Screen {
                             clickSound = Sounds.closePopup,
                             accentColor = MaterialTheme.colorScheme.primary
                         )
+
+                        val extensionPauseActions by PauseMenuActions.actions.collectAsState()
+                        for (extAction in extensionPauseActions) {
+                            AeroButton(
+                                text = runCatching { extAction.title() }.getOrDefault(extAction.id),
+                                subText = extAction.subtitle.uppercase(),
+                                onClick = {
+                                    onResume()
+                                    extAction.onClick()
+                                },
+                                clickSound = Sounds.closePopup,
+                                accentColor = extAction.accentColor ?: MaterialTheme.colorScheme.secondary,
+                                isDanger = extAction.isDanger,
+                            )
+                        }
 
                         if (options.chat) AeroButton(readI18n("menus.ingame.chat"), onClick = {
                             onResume(); isSendingTeamChat = false; showSendMessageDialog()

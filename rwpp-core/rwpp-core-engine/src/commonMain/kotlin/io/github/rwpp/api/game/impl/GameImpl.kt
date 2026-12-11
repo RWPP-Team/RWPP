@@ -10,6 +10,7 @@
 package io.github.rwpp.api.game.impl
 
 import com.corrodinggames.rts.game.Team
+import com.corrodinggames.rts.game.ai.AI
 import com.corrodinggames.rts.game.units.UnitType
 import com.corrodinggames.rts.game.units.UnitTypeInterface
 import com.corrodinggames.rts.gameFramework.GameEngine
@@ -26,6 +27,8 @@ import io.github.rwpp.api.game.map.Mission
 import io.github.rwpp.api.game.map.MissionType
 import io.github.rwpp.api.game.map.Replay
 import io.github.rwpp.api.game.RwppRoomOptions
+import io.github.rwpp.api.game.world.GameWorld
+import io.github.rwpp.api.game.world.GameWorlds
 import io.github.rwpp.api.gameVersion
 import io.github.rwpp.api.logging.logger
 import io.github.rwpp.api.net.HostedRoomSnapshot
@@ -55,7 +58,11 @@ import java.util.concurrent.atomic.AtomicLong
 @Single(binds = [Game::class])
 class GameImpl(
     override val gameRoom: GameRoom,
+    override val world: GameWorld,
 ) : Game {
+    init {
+        GameWorlds.register(world)
+    }
     override var state: GameState = GameState()
     private val publicationStatus = MutableStateFlow<RoomPublicationStatus?>(null)
     override val roomPublicationStatus: Flow<RoomPublicationStatus?> get() = publicationStatus
@@ -89,11 +96,62 @@ class GameImpl(
         val path = "maps/${mission.type.pathName()}/${mission.mapName}${mission.getMapSuffix()}"
         GameScope.launch {
             runCatching {
-                GameEngine.getInstance().networkEngine.disconnect("starting singleplayer")
+                val engine = GameEngine.getInstance()
+                engine.networkEngine.disconnect("starting singleplayer")
                 GamePlatform.loadMission(path, sandbox = false)
+                check(engine.map != null && engine.map.groundLayer != null) {
+                    engine.alertText?.takeIf(String::isNotBlank) ?: "Failed to load map: ${mission.name}"
+                }
                 state.state = State.Playing
                 GamePlatform.openGameScreen()
-            }.onFailure { logger().error("Could not start mission ${mission.name}", it) }
+            }.onFailure { failure ->
+                logger().error("Could not start mission ${mission.name}", failure)
+                state.state = State.Menu
+                runCatching {
+                    GameEngine.getInstance().showMessageBox(
+                        "Failed to start game",
+                        failure.message?.takeIf(String::isNotBlank) ?: failure.javaClass.simpleName,
+                    )
+                }
+            }
+        }
+    }
+
+    override fun playtestMapDirectory(): String = GamePlatform.generatedMapDirectory
+
+    override fun startPlaytestMap(mapPath: String, sandbox: Boolean) {
+        stopRoomPublication()
+        state.multiplayer = false
+        state.replay = false
+        state.sandbox = sandbox
+        GameScope.launch {
+            runCatching {
+                val engine = GameEngine.getInstance()
+                engine.networkEngine.disconnect("starting map editor playtest")
+                GamePlatform.loadMission(mapPath, sandbox = sandbox)
+                check(engine.map != null && engine.map.groundLayer != null) {
+                    engine.alertText?.takeIf(String::isNotBlank) ?: "Failed to load map: $mapPath"
+                }
+                if (sandbox) {
+                    engine.gameSpeed = 0f
+                    for (team in Team.getTeams()) {
+                        if (team is AI) {
+                            team.aiDelayTimer = Float.MAX_VALUE
+                        }
+                    }
+                }
+                state.state = State.Playing
+                GamePlatform.openGameScreen()
+            }.onFailure { failure ->
+                logger().error("Could not start playtest map $mapPath", failure)
+                state.state = State.Menu
+                runCatching {
+                    GameEngine.getInstance().showMessageBox(
+                        "Failed to start game",
+                        failure.message?.takeIf(String::isNotBlank) ?: failure.javaClass.simpleName,
+                    )
+                }
+            }
         }
     }
 

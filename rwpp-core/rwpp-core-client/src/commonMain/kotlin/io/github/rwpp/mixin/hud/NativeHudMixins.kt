@@ -127,9 +127,35 @@ object NativeResourceHudMixin {
     }
 }
 
-/** Replaces only the native button artwork; InterfaceEngine still owns prompt layout and hit testing. */
+/** Replaces prompt button artwork and honors custom HUD editor bounds while keeping native hit testing. */
 @AsmMixin("com/corrodinggames/rts/gameFramework/gui/InterfaceEngine")
 object AeroPlacementPromptMixin {
+    @WrapOperation(
+        method = "handlePromptButton(Lcom/corrodinggames/rts/gameFramework/gui/PromptResult;Z)Z",
+        at = At(
+            InjectionPoint.INVOKE,
+            target = "android/graphics/Rect.set(IIII)V",
+        ),
+        require = 3,
+    )
+    fun applyCustomPromptRect(
+        rect: android.graphics.Rect,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+        original: Operation<Unit>,
+        result: PromptResult,
+        skipDesktopCheck: Boolean,
+    ) {
+        val custom = io.github.rwpp.game.hud.NativeTouchHudLayout.promptButtonRect(result, GameEngine.getInstance())
+        if (custom != null) {
+            original.call(rect, custom.left, custom.top, custom.right, custom.bottom)
+        } else {
+            original.call(rect, left, top, right, bottom)
+        }
+    }
+
     @ModifyReturnValue(
         method = "handlePromptButton(Lcom/corrodinggames/rts/gameFramework/gui/PromptResult;Z)Z",
         require = 1
@@ -165,10 +191,11 @@ object AeroPlacementPromptMixin {
         result: PromptResult,
         skipDesktopCheck: Boolean,
     ) {
+        val drawScale = io.github.rwpp.game.hud.NativeTouchHudLayout.promptDrawScale(result, GameEngine.getInstance()) ?: scale
         if (NativeHudVisibility.hidden) {
-            AeroPlacementPromptPainter.draw(graphics, aeroPlacementPromptIcon(result), x, y, scale)
+            AeroPlacementPromptPainter.draw(graphics, aeroPlacementPromptIcon(result), x, y, drawScale)
         } else {
-            original.call(graphics, image, x, y, paint, rotation, scale)
+            original.call(graphics, image, x, y, paint, rotation, drawScale)
         }
     }
 }

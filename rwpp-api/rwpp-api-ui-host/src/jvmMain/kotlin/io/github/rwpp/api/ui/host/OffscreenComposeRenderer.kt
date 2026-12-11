@@ -516,15 +516,15 @@ class OffscreenComposeRenderer(
 
     @OptIn(InternalComposeUiApi::class)
     override fun mouseDragged(oldx: Int, oldy: Int, newx: Int, newy: Int) {
-        val button = when {
-            _input.isMouseButtonDown(Input.MOUSE_LEFT_BUTTON) -> Input.MOUSE_LEFT_BUTTON
-            _input.isMouseButtonDown(Input.MOUSE_RIGHT_BUTTON) -> Input.MOUSE_RIGHT_BUTTON
-            else -> -1
-        }
-        val result = sendPointerEvent(PointerEventType.Move, newx.toFloat(), newy.toFloat(), slickButton = button)
-        if (!bridge.hasExternalMouseCapture() &&
-            result.anyChangeConsumed
-        ) _input.consumeEvent()
+        mouseDraggedConsumed(oldx, oldy, newx, newy)
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    fun mouseDraggedConsumed(oldx: Int, oldy: Int, newx: Int, newy: Int): Boolean {
+        val result = sendPointerEvent(PointerEventType.Move, newx.toFloat(), newy.toFloat(), slickButton = -1)
+        val consumed = !bridge.hasExternalMouseCapture() && result.anyChangeConsumed
+        if (consumed) _input.consumeEvent()
+        return result.anyChangeConsumed
     }
 
     @OptIn(InternalComposeUiApi::class)
@@ -578,10 +578,31 @@ class OffscreenComposeRenderer(
             else -> null
         }
 
+        val primaryDown = when {
+            type == PointerEventType.Press && button == PointerButton.Primary -> true
+            type == PointerEventType.Release && button == PointerButton.Primary -> false
+            else -> runCatching { _input.isMouseButtonDown(Input.MOUSE_LEFT_BUTTON) }.getOrDefault(false)
+        }
+        val secondaryDown = when {
+            type == PointerEventType.Press && button == PointerButton.Secondary -> true
+            type == PointerEventType.Release && button == PointerButton.Secondary -> false
+            else -> runCatching { _input.isMouseButtonDown(Input.MOUSE_RIGHT_BUTTON) }.getOrDefault(false)
+        }
+        val tertiaryDown = when {
+            type == PointerEventType.Press && button == PointerButton.Tertiary -> true
+            type == PointerEventType.Release && button == PointerButton.Tertiary -> false
+            else -> runCatching { _input.isMouseButtonDown(Input.MOUSE_MIDDLE_BUTTON) }.getOrDefault(false)
+        }
+
         val result = scene.sendPointerEvent(
             eventType = type,
             position = calculateLogicalOffset(x, y),
             scrollDelta = scrollDelta,
+            buttons = androidx.compose.ui.input.pointer.PointerButtons(
+                isPrimaryPressed = primaryDown,
+                isSecondaryPressed = secondaryDown,
+                isTertiaryPressed = tertiaryDown,
+            ),
             button = button,
             timeMillis = System.currentTimeMillis()
         )

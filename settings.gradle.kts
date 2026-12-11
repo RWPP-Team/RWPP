@@ -55,6 +55,7 @@ listOf(
     "rwpp-extension-diplomacy",
     "rwpp-extension-theme-librocket",
     "rwpp-extension-theme-gemini",
+    "rwpp-extension-mapeditor",
 ).forEach { includeModule(it, "extensions/$it") }
 
 pluginManagement {

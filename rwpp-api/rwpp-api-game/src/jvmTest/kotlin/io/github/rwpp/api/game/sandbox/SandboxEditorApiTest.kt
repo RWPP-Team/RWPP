@@ -130,6 +130,8 @@ class SandboxEditorApiTest {
         override suspend fun hasTrackedTerrainEdits(): Boolean = false
         override suspend fun exportMapTmx(sourceTmx: ByteArray): Result<ByteArray> =
             Result.failure(UnsupportedOperationException())
+        override suspend fun saveGameAsRwSave(saveName: String): Result<String> =
+            Result.failure(UnsupportedOperationException())
         override suspend fun reloadMods(activeUnitsOnly: Boolean): SandboxModReloadResult =
             SandboxModReloadResult(reloaded = false, usedFullReload = false)
     }

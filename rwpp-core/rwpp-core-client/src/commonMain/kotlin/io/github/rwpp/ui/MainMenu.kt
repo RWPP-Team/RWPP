@@ -291,6 +291,8 @@ class MainMenuScreen : Screen {
             accentColor = MaterialTheme.colorScheme.secondary,
         )
 
+        ExtensionPageMenuButtons()
+
         AeroMenuButton(
             title = readI18n("rwpp.browser.resourceBrowser"),
             subTitle = "Community hub".uppercase(),

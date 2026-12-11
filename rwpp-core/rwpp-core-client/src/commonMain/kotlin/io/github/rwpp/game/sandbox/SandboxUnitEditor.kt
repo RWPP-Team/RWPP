@@ -231,6 +231,20 @@ internal const val SANDBOX_DETACH_ACTION = 827302
 internal const val SANDBOX_DETACH_SLOT_ACTION = 827303
 private const val SANDBOX_ATTACHMENT_ACTION_LIMIT = SANDBOX_DETACH_SLOT_ACTION + 1
 
+@Volatile
+private var sandboxEditedUnitDataMap: java.lang.ref.WeakReference<com.corrodinggames.rts.game.map.Map>? = null
+
+internal fun markSandboxUnitDataEdited(map: com.corrodinggames.rts.game.map.Map?) {
+    if (map != null) sandboxEditedUnitDataMap = java.lang.ref.WeakReference(map)
+}
+
+internal fun hasSandboxUnitDataEdits(map: com.corrodinggames.rts.game.map.Map?): Boolean =
+    map != null && sandboxEditedUnitDataMap?.get() === map
+
+internal fun clearSandboxUnitDataEdits() {
+    sandboxEditedUnitDataMap = null
+}
+
 private fun sandboxNativeListSnapshot(list: FastArrayList?): List<Any?> {
     list ?: return emptyList()
     return runCatching {
@@ -827,6 +841,7 @@ internal fun submitSandboxAttachExisting(hostId: Long, slotIndex: Int, childId: 
         command.systemActionId = SANDBOX_ATTACH_EXISTING_ACTION
         command.changeStepRate = 0f
         command.PENDING_systemCommandFloat = slotPayload
+        markSandboxUnitDataEdited(engine.map)
     }
 }
 
@@ -852,6 +867,7 @@ internal fun submitSandboxAttachUnitType(hostId: Long, slotIndex: Int, unitTypeN
         command.systemActionId = SANDBOX_ATTACH_SPAWN_ACTION
         command.changeStepRate = 0f
         command.PENDING_systemCommandFloat = slotPayload
+        markSandboxUnitDataEdited(engine.map)
     }
 }
 
@@ -892,6 +908,7 @@ internal fun submitSandboxDetachUnit(childId: Long) {
         command.systemActionId = SANDBOX_DETACH_ACTION
         command.changeStepRate = 0f
         command.PENDING_systemCommandFloat = 0f
+        markSandboxUnitDataEdited(engine.map)
     }
 }
 
@@ -912,6 +929,7 @@ internal fun submitSandboxDetachSlot(hostId: Long, slotIndex: Int) {
         command.systemActionId = SANDBOX_DETACH_SLOT_ACTION
         command.changeStepRate = 0f
         command.PENDING_systemCommandFloat = slotPayload
+        markSandboxUnitDataEdited(engine.map)
     }
 }
 
@@ -1019,6 +1037,9 @@ internal fun queueSandboxUnitEdit(
     if (targetPointX != null && targetPointY != null) {
         command.targetPoint = PointF(targetPointX, targetPointY)
     }
+    if (dataField != null || isSandboxUnitResourceAction(actionId)) {
+        markSandboxUnitDataEdited(engine.map)
+    }
     return true
 }
 
@@ -1041,6 +1062,7 @@ internal fun dispatchSandboxUnitEdit(command: CommandControllerCommand): Boolean
     ) return true
 
     if (actionId in SANDBOX_ATTACH_EXISTING_ACTION until SANDBOX_ATTACHMENT_ACTION_LIMIT) {
+        markSandboxUnitDataEdited(engine.map)
         dispatchSandboxAttachmentCommand(command, actionId)
         return true
     }
@@ -1069,6 +1091,7 @@ internal fun dispatchSandboxUnitEdit(command: CommandControllerCommand): Boolean
         targets.filterIsInstance<CustomUnit>().forEach { unit ->
             applySandboxUnitResource(unit, resource, internalName, value)
         }
+        markSandboxUnitDataEdited(engine.map)
         com.corrodinggames.rts.gameFramework.gui.InterfaceEngine.markUiDirty()
         return true
     }
@@ -1090,6 +1113,7 @@ internal fun dispatchSandboxUnitEdit(command: CommandControllerCommand): Boolean
             val value = command.PENDING_systemCommandFloat
             if (!field.accepts(value)) return true
             targets.forEach { applySandboxUnitData(it, field, value) }
+            markSandboxUnitDataEdited(engine.map)
         }
     }
     com.corrodinggames.rts.gameFramework.gui.InterfaceEngine.markUiDirty()
@@ -1288,4 +1312,6 @@ internal interface NativeSandboxTerrainInterfaceAccess {
 
 internal interface NativeSandboxTerrainTabAccess {
     fun rwppSetTerrainTab(tab: com.corrodinggames.rts.game.units.EditorUnitTab)
+    fun rwppAiFrozen(): Boolean
+    fun rwppSetAiFrozen(frozen: Boolean)
 }

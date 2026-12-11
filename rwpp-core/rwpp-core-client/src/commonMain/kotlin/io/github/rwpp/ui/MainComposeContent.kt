@@ -23,6 +23,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import io.github.rwpp.App
 import io.github.rwpp.widget.MenuLoadingView
+import io.github.rwpp.api.ui.aero.AeroAutoClearFocusHost
 import io.github.rwpp.api.ui.aero.isLoading
 import io.github.rwpp.api.ui.aero.loadingMessage
 import io.github.rwpp.api.ui.aero.loadingOverlayKeepsContent
@@ -124,7 +125,10 @@ fun MainComposeContent(showBackground: Boolean = true, safeInsets: Boolean = fal
         } else {
             Modifier
         }
-    Box(modifier = Modifier.fillMaxSize()) {
+    AeroAutoClearFocusHost(
+        modifier = Modifier.fillMaxSize(),
+        clearUnfocusedClicks = showBackground && !rememberNavigatorHoldsGameScreen(),
+    ) {
         // The background layer is part of the window, which is composited above the native
         // game surface; drawing it during gameplay would hide the running game.
         if (showBackground) {

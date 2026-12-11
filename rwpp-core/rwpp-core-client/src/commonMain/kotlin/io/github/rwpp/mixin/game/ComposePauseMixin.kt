@@ -15,16 +15,27 @@ import io.github.rwpp.appKoin
 import io.github.rwpp.logic.hud.GameUiPauseState
 import io.github.rwpp.ui.UI
 import io.github.rwpp.ui.navigatorPausesGameplay
+import io.github.rwpp.ui.navigatorPausesMenuBackground
+import kim.der.relaycn.asm.api.annotation.AsmInject
 import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.CallbackInfo
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
 import kim.der.relaycn.asm.api.annotation.ModifyReturnValue
 
-/** Compose menus and mission briefings keep the single-player simulation paused. */
+/** Compose menus, mission briefings, and full-screen extension pages pause single-player/menu simulation. */
 @AsmMixin("com/corrodinggames/rts/game/RWGameEngine")
 object ComposePauseMixin {
     @ModifyReturnValue(method = "isGamePaused(Z)Z", require = 1)
     fun pauseBehindCompose(result: Boolean, checkingNetwork: Boolean): Boolean {
-        if (result || (!GameUiPauseState.blocked && UI.briefing == null && !navigatorPausesGameplay())) return result
+        if (result) return true
+        if (navigatorPausesMenuBackground()) return true
+        if (!GameUiPauseState.blocked && UI.briefing == null && !navigatorPausesGameplay()) return false
         val game = appKoin.get<Game>()
         return !game.state.multiplayer && game.state.state != State.Menu
+    }
+
+    @AsmInject(method = "updateCameraFollow(F)V", target = InjectionPoint.HEAD, cancellable = true, require = 1)
+    fun pauseMenuBackgroundCamera(callback: CallbackInfo) {
+        if (navigatorPausesMenuBackground()) callback.cancel()
     }
 }

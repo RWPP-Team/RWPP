@@ -75,6 +75,16 @@ internal object DesktopComposeRuntime {
         result.invokeOnCancellation { modReloads.remove(reload) }
     }
 
+    /** Runs [action] on the Slick/LWJGL render thread where the OpenGL context is current. */
+    fun postOnRenderThread(action: () -> Unit) {
+        if (runCatching { Display.isCurrent() }.getOrDefault(false)) {
+            action()
+        } else {
+            modReloads.add(action)
+            framePacer.request()
+        }
+    }
+
     /** A native reload occupies the Slick thread. Present progress without pumping game tasks. */
     fun presentModProgress() {
         val scene = renderer ?: return

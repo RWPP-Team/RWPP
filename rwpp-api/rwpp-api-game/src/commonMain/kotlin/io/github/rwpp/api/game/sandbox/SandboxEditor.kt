@@ -213,6 +213,13 @@ interface SandboxEditor {
      */
     suspend fun exportMapTmx(sourceTmx: ByteArray): Result<ByteArray>
 
+    /**
+     * Saves the live match (including modified unit runtime stats, custom local resources,
+     * attachments, and game state that TMX cannot encode) as a native `.rwsave` file.
+     * Returns the written `.rwsave` path on success.
+     */
+    suspend fun saveGameAsRwSave(saveName: String): Result<String>
+
     // -------------------------------------------------------------------------
     // Mod hot-reload
     // -------------------------------------------------------------------------

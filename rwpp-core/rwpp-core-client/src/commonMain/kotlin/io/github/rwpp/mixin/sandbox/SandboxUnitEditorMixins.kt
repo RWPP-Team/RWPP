@@ -246,4 +246,10 @@ abstract class NativeSandboxTerrainInterfaceMixin {
 abstract class NativeSandboxTerrainTabMixin {
     @Accessor("tab")
     abstract fun rwppSetTerrainTab(tab: com.corrodinggames.rts.game.units.EditorUnitTab)
+
+    @Accessor("aiFrozen")
+    abstract fun rwppAiFrozen(): Boolean
+
+    @Accessor("aiFrozen")
+    abstract fun rwppSetAiFrozen(frozen: Boolean)
 }

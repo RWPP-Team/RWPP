@@ -293,6 +293,7 @@ internal object BuildingPlanningController {
     private var selectionGesture = false
     private var pendingSelectionStart: Pair<Float, Float>? = null
     private var reclaimCompleted = false
+    private var reclaimReturnToReady = false
     private var lastActionCount = 0
     private var statusKey: String? = null
         set(value) {
@@ -303,10 +304,18 @@ internal object BuildingPlanningController {
     private var previousPlayerTeam: Any? = null
     private var reportedStatusIdentity: String? = null
 
-    /** Alt+B arms the blueprint: select an area, then place the copy. The border shows the mode. */
+    /** Alt+B toggles Building Planning Mode (rectangular drag-build, blueprint copy & reclaim). */
     fun toggleMode() {
         GameScope.launch(GameMainDispatcher) { toggleModeOnGameThread() }
     }
+
+    /** Returns from blueprint copy/placement submodes back to rectangular planning mode. */
+    fun returnToReady() {
+        GameScope.launch(GameMainDispatcher) { returnToPlanningReadyOnGameThread() }
+    }
+
+    /** True when Building Planning Mode is ready to drive MDT-style rectangular drag placement. */
+    internal fun isRectBuildActive(): Boolean = !blocked && mode == BuildingPlanningMode.READY
 
     /** Start a native left-button/touch drag to copy placed units and pending construction. */
     fun beginBlueprintSelection() {
@@ -358,7 +367,11 @@ internal object BuildingPlanningController {
     fun beginReclaimSelection() {
         GameScope.launch(GameMainDispatcher) {
             awaitPointerRelease = false
+            val fromPlanning = mode == BuildingPlanningMode.READY ||
+                    mode == BuildingPlanningMode.SELECT_BLUEPRINT ||
+                    mode == BuildingPlanningMode.PLACE_BLUEPRINT
             if (!ensureBuilderGroup(reclaim = true)) return@launch
+            reclaimReturnToReady = fromPlanning
             gesture = null
             mode = BuildingPlanningMode.RECLAIM_AREA
             reclaimCompleted = false
@@ -389,10 +402,16 @@ internal object BuildingPlanningController {
         }
 
         val engine = runCatching { GameEngine.getInstance() }.getOrNull() ?: return
-        if (ownsIndependentPlanningInput() && engine.interfaceEngine.activeSpecialAction != null) {
-            // Selecting an ordinary native action explicitly leaves the private planner.
-            exitPlanning()
-            return
+        val activeAction = engine.interfaceEngine.activeSpecialAction
+        if (ownsIndependentPlanningInput() && activeAction != null) {
+            if (activeAction.actionType == ActionType.placeBuilding) {
+                // Selecting a building switches seamlessly from copy/reclaim to rectangular build.
+                returnToPlanningReadyOnGameThread()
+            } else {
+                // Selecting an ordinary non-building native action explicitly leaves the private planner.
+                exitPlanning()
+                return
+            }
         }
         if (mode == BuildingPlanningMode.PLACE_BLUEPRINT) {
             if (GameEngine.isDesktopVersion()) currentPointer(engine)?.let { (x, y) ->
@@ -491,7 +510,7 @@ internal object BuildingPlanningController {
             isPlacementCancelButtonDown(engine)
         ) {
             suppressOrderUntilButtonRelease = true
-            exitPlanning()
+            returnToPlanningReadyOnGameThread()
             return true
         }
 
@@ -545,13 +564,40 @@ internal object BuildingPlanningController {
             exitPlanning()
             return
         }
+        val engine = runCatching { GameEngine.getInstance() }.getOrNull()
+        if (engine != null && (previousMap !== engine.map || previousPlayerTeam !== engine.playerTeam)) {
+            previousMap = engine.map
+            previousPlayerTeam = engine.playerTeam
+            clearForSessionChange()
+        }
         awaitPointerRelease = false
-        if (!ensureBuilderGroup(allowEmpty = true)) return
+        reclaimReturnToReady = false
         gesture = null
+        pendingSelectionStart = null
+        selectionGesture = false
         placementSession = null
         invalidPlacements = 0
-        mode = BuildingPlanningMode.SELECT_BLUEPRINT
-        statusKey = "rwpp.planning.blueprintDrag"
+        touchPlacementDrag = null
+        touchPlacementWaitForRelease = false
+        mode = BuildingPlanningMode.READY
+        statusKey = "rwpp.planning.enabled"
+        publish()
+    }
+
+    private fun returnToPlanningReadyOnGameThread() {
+        placementSession = null
+        invalidPlacements = 0
+        touchPlacementDrag = null
+        touchPlacementWaitForRelease = false
+        gesture = null
+        pendingSelectionStart = null
+        selectionGesture = false
+        awaitPointerRelease = false
+        suppressMoveOrder = false
+        suppressMoveOrderForReleaseFrame = false
+        reclaimReturnToReady = false
+        mode = BuildingPlanningMode.READY
+        statusKey = "rwpp.planning.mode.READY"
         publish()
     }
 
@@ -562,9 +608,11 @@ internal object BuildingPlanningController {
         touchPlacementWaitForRelease = false
         gesture = null
         pendingSelectionStart = null
+        selectionGesture = false
         awaitPointerRelease = false
         suppressMoveOrder = false
         suppressMoveOrderForReleaseFrame = false
+        reclaimReturnToReady = false
         mode = BuildingPlanningMode.OFF
         statusKey = "rwpp.planning.disabled"
         publish()
@@ -648,7 +696,8 @@ internal object BuildingPlanningController {
                 gesture = null
                 if (currentMode == BuildingPlanningMode.RECLAIM_AREA) {
                     reclaimCompleted = true
-                    mode = BuildingPlanningMode.OFF
+                    mode = if (reclaimReturnToReady) BuildingPlanningMode.READY else BuildingPlanningMode.OFF
+                    reclaimReturnToReady = false
                     pendingSelectionStart = null
                     suppressMoveOrderForReleaseFrame = false
                 }
@@ -766,7 +815,10 @@ internal object BuildingPlanningController {
                 finishGesture(engine, builders)
                 gesture = null
                 suppressMoveOrder = false
-                if (current == BuildingPlanningMode.RECLAIM_AREA) mode = BuildingPlanningMode.OFF
+                if (current == BuildingPlanningMode.RECLAIM_AREA) {
+                    mode = if (reclaimReturnToReady) BuildingPlanningMode.READY else BuildingPlanningMode.OFF
+                    reclaimReturnToReady = false
+                }
                 awaitPointerRelease = true
                 publish()
             }
@@ -1144,7 +1196,7 @@ internal object BuildingPlanningController {
         logger().info("Blueprint independent submit: captured={}, issued={}", session.items.size, lastActionCount)
         placementSession = null
         gesture = null
-        mode = BuildingPlanningMode.OFF
+        mode = BuildingPlanningMode.READY
         publish()
     }
 
@@ -1610,6 +1662,7 @@ internal object BuildingPlanningController {
         invalidPlacements = 0
         mode = BuildingPlanningMode.OFF
         reclaimCompleted = false
+        reclaimReturnToReady = false
         awaitPointerRelease = false
         desktopButton = -1
         desktopDown = false

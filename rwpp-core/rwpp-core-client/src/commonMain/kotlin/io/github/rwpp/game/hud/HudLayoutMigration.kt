@@ -8,6 +8,8 @@
 package io.github.rwpp.game.hud
 
 import io.github.rwpp.config.HudComponentData
+import io.github.rwpp.ui.LEGACY_TOUCH_SELECTION_CONTROLS_HUD_ID
+import io.github.rwpp.ui.splitLegacyTouchSelectionControls
 
 /** Keep saved components, while merging the retired horizontal bar and detached minimap. */
 internal fun normalizeHudComponents(components: MutableList<HudComponentData>) {
@@ -27,4 +29,16 @@ internal fun normalizeHudComponents(components: MutableList<HudComponentData>) {
     // Mod resources render inside the status readout again; a layout written while they were a
     // separate component must not keep an empty duplicate anchor.
     components.removeAll { it.id == "custom_resources" || it.id == "diplomacy_info" }
+    // Split the legacy bundled Android touch controls panel into individually positionable buttons.
+    val legacyTouch = components.firstOrNull { it.id == LEGACY_TOUCH_SELECTION_CONTROLS_HUD_ID }
+    if (legacyTouch != null) {
+        components.removeAll { it.id == LEGACY_TOUCH_SELECTION_CONTROLS_HUD_ID }
+        val existingIds = components.mapTo(mutableSetOf()) { it.id }
+        for (buttonData in splitLegacyTouchSelectionControls(legacyTouch)) {
+            if (buttonData.id !in existingIds) {
+                components.add(buttonData)
+                existingIds.add(buttonData.id)
+            }
+        }
+    }
 }

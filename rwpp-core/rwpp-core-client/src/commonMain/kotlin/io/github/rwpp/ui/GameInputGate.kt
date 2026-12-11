@@ -27,6 +27,12 @@ internal fun navigatorPausesGameplay(): Boolean {
     return if (current is GameScreen) current.showPauseMenu else stack.any { it is GameScreen }
 }
 
+/** Full-screen extension pages (e.g. Map Editor) can pause the animated menu background simulation. */
+internal fun navigatorPausesMenuBackground(): Boolean {
+    val current = UI.liveNavigator?.current ?: return false
+    return (current as? ExtensionPageScreen)?.page?.pausesBackground == true
+}
+
 /**
  * Reads the stack inside composition so a settings dialog pushed over gameplay keeps
  * the background layer hidden. The wallpaper is drawn in the window layer, which sits
