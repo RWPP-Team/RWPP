@@ -214,4 +214,78 @@ class RoomSessionCoordinatorTest {
         assertTrue(coordinator.isCurrent(hostToken))
         assertEquals(hostToken, coordinator.currentSessionId)
     }
+
+    @Test
+    fun localGameplayLoadCommitsSessionBeforeNativeStateTransitionAndRollsBackOnFailure() {
+        var committedToken = 0L
+        var observedDuringStateEvent = 0L
+        val gameState = io.github.rwpp.api.game.GameState()
+        val listener = io.github.rwpp.api.event.GlobalEventChannel
+            .filter(io.github.rwpp.api.event.events.StateChangedEvent::class)
+            .subscribeAlways { event ->
+                if (event.state == io.github.rwpp.api.State.Playing) {
+                    observedDuringStateEvent = committedToken
+                }
+            }
+        try {
+            val replayToken = 101L
+            val loaded = commitLocalSessionForLoad(
+                commit = { committedToken = replayToken; true },
+                clear = { if (committedToken == replayToken) committedToken = 0L },
+                load = {
+                    // Native ReplayEngine.loadReplay / loadMission publishes StateChangedEvent(State.Playing)
+                    // synchronously before returning, so sessionToken must already be committed here.
+                    gameState.state = io.github.rwpp.api.State.Playing
+                    true
+                },
+                succeeded = { it },
+            )
+
+            assertEquals(true, loaded)
+            assertEquals(replayToken, observedDuringStateEvent)
+            assertEquals(replayToken, committedToken)
+
+            val failedToken = 102L
+            val failed = commitLocalSessionForLoad(
+                commit = { committedToken = failedToken; true },
+                clear = { if (committedToken == failedToken) committedToken = 0L },
+                load = {
+                    assertEquals(failedToken, committedToken)
+                    false
+                },
+                succeeded = { it },
+            )
+
+            assertEquals(false, failed)
+            assertEquals(0L, committedToken)
+
+            val throwingToken = 103L
+            val thrown = runCatching {
+                commitLocalSessionForLoad(
+                    commit = { committedToken = throwingToken; true },
+                    clear = { if (committedToken == throwingToken) committedToken = 0L },
+                    load = {
+                        assertEquals(throwingToken, committedToken)
+                        error("load failed")
+                    },
+                    succeeded = { true },
+                )
+            }.exceptionOrNull()
+
+            assertTrue(thrown is IllegalStateException)
+            assertEquals(0L, committedToken)
+
+            var skippedLoadRan = false
+            val rejected = commitLocalSessionForLoad(
+                commit = { false },
+                clear = { error("should not clear when commit rejected") },
+                load = { skippedLoadRan = true; true },
+                succeeded = { it },
+            )
+            assertEquals(null, rejected)
+            assertFalse(skippedLoadRan)
+        } finally {
+            listener.close()
+        }
+    }
 }

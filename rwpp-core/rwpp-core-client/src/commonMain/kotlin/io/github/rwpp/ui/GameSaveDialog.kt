@@ -102,13 +102,14 @@ internal fun GameSaveDialog(load: Boolean, onDismiss: () -> Unit, onLoaded: (Lon
                                     check(!game.state.multiplayer) { readI18n("rwpp.save.multiplayerLoadUnsupported") }
                                     val engine = GameEngine.getInstance()
                                     engine.networkEngine.disconnect("loading save")
+                                    val claimedToken = game.gameRoom.claimLocalSession()
                                     check(
                                         engine.gameSaver.loadSaveFile(
                                             save.mapName + ".rwsave",
                                             false
                                         )
                                     ) { readI18n("rwpp.save.loadFailed") }
-                                    loadedSessionToken = game.gameRoom.claimLocalSession()
+                                    loadedSessionToken = claimedToken
                                     game.continueGame()
                                     dismiss()
                                 }

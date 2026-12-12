@@ -124,7 +124,8 @@ fun App() {
         subscribeAlways { e ->
             val eventToken = appKoin.get<Game>().gameRoom.sessionToken
             appUiScope.launch {
-                if (e.state != appKoin.get<Game>().state.state) return@launch
+                val game = appKoin.get<Game>()
+                if (e.state != game.state.state) return@launch
                 if (e.state == State.Menu) {
                     UI.briefing?.let(UI::dismissWarning)
                     screenPending = false
@@ -143,13 +144,16 @@ fun App() {
                         }
                     }
                 } else {
+                    val token = eventToken.takeIf { it > 0L } ?: game.gameRoom.sessionToken
                     val current = navigator.current
                     if (current !is GameScreen && !screenPending) {
                         screenPending = true
                         navigator.push(scope.get<GameScreen>().apply {
                             showPauseMenu = false
-                            bindSession(eventToken)
+                            bindSession(token)
                         })
+                    } else if (current is GameScreen && token > 0L) {
+                        current.bindSession(token)
                     }
                 }
             }

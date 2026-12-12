@@ -691,8 +691,13 @@ class GameScreen : Screen {
                 },
                 onExit = {
                     showPauseMenu = false
-                    if (boundSessionToken > 0L) {
-                        game.gameRoom.disconnectIfSession(boundSessionToken)
+                    val exitToken = boundSessionToken.takeIf { it > 0L }
+                        ?: boundOriginToken.takeIf { it > 0L }
+                        ?: game.gameRoom.sessionToken
+                    if (exitToken > 0L) {
+                        game.gameRoom.disconnectIfSession(exitToken)
+                    } else {
+                        game.gameRoom.disconnect()
                     }
                 }
             )

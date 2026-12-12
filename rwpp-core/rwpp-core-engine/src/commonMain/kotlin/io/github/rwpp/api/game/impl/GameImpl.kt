@@ -121,22 +121,30 @@ class GameImpl(
                     state.replay = false
                     state.sandbox = false
                     engine.settings.aiDifficulty = difficulty
-                    GamePlatform.loadMission(path, sandbox = false)
-                    val loadedMap = engine.map
-                    check(
-                        loadedMap != null &&
-                            loadedMap.groundLayer != null &&
-                            (loadedMap !== previousMap || engine.currentMapPath == path)
-                    ) {
-                        engine.alertText?.takeIf(String::isNotBlank) ?: "Failed to load map: ${mission.name}"
-                    }
+                    val completed = commitLocalSessionForLoad(
+                        commit = { roomImpl?.commitSession(token, RwppRoomOptions()) != false },
+                        clear = { roomImpl?.clearCommittedSession(token) },
+                        load = {
+                            GamePlatform.loadMission(path, sandbox = false)
+                            val loadedMap = engine.map
+                            check(
+                                loadedMap != null &&
+                                    loadedMap.groundLayer != null &&
+                                    (loadedMap !== previousMap || engine.currentMapPath == path)
+                            ) {
+                                engine.alertText?.takeIf(String::isNotBlank) ?: "Failed to load map: ${mission.name}"
+                            }
+                            true
+                        },
+                        succeeded = { it },
+                    ) ?: return@onMain
+                    if (!completed) return@onMain
                     if (!isCurrent()) {
                         supersededAfterLoad = true
                         return@onMain
                     }
-                    (gameRoom as? GameRoomImpl)?.commitSession(token, RwppRoomOptions())
                     state.state = State.Playing
-                    GamePlatform.openGameScreenIf { isCurrent() && (gameRoom as? GameRoomImpl)?.sessionToken == token }
+                    GamePlatform.openGameScreenIf { isCurrent() && roomImpl?.sessionToken == token }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Throwable) {
@@ -184,30 +192,38 @@ class GameImpl(
                     state.multiplayer = false
                     state.replay = false
                     state.sandbox = sandbox
-                    GamePlatform.loadMission(mapPath, sandbox = sandbox)
-                    val loadedMap = engine.map
-                    check(
-                        loadedMap != null &&
-                            loadedMap.groundLayer != null &&
-                            (loadedMap !== previousMap || engine.currentMapPath == mapPath)
-                    ) {
-                        engine.alertText?.takeIf(String::isNotBlank) ?: "Failed to load map: $mapPath"
-                    }
-                    if (sandbox) {
-                        engine.gameSpeed = 0f
-                        for (team in Team.getTeams()) {
-                            if (team is AI) {
-                                team.aiDelayTimer = Float.MAX_VALUE
+                    val completed = commitLocalSessionForLoad(
+                        commit = { roomImpl?.commitSession(token, RwppRoomOptions()) != false },
+                        clear = { roomImpl?.clearCommittedSession(token) },
+                        load = {
+                            GamePlatform.loadMission(mapPath, sandbox = sandbox)
+                            val loadedMap = engine.map
+                            check(
+                                loadedMap != null &&
+                                    loadedMap.groundLayer != null &&
+                                    (loadedMap !== previousMap || engine.currentMapPath == mapPath)
+                            ) {
+                                engine.alertText?.takeIf(String::isNotBlank) ?: "Failed to load map: $mapPath"
                             }
-                        }
-                    }
+                            if (sandbox) {
+                                engine.gameSpeed = 0f
+                                for (team in Team.getTeams()) {
+                                    if (team is AI) {
+                                        team.aiDelayTimer = Float.MAX_VALUE
+                                    }
+                                }
+                            }
+                            true
+                        },
+                        succeeded = { it },
+                    ) ?: return@onMain
+                    if (!completed) return@onMain
                     if (!isCurrent()) {
                         supersededAfterLoad = true
                         return@onMain
                     }
-                    (gameRoom as? GameRoomImpl)?.commitSession(token, RwppRoomOptions())
                     state.state = State.Playing
-                    GamePlatform.openGameScreenIf { isCurrent() && (gameRoom as? GameRoomImpl)?.sessionToken == token }
+                    GamePlatform.openGameScreenIf { isCurrent() && roomImpl?.sessionToken == token }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Throwable) {
@@ -776,20 +792,26 @@ class GameImpl(
             var supersededAfterLoad = false
             onMain {
                 if (!isCurrent()) return@onMain
-                val loaded = try {
-                    GameEngine.getInstance().replayEngine.loadReplay(replay.name)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Throwable) {
-                    logger().warn("Could not load replay ${replay.name}", failure)
-                    false
-                }
+                val loaded = commitLocalSessionForLoad(
+                    commit = { roomImpl?.commitSession(token, RwppRoomOptions()) != false },
+                    clear = { roomImpl?.clearCommittedSession(token) },
+                    load = {
+                        try {
+                            GameEngine.getInstance().replayEngine.loadReplay(replay.name)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Throwable) {
+                            logger().warn("Could not load replay ${replay.name}", failure)
+                            false
+                        }
+                    },
+                    succeeded = { it },
+                ) ?: return@onMain
                 if (!loaded) {
                     logger().warn("Could not load replay ${replay.name}")
                     return@onMain
                 }
                 if (isCurrent()) {
-                    roomImpl?.commitSession(token, RwppRoomOptions())
                     GamePlatform.openGameScreenIf { isCurrent() && roomImpl?.sessionToken == token }
                 } else {
                     supersededAfterLoad = true
@@ -812,15 +834,21 @@ class GameImpl(
         if (!isGameCouldContinue()) return
         val roomImpl = gameRoom as? GameRoomImpl
         val expectedToken = roomImpl?.sessionToken ?: 0L
-        RoomSessionLifecycle.submitTransition { _, isCurrent ->
+        RoomSessionLifecycle.submitTransition { token, isCurrent ->
             if (roomImpl != null && !roomImpl.ensureScreenTeardownClear()) return@submitTransition
             onMain {
                 if (!isCurrent() || !isGameCouldContinue()) return@onMain
                 if (roomImpl != null && roomImpl.sessionToken != expectedToken) return@onMain
+                val activeToken = if (roomImpl != null && expectedToken == 0L) {
+                    if (!roomImpl.commitSession(token, RwppRoomOptions())) return@onMain
+                    token
+                } else {
+                    expectedToken
+                }
                 NativeGameLifecycle.onResume()
                 state.state = State.Playing
                 GamePlatform.openGameScreenIf {
-                    isCurrent() && (roomImpl == null || roomImpl.sessionToken == expectedToken)
+                    isCurrent() && (roomImpl == null || roomImpl.sessionToken == activeToken)
                 }
             }
         }
@@ -841,4 +869,23 @@ internal fun roomUnitCapTarget(
     !networked || !isServer -> RoomUnitCapTarget.None
     singlePlayerServer -> RoomUnitCapTarget.SinglePlayerHost
     else -> RoomUnitCapTarget.MultiplayerHost
+}
+
+internal inline fun <T> commitLocalSessionForLoad(
+    commit: () -> Boolean,
+    clear: () -> Unit,
+    load: () -> T,
+    succeeded: (T) -> Boolean,
+): T? {
+    if (!commit()) return null
+    val result = try {
+        load()
+    } catch (failure: Throwable) {
+        clear()
+        throw failure
+    }
+    if (!succeeded(result)) {
+        clear()
+    }
+    return result
 }
