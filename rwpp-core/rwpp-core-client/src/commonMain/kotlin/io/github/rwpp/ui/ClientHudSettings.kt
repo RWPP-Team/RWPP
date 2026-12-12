@@ -283,7 +283,11 @@ internal fun ClientHudSettings(settings: Settings) {
             AeroSettingToggle(
                 readI18n("rwpp.hud.editor.settings.chatTeam"),
                 settings.hudChatShowTeam
-            ) { settings.hudChatShowTeam = it }
+            ) { settings.hudChatShowTeam = it; UI.refreshChatMessages() }
+            AeroSettingToggle(
+                readI18n("rwpp.hud.editor.settings.chatSpawn"),
+                settings.hudChatShowSpawn
+            ) { settings.hudChatShowSpawn = it; UI.refreshChatMessages() }
             AeroSettingToggle(
                 readI18n("rwpp.hud.editor.settings.chatTimestamp"),
                 settings.hudChatShowTimestamp

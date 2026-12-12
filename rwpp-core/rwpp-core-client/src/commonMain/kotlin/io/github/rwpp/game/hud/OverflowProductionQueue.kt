@@ -19,8 +19,11 @@ import com.corrodinggames.rts.game.units.actions.ActionType
 import com.corrodinggames.rts.game.units.actions.IndirectedAction
 import com.corrodinggames.rts.game.units.actions.QueueUnitAction
 import com.corrodinggames.rts.game.units.actions.SpecialAction
+import com.corrodinggames.rts.game.units.actions.SpecialActionCategory
+import com.corrodinggames.rts.game.units.buildings.AntiNukeLauncher
 import com.corrodinggames.rts.game.units.buildings.BuildQueueItem
 import com.corrodinggames.rts.game.units.buildings.FactoryInterface
+import com.corrodinggames.rts.game.units.buildings.NukeLauncher
 import com.corrodinggames.rts.game.units.custom.price.CustomPrice
 import com.corrodinggames.rts.gameFramework.CommandControllerCommand
 import com.corrodinggames.rts.gameFramework.GameEngine
@@ -424,7 +427,29 @@ internal object OverflowProductionQueue {
     }
 
     private fun isProductionAction(action: SpecialAction): Boolean =
-        action.actionType == ActionType.none || action.actionType == ActionType.popupQueue
+        (action.actionType == ActionType.none || action.actionType == ActionType.popupQueue) &&
+            !isExcludedSpecialProduction(owner = null, action = action)
+
+    /**
+     * Special ordnance/stockpile actions (such as building nukes or anti-nuke missiles) spend
+     * resources directly into the native queue instead of entering the waiting queue.
+     */
+    internal fun isExcludedSpecialProduction(owner: OrderableUnit?, action: SpecialAction): Boolean {
+        val nativeAction = (action as? IndirectedAction)?.wrappedAction ?: action
+        val effectiveOwner = (action as? IndirectedAction)?.targetUnit ?: owner
+        if (effectiveOwner is NukeLauncher || effectiveOwner is AntiNukeLauncher) return true
+        return isExcludedSpecialProduction(
+            category = runCatching { nativeAction.actionCategory }.getOrNull(),
+            producesUnitType = runCatching { nativeAction.unitType != null }.getOrDefault(false),
+            canQueueMultiple = runCatching { nativeAction.canQueueMultiple() }.getOrDefault(false),
+        )
+    }
+
+    internal fun isExcludedSpecialProduction(
+        category: SpecialActionCategory?,
+        producesUnitType: Boolean,
+        canQueueMultiple: Boolean,
+    ): Boolean = category == SpecialActionCategory.queueUnit && !producesUnitType && !canQueueMultiple
 
     internal enum class Admission { Ready, Resources, Waiting, Blocked }
 
@@ -479,7 +504,12 @@ internal object OverflowProductionQueue {
 
     private fun resolveQueueAction(owner: OrderableUnit, id: ActionId): SpecialAction? =
         runCatching {
-            owner.getSpecialAction(id)?.takeIf { it is QueueUnitAction && isProductionAction(it) && it.getCountForUnit(owner, false) >= 0 }
+            owner.getSpecialAction(id)?.takeIf {
+                it is QueueUnitAction &&
+                    isProductionAction(it) &&
+                    !isExcludedSpecialProduction(owner, it) &&
+                    it.getCountForUnit(owner, false) >= 0
+            }
         }.getOrNull()
 }
 

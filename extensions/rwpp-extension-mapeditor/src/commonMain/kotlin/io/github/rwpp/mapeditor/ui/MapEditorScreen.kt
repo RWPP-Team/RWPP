@@ -79,6 +79,7 @@ import io.github.rwpp.mapeditor.platform.chooseFileToSave
 import io.github.rwpp.mapeditor.platform.exportViaPlatformDocument
 import io.github.rwpp.mapeditor.platform.isAndroidPlatform
 import io.github.rwpp.mapeditor.platform.releaseImportedFile
+import io.github.rwpp.mapeditor.tmx.TmxSerializer
 import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -291,6 +292,79 @@ fun MapEditorScreen(
                 }
             }
 
+            override fun exportTilesetTsx(tilesetIndex: Int) {
+                val tileset = state.map?.tilesets?.getOrNull(tilesetIndex) ?: return
+                runAsync {
+                    val baseName = tileset.name.ifBlank { "tileset" }.replace(Regex("[^A-Za-z0-9_.-]+"), "_")
+                    val suggested = "$baseName.tsx"
+                    if (isAndroidPlatform()) {
+                        val tsxText = withContext(Dispatchers.IO) {
+                            TmxSerializer.serializeTsx(tileset, includeEmbeddedPng = !tileset.builtin)
+                        }
+                        val exported = exportViaPlatformDocument(suggested, tsxText.toByteArray(Charsets.UTF_8)).getOrThrow()
+                        if (exported) state.setStatus("mapeditor.status.tilesetExported", suggested)
+                    } else {
+                        val target = chooseFileToSave(
+                            readI18n("mapeditor.tileset.exportTsxTitle"),
+                            state.file?.parentFile ?: services.tilesetLibrary.libraryDirectory,
+                            suggested,
+                        ) ?: return@runAsync
+                        withContext(Dispatchers.IO) {
+                            state.exportTilesetTsx(tilesetIndex, target, includeEmbeddedPng = !tileset.builtin)
+                        }
+                    }
+                }
+            }
+
+            override fun exportTilesetPng(tilesetIndex: Int) {
+                val tileset = state.map?.tilesets?.getOrNull(tilesetIndex) ?: return
+                runAsync {
+                    val pngBytes = withContext(Dispatchers.IO) { state.extractTilesetPngBytes(tilesetIndex) }
+                    if (pngBytes == null) {
+                        state.setStatus("mapeditor.status.imageInvalid", error = true)
+                        return@runAsync
+                    }
+                    val baseName = tileset.name.ifBlank { "tileset" }.replace(Regex("[^A-Za-z0-9_.-]+"), "_")
+                    val suggested = "$baseName.png"
+                    if (isAndroidPlatform()) {
+                        val exported = exportViaPlatformDocument(suggested, pngBytes).getOrThrow()
+                        if (exported) state.setStatus("mapeditor.status.tilesetExported", suggested)
+                    } else {
+                        val target = chooseFileToSave(
+                            readI18n("mapeditor.tileset.exportPngTitle"),
+                            state.file?.parentFile ?: services.tilesetLibrary.libraryDirectory,
+                            suggested,
+                        ) ?: return@runAsync
+                        withContext(Dispatchers.IO) {
+                            target.parentFile?.mkdirs()
+                            target.writeBytes(pngBytes)
+                        }
+                        state.setStatus("mapeditor.status.tilesetExported", target.name)
+                    }
+                }
+            }
+
+            override fun attachImageLayerImage(layerIndex: Int) {
+                if (state.map == null) return
+                runAsync {
+                    val chosen = chooseFileToOpen(
+                        readI18n("mapeditor.layer.pickImageTitle"),
+                        state.file?.parentFile ?: services.gameRoot,
+                        listOf("png", "jpg", "jpeg", "bmp", "webp"),
+                    ) ?: return@runAsync
+                    try {
+                        val bytes = withContext(Dispatchers.IO) { chosen.readBytes() }
+                        val mapDir = state.file?.absoluteFile?.parentFile
+                        val sourcePath = mapDir?.let { dir ->
+                            runCatching { chosen.absoluteFile.relativeTo(dir).invariantSeparatorsPath }.getOrNull()
+                        }?.takeIf { !it.startsWith("../..") } ?: chosen.name
+                        state.attachImageLayerImage(layerIndex, sourcePath, bytes)
+                    } finally {
+                        if (isAndroidPlatform()) releaseImportedFile(chosen)
+                    }
+                }
+            }
+
             override fun requestClose() {
                 guardDirty {
                     state.deleteDraft()
@@ -314,7 +388,7 @@ fun MapEditorScreen(
     val warnCount = state.issues.count { it.severity == Severity.WARN }
 
     CompositionLocalProvider(LocalContentColor provides colors.onSurface) {
-        BoxWithConstraints(Modifier.fillMaxSize().background(colors.background)) {
+        BoxWithConstraints(Modifier.fillMaxSize().background(colors.background.copy(alpha = 1f))) {
             // Use the single-canvas + slide-over drawer workspace on phones, Small windows, and
             // compact desktop windows (e.g. 800×600) where a 3-column layout would crush panels.
             val isTouchLayout = forceTouchLayout ?: (
@@ -442,18 +516,19 @@ fun MapEditorScreen(
     if (showGameMapsDialog) {
         GameMapBrowserDialog(
             state = state,
-            onOpenFile = { file, isOfficial ->
+            onOpenEntry = { entry ->
                 showGameMapsDialog = false
                 runAsync {
-                    val doc = if (isOfficial || isAndroidPlatform()) {
-                        val bytes = withContext(Dispatchers.IO) { file.readBytes() }
-                        state.prepareOpenBytes(bytes, file.name, file.parentFile, file = null)
+                    val backing = entry.backingFile
+                    val doc = if (!entry.isOfficial && !isAndroidPlatform() && backing != null && backing.isFile) {
+                        state.prepareOpen(backing)
                     } else {
-                        state.prepareOpen(file)
+                        val bytes = withContext(Dispatchers.IO) { entry.readBytes() }
+                        state.prepareOpenBytes(bytes, entry.fileName, backing?.parentFile, file = null)
                     }
                     state.loadDocument(doc)
                     state.deleteDraft()
-                    state.setStatus("mapeditor.status.opened", file.name)
+                    state.setStatus("mapeditor.status.opened", entry.fileName)
                 }
             },
             onDismiss = { showGameMapsDialog = false },
@@ -685,7 +760,7 @@ private fun DesktopEditorWorkspace(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     TilesetPanel(state, actions, Modifier.fillMaxWidth().weight(1.2f))
-                    LayerPanel(state, Modifier.fillMaxWidth().weight(1f))
+                    LayerPanel(state, Modifier.fillMaxWidth().weight(1f), actions = actions)
                 }
             }
 
@@ -703,47 +778,56 @@ private fun DesktopEditorWorkspace(
             }
         }
 
-        // Bottom status bar
-        AeroPanel(
-            Modifier.fillMaxWidth().onGloballyPositioned { onStatusMeasured(it.boundsInRoot()) },
-            borderColor = colors.outlineVariant,
+        // Bottom status bar (isolated composable so hover/zoom ticks never recompose the workspace)
+        DesktopStatusBar(state = state, onStatusMeasured = onStatusMeasured)
+    }
+}
+
+@Composable
+private fun DesktopStatusBar(
+    state: EditorState,
+    onStatusMeasured: (Rect) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    AeroPanel(
+        Modifier.fillMaxWidth().onGloballyPositioned { onStatusMeasured(it.boundsInRoot()) },
+        borderColor = colors.outlineVariant,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val statusText = state.status?.let { formatStatusText(it.key, it.args) }
-                    ?: readI18n("mapeditor.status.ready")
-                Text(
-                    text = statusText,
-                    fontSize = 11.sp,
-                    color = if (state.status?.error == true) colors.error else colors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                val map = state.map
-                val meta = buildString {
-                    if (state.hoverTileX >= 0 && state.hoverTileY >= 0) {
-                        append("(${state.hoverTileX},${state.hoverTileY}) · ")
-                    }
-                    if (map != null) {
-                        append("${map.width}×${map.height} (${map.tileWidth}px)")
-                        state.activeLayer?.let { append(" · ${it.name}") }
-                    }
-                    if (state.symmetryMode != SymmetryMode.NONE) {
-                        append(" · ${readI18n("mapeditor.symmetry.${state.symmetryMode.key}")}")
-                    }
-                    append(" · ${(state.zoom * 100).roundToInt()}%")
+            val statusText = state.status?.let { formatStatusText(it.key, it.args) }
+                ?: readI18n("mapeditor.status.ready")
+            Text(
+                text = statusText,
+                fontSize = 11.sp,
+                color = if (state.status?.error == true) colors.error else colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            val map = state.map
+            val meta = buildString {
+                if (state.hoverTileX >= 0 && state.hoverTileY >= 0) {
+                    append("(${state.hoverTileX},${state.hoverTileY}) · ")
                 }
-                Text(
-                    text = meta,
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace,
-                    color = colors.onSurfaceVariant,
-                )
+                if (map != null) {
+                    append("${map.width}×${map.height} (${map.tileWidth}px)")
+                    state.activeLayer?.let { append(" · ${it.name}") }
+                }
+                if (state.symmetryMode != SymmetryMode.NONE) {
+                    append(" · ${readI18n("mapeditor.symmetry.${state.symmetryMode.key}")}")
+                }
+                append(" · ${(state.zoom * 100).roundToInt()}%")
             }
+            Text(
+                text = meta,
+                fontSize = 11.sp,
+                fontFamily = FontFamily.Monospace,
+                color = colors.onSurfaceVariant,
+            )
         }
     }
 }
@@ -974,7 +1058,7 @@ private fun TouchEditorWorkspace(
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             when (activeDrawer) {
                                 TouchDrawer.TILESETS -> TilesetPanel(state, actions, Modifier.fillMaxSize(), embedded = true)
-                                TouchDrawer.LAYERS -> LayerPanel(state, Modifier.fillMaxSize(), embedded = true)
+                                TouchDrawer.LAYERS -> LayerPanel(state, Modifier.fillMaxSize(), embedded = true, actions = actions)
                                 TouchDrawer.OBJECTS -> ObjectListSection(state, Modifier.fillMaxSize(), inDrawer = true)
                                 TouchDrawer.INSPECTOR -> ObjectInspectorPanel(state, Modifier.fillMaxSize(), embedded = true)
                             }
@@ -1337,6 +1421,36 @@ private fun ToolOptionsStrip(
                     accentColor = colors.secondary,
                     height = btnHeight,
                     onClick = { state.showObjects = !state.showObjects },
+                )
+                EditorButton(
+                    text = readI18n("mapeditor.object.alwaysShowName"),
+                    selected = state.alwaysShowSelectedObjectName,
+                    accentColor = Color(0xFF4CE8FF),
+                    height = btnHeight,
+                    onClick = { state.updateAlwaysShowSelectedObjectName(!state.alwaysShowSelectedObjectName) },
+                )
+                Text(
+                    text = readI18n("mapeditor.object.labelSizeShort"),
+                    fontSize = 11.sp,
+                    color = colors.onSurfaceVariant,
+                )
+                EditorButton(
+                    text = "-",
+                    height = btnHeight,
+                    enabled = state.objectLabelFontSize > 8f,
+                    onClick = { state.updateObjectLabelFontSize((state.objectLabelFontSize - 2f).coerceAtLeast(8f)) },
+                )
+                Text(
+                    text = "${state.objectLabelFontSize.roundToInt()}sp",
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = colors.primary,
+                )
+                EditorButton(
+                    text = "+",
+                    height = btnHeight,
+                    enabled = state.objectLabelFontSize < 28f,
+                    onClick = { state.updateObjectLabelFontSize((state.objectLabelFontSize + 2f).coerceAtMost(28f)) },
                 )
                 StripDivider()
                 val sel = state.selectedObject()

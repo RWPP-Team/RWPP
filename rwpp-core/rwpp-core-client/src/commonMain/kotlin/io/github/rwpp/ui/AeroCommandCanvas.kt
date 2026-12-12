@@ -922,14 +922,7 @@ private fun hudActionAvailableNow(
 private fun hudActionQueueEntry(
     action: SpecialAction,
     selection: List<com.corrodinggames.rts.game.units.Unit>,
-): Boolean {
-    for (unit in selection) {
-        if (unit !is OrderableUnit) continue
-        val owned = runCatching { unit.getSpecialAction(action.storedActionId) }.getOrNull() ?: continue
-        if (runCatching { owned.getCountForUnit(unit, false) }.getOrDefault(-1) != -1) return true
-    }
-    return false
-}
+): Boolean = io.github.rwpp.game.hud.hudActionHasQueueEntry(action, selection)
 
 private fun sameCommandButtonVisuals(
     button: CommandButton,

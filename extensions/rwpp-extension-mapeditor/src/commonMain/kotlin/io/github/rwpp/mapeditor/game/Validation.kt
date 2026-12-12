@@ -37,8 +37,9 @@ object MapValidator {
     fun validate(map: TmxMap?): List<ValidationIssue> {
         if (map == null) return emptyList()
         val issues = ArrayList<ValidationIssue>()
-        val tileLayers = map.layers.withIndex().filter { it.value is TmxTileLayer }
-        val objectGroups = map.layers.withIndex().filter { it.value is TmxObjectGroup }
+        val resolved = map.resolvedLayers()
+        val tileLayers = resolved.filter { it.item is TmxTileLayer }.map { IndexedValue(it.topLevelIndex, it.item as TmxTileLayer) }
+        val objectGroups = resolved.filter { it.item is TmxObjectGroup }.map { IndexedValue(it.topLevelIndex, it.item as TmxObjectGroup) }
 
         val ground = tileLayers.firstOrNull { it.value.name.equals("ground", true) }
         if (ground == null) {
@@ -78,15 +79,38 @@ object MapValidator {
             }
         }
 
-        fun rangeOf(gid: Int): Range? = ranges.firstOrNull { gid >= it.tileset.firstGid && gid < it.next }
+        val sortedRanges = ranges.sortedBy { it.tileset.firstGid }.toTypedArray()
+        val sortedFirstGids = IntArray(sortedRanges.size) { sortedRanges[it].tileset.firstGid }
+        var lastRange: Range? = null
+
+        fun rangeOf(gid: Int): Range? {
+            val cached = lastRange
+            if (cached != null && gid >= cached.tileset.firstGid && gid < cached.next) return cached
+            var lo = 0
+            var hi = sortedFirstGids.size - 1
+            var found = -1
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                if (sortedFirstGids[mid] <= gid) {
+                    found = mid
+                    lo = mid + 1
+                } else {
+                    hi = mid - 1
+                }
+            }
+            if (found < 0) return null
+            val candidate = sortedRanges[found]
+            if (gid >= candidate.next) return null
+            lastRange = candidate
+            return candidate
+        }
         fun validGid(gid: Int): Boolean {
             val range = rangeOf(gid) ?: return false
             val local = gid - range.tileset.firstGid
             return range.tileset.tileCount <= 0 || local in 0 until range.tileset.tileCount
         }
 
-        for ((index, item) in tileLayers) {
-            val layer = item as TmxTileLayer
+        for ((index, layer) in tileLayers) {
             val isGround = layer.name.equals("ground", true)
             val isUnits = layer.name.equals("units", true)
             var noUnit = false
@@ -97,16 +121,20 @@ object MapValidator {
             for (cell in layer.data.indices) {
                 val gid = rawGid(layer.data[cell])
                 if (gid == 0) continue
-                val x = cell % layer.width
-                val y = cell / layer.width
-                if (!validGid(gid)) {
+                val range = rangeOf(gid)
+                val local = if (range != null) gid - range.tileset.firstGid else -1
+                if (range == null || (range.tileset.tileCount > 0 && local !in 0 until range.tileset.tileCount)) {
+                    val x = cell % layer.width
+                    val y = cell / layer.width
                     issues += ValidationIssue("invalid-gid-$index", Severity.ERROR, "mapeditor.issue.invalidGid", listOf(layer.name, gid), index, null, x, y)
                     break
                 }
-                val range = rangeOf(gid)!!
-                val properties = range.tileset.tileProperties[gid - range.tileset.firstGid]
+                val tilePropsMap = range.tileset.tileProperties
+                val properties = if (tilePropsMap.isEmpty()) null else tilePropsMap[local]
                 val hasUnit = properties != null && ("unit" in properties || "customUnit" in properties)
                 if (hasUnit) {
+                    val x = cell % layer.width
+                    val y = cell / layer.width
                     if (!noUnit && properties["unit"].isNullOrEmpty() && properties["customUnit"].isNullOrEmpty()) {
                         noUnit = true
                         issues += ValidationIssue("unit-tile-no-unit-$index", Severity.ERROR, "mapeditor.issue.unitTileNoUnit", listOf(layer.name), index, null, x, y)
@@ -126,6 +154,8 @@ object MapValidator {
                     }
                 } else if (!nonUnit && isUnits) {
                     nonUnit = true
+                    val x = cell % layer.width
+                    val y = cell / layer.width
                     issues += ValidationIssue("units-non-unit-$index", Severity.WARN, "mapeditor.issue.unitsLayerNonUnit", listOf(gid), index, null, x, y)
                 }
             }
@@ -179,11 +209,39 @@ object MapValidator {
             for (obj in group.objects) {
                 val label = obj.name.ifBlank { "#${obj.id}" }
                 if (obj.type == "unitAdd") {
-                    if (obj.properties["team"].isNullOrEmpty()) issues += ValidationIssue(
+                    val hasSpawn = !obj.properties["spawnUnits"].isNullOrEmpty()
+                    val hasOtherBehavior = obj.properties.keys.any { key ->
+                        key.equals("globalMessage", ignoreCase = true) ||
+                            key.startsWith("globalMessage_", ignoreCase = true) ||
+                            key.equals("debugMessage", ignoreCase = true) ||
+                            key.equals("alsoActivate", ignoreCase = true) ||
+                            key.equals("activateIds", ignoreCase = true) ||
+                            key.equals("deactivatedBy", ignoreCase = true) ||
+                            key.equals("showOnMap", ignoreCase = true)
+                    }
+                    if (!hasSpawn) {
+                        if (hasOtherBehavior) {
+                            issues += ValidationIssue(
+                                "unitadd-spawn-info-${obj.id}",
+                                Severity.INFO,
+                                "mapeditor.issue.unitAddNoSpawnAsTrigger",
+                                listOf(label),
+                                triggers.index,
+                                obj.id,
+                            )
+                        } else {
+                            issues += ValidationIssue(
+                                "unitadd-spawn-${obj.id}",
+                                Severity.ERROR,
+                                "mapeditor.issue.unitAddNoSpawn",
+                                listOf(label),
+                                triggers.index,
+                                obj.id,
+                            )
+                        }
+                    }
+                    if ((hasSpawn || !hasOtherBehavior) && obj.properties["team"].isNullOrEmpty()) issues += ValidationIssue(
                         "unitadd-team-${obj.id}", Severity.ERROR, "mapeditor.issue.unitAddNoTeam", listOf(label), triggers.index, obj.id,
-                    )
-                    if (obj.properties["spawnUnits"].isNullOrEmpty()) issues += ValidationIssue(
-                        "unitadd-spawn-${obj.id}", Severity.ERROR, "mapeditor.issue.unitAddNoSpawn", listOf(label), triggers.index, obj.id,
                     )
                 }
                 if (obj.type == "move" && obj.properties["target"].isNullOrEmpty()) issues += ValidationIssue(

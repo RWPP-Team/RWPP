@@ -14,4 +14,11 @@ object AndroidGameScreens {
 
     @Volatile
     var close: (() -> Unit)? = null
+
+    /**
+     * Optional close hook that invokes [onClosed] once the outgoing game surface finishes closing.
+     * Returns true when a live surface close is being awaited, or false when no surface was open.
+     */
+    @Volatile
+    var closeAndAwait: ((onClosed: () -> Unit) -> Boolean)? = null
 }

@@ -18,9 +18,12 @@ import io.github.rwpp.api.event.events.PlayerLeaveEvent
 import io.github.rwpp.api.event.events.RoomReturnedEvent
 import io.github.rwpp.api.extension.*
 import io.github.rwpp.api.game.Game
+import io.github.rwpp.api.game.rules.ScheduledSimMutation
 import io.github.rwpp.api.game.rules.SyncedAreaGrid
 import io.github.rwpp.api.game.rules.SyncedRoomRules
 import io.github.rwpp.api.game.rules.SyncedRoomRulesState
+import io.github.rwpp.api.game.rules.SyncedSimMutation
+import io.github.rwpp.api.game.rules.TeamAllianceEntry
 import io.github.rwpp.api.logging.logger
 import io.github.rwpp.api.net.Net
 import io.github.rwpp.api.net.PacketDirection
@@ -98,6 +101,13 @@ object ExtensionDataProtocol {
         SyncedRulesUpdateCodec,
         maxPayloadBytes = 256 * 1024,
     )
+    internal val simMutationKey = PayloadKey(
+        "rwpp:ext-sim-mutation",
+        1,
+        PacketDirection.SERVER_TO_CLIENT,
+        ScheduledSimMutationCodec,
+        maxPayloadBytes = 16 * 1024,
+    )
 
     fun install(owner: EventOwner) {
         val localTeamProvider: () -> Int = { GameEngine.getInstance()?.playerTeam?.teamId ?: 0 }
@@ -131,6 +141,12 @@ object ExtensionDataProtocol {
                 sendRules(peer, SyncedRulesUpdate(resolveForTeam(teamId)))
             }
         }
+        SyncedSimulationExecutor.install()
+        SyncedSimulationExecutor.onHostBroadcast = { message ->
+            sendToPeers(null) { peer, _ ->
+                sendSimMutation(peer, message)
+            }
+        }
 
         SelectionObserver.remoteSyncNeededProvider = {
             val net = GameEngine.getInstance()?.networkEngine
@@ -152,6 +168,10 @@ object ExtensionDataProtocol {
         net.payloadRegistry.register(owner, simRulesKey) { connection, update ->
             if (!isAuthoritativeServerConnection(connection)) return@register
             SyncedRoomRules.applyRemote(update.state)
+        }
+        net.payloadRegistry.register(owner, simMutationKey) { connection, message ->
+            if (!isAuthoritativeServerConnection(connection)) return@register
+            SyncedSimulationExecutor.receiveRemote(message)
         }
         net.payloadRegistry.register(owner, surfaceActionKey) { connection, msg ->
             val peer = connection ?: return@register
@@ -225,6 +245,10 @@ object ExtensionDataProtocol {
         SyncedRoomRules.hostedSnapshotFor(teamId)?.let { rules ->
             sendRules(connection, SyncedRulesUpdate(rules))
         }
+        val currentTick = GameEngine.getInstance()?.simulationTick ?: 0
+        for (mutation in SyncedSimulationExecutor.snapshotMessagesForPeer(currentTick)) {
+            sendSimMutation(connection, mutation)
+        }
     }
 
     /** Ensures late-negotiated peers receive an initial snapshot once payload support is ready. */
@@ -239,6 +263,7 @@ object ExtensionDataProtocol {
         ExtensionSurfaces.clearMatch()
         MapOverlays.clearMatch()
         SyncedRoomRules.clearMatch()
+        SyncedSimulationExecutor.clearMatchState()
         SelectionObserver.clearRemote()
         lastSentSelection = null
         lastSentSelectionNs = 0L
@@ -284,6 +309,13 @@ object ExtensionDataProtocol {
         if (!net.supportsPayload(peer, simRulesKey)) return
         runCatching { net.sendPayloadToClient(peer, simRulesKey, update) }
             .onFailure { extProtoLog.warn("Could not send synced room rules to ${peer.player?.name}", it) }
+    }
+
+    private fun sendSimMutation(peer: Connection, message: ScheduledSimMutation) {
+        val net = appKoin.get<Net>()
+        if (!net.supportsPayload(peer, simMutationKey)) return
+        runCatching { net.sendPayloadToClient(peer, simMutationKey, message) }
+            .onFailure { extProtoLog.warn("Could not send synced simulation mutation to ${peer.player?.name}", it) }
     }
 
     private fun sendClientSurfaceAction(key: ExtensionSurfaceKey, actionId: String): Boolean {
@@ -910,6 +942,101 @@ internal object SyncedRulesUpdateCodec : PayloadCodec<SyncedRulesUpdate> {
         }
         require(pos == expectedSize) { "RLE size mismatch: $pos != $expectedSize" }
         return out
+    }
+}
+
+internal object ScheduledSimMutationCodec : PayloadCodec<ScheduledSimMutation> {
+    private const val MAX_ENTRIES = 64
+
+    override fun encode(value: ScheduledSimMutation): ByteArray = encodeBytes {
+        writeInt(value.targetTick)
+        writeLong(value.sequence)
+        when (val op = value.mutation) {
+            is SyncedSimMutation.SetTeamAlliances -> {
+                writeByte(1)
+                writeList(op.entries, MAX_ENTRIES) { entry ->
+                    writeShort(entry.teamId)
+                    writeInt(entry.allyTeam)
+                    writeBoolean(entry.explicitAllyTeam)
+                }
+            }
+            is SyncedSimMutation.TransferCredits -> {
+                writeByte(2)
+                writeShort(op.fromTeam)
+                writeShort(op.toTeam)
+                writeDouble(op.amount)
+            }
+            is SyncedSimMutation.TransferUnitsInArea -> {
+                writeByte(3)
+                writeShort(op.fromTeam)
+                writeShort(op.toTeam)
+                writeFloat(op.left)
+                writeFloat(op.top)
+                writeFloat(op.right)
+                writeFloat(op.bottom)
+            }
+            is SyncedSimMutation.SetSharedControl -> {
+                writeByte(4)
+                writeShort(op.teamId)
+                writeBoolean(op.enabled)
+            }
+            is SyncedSimMutation.SetTeamFrozen -> {
+                writeByte(5)
+                writeShort(op.teamId)
+                writeBoolean(op.frozen)
+            }
+        }
+    }
+
+    override fun decode(payload: ByteArray): ScheduledSimMutation = decodeBytes(payload) {
+        val targetTick = readInt()
+        require(targetTick >= -1) { "Invalid targetTick: $targetTick" }
+        val sequence = readLong()
+        require(sequence >= 0L) { "Invalid sequence: $sequence" }
+        val mutation = when (val tag = readUnsignedByte()) {
+            1 -> SyncedSimMutation.SetTeamAlliances(
+                readList(MAX_ENTRIES) {
+                    val teamId = readShort().toInt()
+                    val allyTeam = readInt()
+                    val explicit = readBoolean()
+                    require(teamId in 0..255) { "Invalid teamId: $teamId" }
+                    TeamAllianceEntry(teamId, allyTeam, explicit)
+                },
+            )
+            2 -> {
+                val fromTeam = readShort().toInt()
+                val toTeam = readShort().toInt()
+                val amount = readDouble()
+                require(fromTeam in 0..255 && toTeam in 0..255) { "Invalid credit transfer teams: $fromTeam->$toTeam" }
+                require(amount.isFinite() && amount >= 0.0) { "Invalid credit transfer amount: $amount" }
+                SyncedSimMutation.TransferCredits(fromTeam, toTeam, amount)
+            }
+            3 -> {
+                val fromTeam = readShort().toInt()
+                val toTeam = readShort().toInt()
+                val left = readFiniteFloat()
+                val top = readFiniteFloat()
+                val right = readFiniteFloat()
+                val bottom = readFiniteFloat()
+                require(fromTeam in 0..255 && toTeam in 0..255) { "Invalid unit transfer teams: $fromTeam->$toTeam" }
+                require(right >= left && bottom >= top) { "Invalid area bounds" }
+                SyncedSimMutation.TransferUnitsInArea(fromTeam, toTeam, left, top, right, bottom)
+            }
+            4 -> {
+                val teamId = readShort().toInt()
+                val enabled = readBoolean()
+                require(teamId in 0..255) { "Invalid teamId: $teamId" }
+                SyncedSimMutation.SetSharedControl(teamId, enabled)
+            }
+            5 -> {
+                val teamId = readShort().toInt()
+                val frozen = readBoolean()
+                require(teamId in 0..255) { "Invalid teamId: $teamId" }
+                SyncedSimMutation.SetTeamFrozen(teamId, frozen)
+            }
+            else -> throw IllegalArgumentException("Unknown SyncedSimMutation tag: $tag")
+        }
+        ScheduledSimMutation(targetTick, sequence, mutation)
     }
 }
 

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,6 +36,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +50,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.corrodinggames.rts.gameFramework.network.GameSetupMapType
+import io.github.rwpp.api.game.map.normalizeGameMapPath
 import io.github.rwpp.api.i18n.readI18n
 import io.github.rwpp.api.ui.aero.AeroBadge
 import io.github.rwpp.api.ui.aero.AeroDivider
@@ -58,6 +62,10 @@ import io.github.rwpp.api.ui.aero.AeroTabRow
 import io.github.rwpp.api.ui.aero.AeroTextField
 import io.github.rwpp.api.ui.aero.AeroToggleTile
 import io.github.rwpp.api.ui.aero.AnimatedDialog
+import io.github.rwpp.mapeditor.game.LiveClientCatalog
+import io.github.rwpp.mapeditor.platform.isAndroidPlatform
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import io.github.rwpp.mapeditor.editor.EditorState
 import io.github.rwpp.mapeditor.game.BuiltinTilesets
 import io.github.rwpp.mapeditor.game.MapFactory
@@ -201,6 +209,8 @@ fun MapSettingsDialog(
     var heightText by remember(map) { mutableStateOf(map.height.toString()) }
     var newKey by remember { mutableStateOf("") }
     var newValue by remember { mutableStateOf("") }
+    var expandedPropKey by remember { mutableStateOf<String?>(null) }
+    var colorPropKey by remember { mutableStateOf<String?>(null) }
 
     val width = widthText.toIntOrNull()
     val height = heightText.toIntOrNull()
@@ -259,24 +269,39 @@ fun MapSettingsDialog(
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 12.sp,
                                     color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.weight(0.4f),
+                                    modifier = Modifier.weight(0.38f),
                                 )
+                                if (key.contains("color", ignoreCase = true)) {
+                                    ColorSwatchButton(
+                                        value = v,
+                                        size = 34.dp,
+                                        onClick = { colorPropKey = key },
+                                    )
+                                }
                                 AeroTextField(
                                     value = v,
                                     onValueChange = { state.setMapProperty(key, it) },
                                     placeholder = "",
-                                    modifier = Modifier.weight(0.6f),
+                                    modifier = Modifier.weight(0.62f),
                                 )
-                                EditorButton(text = "×", isDanger = true, onClick = { state.setMapProperty(key, null) })
+                                EditorButton(
+                                    text = "+",
+                                    selected = v.length > 20 || '\n' in v,
+                                    accentColor = MaterialTheme.colorScheme.secondary,
+                                    height = 34.dp,
+                                    onClick = { expandedPropKey = key },
+                                )
+                                EditorButton(text = "×", isDanger = true, height = 34.dp, onClick = { state.setMapProperty(key, null) })
                             }
                         }
 
                         item(key = "settings-add-prop") {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
                                 AeroTextField(newKey, { newKey = it }, readI18n("mapeditor.inspector.keyPlaceholder"), Modifier.weight(0.4f))
                                 AeroTextField(newValue, { newValue = it }, readI18n("mapeditor.inspector.valuePlaceholder"), Modifier.weight(0.6f))
                                 EditorButton(
                                     text = "+",
+                                    height = 38.dp,
                                     enabled = newKey.isNotBlank(),
                                     onClick = {
                                         state.setMapProperty(newKey.trim(), newValue)
@@ -291,6 +316,30 @@ fun MapSettingsDialog(
                 }
             }
         }
+    }
+
+    expandedPropKey?.let { key ->
+        ExpandedTextPropertyDialog(
+            title = key,
+            initialValue = map.properties[key].orEmpty(),
+            onApply = { next ->
+                state.setMapProperty(key, next)
+                expandedPropKey = null
+            },
+            onDismiss = { expandedPropKey = null },
+        )
+    }
+
+    colorPropKey?.let { key ->
+        ColorPickerDialog(
+            title = key,
+            initialValue = map.properties[key].orEmpty(),
+            onApply = { next ->
+                state.setMapProperty(key, next)
+                colorPropKey = null
+            },
+            onDismiss = { colorPropKey = null },
+        )
     }
 }
 
@@ -367,28 +416,198 @@ fun ValidationDialog(
     }
 }
 
-/** Quick browser for opening custom maps in `mods/maps` or official maps in `assets/maps`. */
+/** One game map entry resolvable on both desktop filesystems and Android APK/SD storage. */
+data class GameMapBrowserEntry(
+    val key: String,
+    val fileName: String,
+    val displayName: String,
+    val subtitle: String,
+    val isOfficial: Boolean,
+    val backingFile: File? = null,
+    val readBytes: () -> ByteArray,
+)
+
+private fun loadGameMapCatalog(state: EditorState): Pair<List<GameMapBrowserEntry>, List<GameMapBrowserEntry>> {
+    val customByKey = LinkedHashMap<String, GameMapBrowserEntry>()
+    val officialByKey = LinkedHashMap<String, GameMapBrowserEntry>()
+
+    fun addCustomFile(file: File, rootLabel: String? = null) {
+        if (!file.isFile || !file.name.endsWith(".tmx", ignoreCase = true)) return
+        val canonical = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath).replace('\\', '/').lowercase()
+        val dedupeKey = "file:${file.name.lowercase()}"
+        if (canonical in customByKey || dedupeKey in customByKey) return
+        val entry = GameMapBrowserEntry(
+            key = "custom-file:$canonical",
+            fileName = file.name,
+            displayName = file.name,
+            subtitle = rootLabel ?: file.parentFile?.name.orEmpty(),
+            isOfficial = false,
+            backingFile = file,
+            readBytes = { file.readBytes() },
+        )
+        customByKey[canonical] = entry
+        customByKey[dedupeKey] = entry
+    }
+
+    // 1. Desktop / configured custom map directory first (preserves direct backingFile for EDIT on JVM).
+    val customDir = state.services.customMapDirectory
+    if (customDir.isDirectory) {
+        customDir.walkTopDown().maxDepth(3)
+            .filter { it.isFile && it.name.endsWith(".tmx", ignoreCase = true) }
+            .forEach { addCustomFile(it) }
+    }
+
+    // 2. Live Game catalog (works identically on Android APK assets, SD custom maps, mod maps, and Desktop).
+    val game = LiveClientCatalog.resolveGame()
+    if (game != null) {
+        runCatching {
+            val playtestDir = File(game.playtestMapDirectory())
+            if (playtestDir.isDirectory) {
+                playtestDir.walkTopDown().maxDepth(2)
+                    .filter { it.isFile && it.name.endsWith(".tmx", ignoreCase = true) }
+                    .forEach { addCustomFile(it, playtestDir.name) }
+            }
+        }
+        runCatching {
+            for (gmap in game.getAllMapsByMapType(GameSetupMapType.customMap)) {
+                val normPath = normalizeGameMapPath(gmap.enginePath)
+                if (!normPath.endsWith(".tmx", ignoreCase = true)) continue
+                val fileName = normPath.substringAfterLast('/').ifBlank { "${gmap.mapName}.tmx" }
+                val fileDedupe = "file:${fileName.lowercase()}"
+                val pathKey = "custom-game:${normPath.lowercase()}"
+                if (fileDedupe in customByKey || pathKey in customByKey) continue
+                val parentLabel = normPath.substringBeforeLast('/', "").substringAfterLast('/').ifBlank { "custom" }
+                val pretty = gmap.displayName().ifBlank { fileName }
+                val entry = GameMapBrowserEntry(
+                    key = pathKey,
+                    fileName = fileName,
+                    displayName = if (pretty.equals(fileName.removeSuffix(".tmx"), ignoreCase = true)) fileName else "$pretty ($fileName)",
+                    subtitle = parentLabel,
+                    isOfficial = false,
+                    backingFile = null,
+                    readBytes = { gmap.openInputStream().use { it.readBytes() } },
+                )
+                customByKey[pathKey] = entry
+                customByKey[fileDedupe] = entry
+            }
+        }
+        runCatching {
+            for (gmap in game.getAllMapsByMapType(GameSetupMapType.skirmishMap)) {
+                val normPath = normalizeGameMapPath(gmap.enginePath)
+                if (!normPath.endsWith(".tmx", ignoreCase = true)) continue
+                val relKey = normPath.substringAfter("maps/", normPath).lowercase()
+                if (relKey in officialByKey) continue
+                val fileName = normPath.substringAfterLast('/').ifBlank { "${gmap.mapName}.tmx" }
+                val folder = normPath.substringBeforeLast('/', "skirmish").substringAfterLast('/')
+                val pretty = gmap.displayName().ifBlank { fileName }
+                officialByKey[relKey] = GameMapBrowserEntry(
+                    key = "official-skirmish:$relKey",
+                    fileName = fileName,
+                    displayName = if (pretty.equals(fileName.removeSuffix(".tmx"), ignoreCase = true)) fileName else "$pretty ($fileName)",
+                    subtitle = folder,
+                    isOfficial = true,
+                    backingFile = null,
+                    readBytes = { gmap.openInputStream().use { it.readBytes() } },
+                )
+            }
+        }
+        runCatching {
+            for (mission in game.getAllMissions()) {
+                val normPath = normalizeGameMapPath(mission.enginePath)
+                if (!normPath.endsWith(".tmx", ignoreCase = true)) continue
+                val relKey = normPath.substringAfter("maps/", normPath).lowercase()
+                if (relKey in officialByKey) continue
+                val fileName = normPath.substringAfterLast('/').ifBlank { "${mission.mapName}.tmx" }
+                val pretty = mission.displayName().ifBlank { fileName }
+                officialByKey[relKey] = GameMapBrowserEntry(
+                    key = "official-mission:$relKey",
+                    fileName = fileName,
+                    displayName = if (pretty.equals(fileName.removeSuffix(".tmx"), ignoreCase = true)) fileName else "$pretty ($fileName)",
+                    subtitle = mission.type.pathName(),
+                    isOfficial = true,
+                    backingFile = null,
+                    readBytes = { mission.openInputStream().use { it.readBytes() } },
+                )
+            }
+        }
+    }
+
+    // 3. Android common external map directories fallback (in case custom maps live on SD outside Game catalog).
+    if (isAndroidPlatform()) {
+        for (path in listOf(
+            "/sdcard/rustedWarfare/maps",
+            "/sdcard/rusted_warfare_maps",
+            "/sdcard/rustedWarfare/mods/maps",
+        )) {
+            val dir = File(path)
+            if (dir.isDirectory) {
+                runCatching {
+                    dir.walkTopDown().maxDepth(3)
+                        .filter { it.isFile && it.name.endsWith(".tmx", ignoreCase = true) }
+                        .forEach { addCustomFile(it) }
+                }
+            }
+        }
+    }
+
+    // 4. Desktop install `assets/maps` fallback & supplement.
+    val officialDir = File(state.services.gameRoot, "assets/maps")
+    if (officialDir.isDirectory) {
+        officialDir.walkTopDown().maxDepth(3)
+            .filter { it.isFile && it.name.endsWith(".tmx", ignoreCase = true) }
+            .forEach { file ->
+                val rel = file.relativeTo(officialDir).invariantSeparatorsPath
+                val relKey = rel.lowercase()
+                if (relKey in officialByKey) return@forEach
+                officialByKey[relKey] = GameMapBrowserEntry(
+                    key = "official-file:$relKey",
+                    fileName = file.name,
+                    displayName = file.name,
+                    subtitle = file.parentFile?.name.orEmpty(),
+                    isOfficial = true,
+                    backingFile = file,
+                    readBytes = { file.readBytes() },
+                )
+            }
+    }
+
+    val customList = customByKey.values.distinctBy { it.key }
+        .sortedBy { it.displayName.lowercase() }
+    val officialList = officialByKey.values.distinctBy { it.key }
+        .sortedWith(compareBy({ it.subtitle.lowercase() }, { it.displayName.lowercase() }))
+    return customList to officialList
+}
+
+/** Quick browser for opening custom maps or official game maps (cross-platform JVM + Android). */
 @Composable
 fun GameMapBrowserDialog(
     state: EditorState,
-    onOpenFile: (File, Boolean) -> Unit,
+    onOpenEntry: (GameMapBrowserEntry) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var tab by remember { mutableIntStateOf(0) }
     var search by remember { mutableStateOf("") }
-    val customMaps = remember(state.services.gameRoot) {
-        val dir = state.services.customMapDirectory
-        if (!dir.isDirectory) emptyList() else dir.walkTopDown().maxDepth(3)
-            .filter { it.isFile && it.name.endsWith(".tmx", true) }.sortedBy { it.name.lowercase() }.toList()
+    var loading by remember { mutableStateOf(true) }
+    var customMaps by remember { mutableStateOf<List<GameMapBrowserEntry>>(emptyList()) }
+    var officialMaps by remember { mutableStateOf<List<GameMapBrowserEntry>>(emptyList()) }
+
+    LaunchedEffect(state.services.gameRoot) {
+        loading = true
+        val (custom, official) = withContext(Dispatchers.IO) { loadGameMapCatalog(state) }
+        customMaps = custom
+        officialMaps = official
+        // If custom tab is empty on initial open but official maps exist, stay on user's tab unless untouched.
+        loading = false
     }
-    val officialMaps = remember(state.services.gameRoot) {
-        val dir = File(state.services.gameRoot, "assets/maps")
-        if (!dir.isDirectory) emptyList() else dir.walkTopDown().maxDepth(3)
-            .filter { it.isFile && it.name.endsWith(".tmx", true) }.sortedBy { it.relativeTo(dir).invariantSeparatorsPath.lowercase() }.toList()
-    }
+
     val currentList = if (tab == 0) customMaps else officialMaps
     val needle = search.trim().lowercase()
-    val filtered = currentList.filter { needle.isEmpty() || it.name.lowercase().contains(needle) || it.parentFile?.name?.lowercase()?.contains(needle) == true }
+    val filtered = currentList.filter { entry ->
+        needle.isEmpty() ||
+            entry.displayName.lowercase().contains(needle) ||
+            entry.fileName.lowercase().contains(needle) ||
+            entry.subtitle.lowercase().contains(needle)
+    }
 
     AnimatedDialog(onDismissRequest = onDismiss) { dismiss ->
         ResponsiveDialogPanel(maxWidth = 580.dp, maxHeight = 520.dp) { _, panelHeight ->
@@ -418,11 +637,25 @@ fun GameMapBrowserDialog(
                 if (!compactHeight) filterHeader()
                 val mapListState = rememberLazyListState()
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    LazyColumn(state = mapListState, modifier = Modifier.fillMaxSize().padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    LazyColumn(
+                        state = mapListState,
+                        modifier = Modifier.fillMaxSize().padding(end = 10.dp),
+                        contentPadding = PaddingValues(bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         if (compactHeight) {
                             item(key = "browser-filters") { filterHeader() }
                         }
-                        if (filtered.isEmpty()) {
+                        if (loading) {
+                            item(key = "browser-loading") {
+                                Text(
+                                    text = "...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(vertical = 12.dp),
+                                )
+                            }
+                        } else if (filtered.isEmpty()) {
                             item(key = "browser-empty") {
                                 Text(
                                     text = readI18n("mapeditor.browser.empty"),
@@ -432,8 +665,8 @@ fun GameMapBrowserDialog(
                                 )
                             }
                         } else {
-                            items(filtered, key = { it.absolutePath }) { file ->
-                                val isOfficial = tab == 1
+                            items(filtered, key = { it.key }) { entry ->
+                                val openAsCopy = entry.isOfficial || entry.backingFile == null || isAndroidPlatform()
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -443,7 +676,7 @@ fun GameMapBrowserDialog(
                                             interactionSource = remember { MutableInteractionSource() },
                                             indication = null,
                                         ) {
-                                            onOpenFile(file, isOfficial)
+                                            onOpenEntry(entry)
                                             dismiss()
                                         }
                                         .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -451,17 +684,25 @@ fun GameMapBrowserDialog(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Column(Modifier.weight(1f)) {
-                                        Text(file.name, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
                                         Text(
-                                            text = file.parentFile?.name.orEmpty(),
+                                            text = entry.displayName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = entry.subtitle,
                                             fontSize = 11.sp,
                                             fontFamily = FontFamily.Monospace,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                     AeroBadge(
-                                        text = if (isOfficial) "COPY" else "EDIT",
-                                        color = if (isOfficial) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                                        text = if (openAsCopy) "COPY" else "EDIT",
+                                        color = if (openAsCopy) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
                                     )
                                 }
                             }

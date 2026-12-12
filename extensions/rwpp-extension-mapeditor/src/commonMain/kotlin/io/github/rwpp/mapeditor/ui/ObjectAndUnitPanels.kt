@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,10 +34,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -45,10 +49,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,6 +77,7 @@ import io.github.rwpp.api.ui.aero.AeroPanel
 import io.github.rwpp.api.ui.aero.AeroTextField
 import io.github.rwpp.api.ui.aero.AeroToggleTile
 import io.github.rwpp.api.ui.aero.AnimatedDialog
+import io.github.rwpp.api.ui.aero.LocalAeroFocusTracker
 import io.github.rwpp.api.ui.core.UnitTypeIconBridge
 import io.github.rwpp.mapeditor.editor.EditorState
 import io.github.rwpp.mapeditor.editor.Tool
@@ -84,8 +95,11 @@ import io.github.rwpp.mapeditor.game.SpawnUnits
 import io.github.rwpp.mapeditor.platform.imageBitmapFromArgb
 import io.github.rwpp.mapeditor.tmx.TmxObject
 import io.github.rwpp.mapeditor.tmx.TmxObjectGroup
+import io.github.rwpp.mapeditor.tmx.TmxPoint
 import io.github.rwpp.mapeditor.tmx.TmxSerializer
+import io.github.rwpp.mapeditor.tmx.TmxText
 import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 
 internal const val MIN_TEAM_ID = -1
 internal const val MAX_TEAM_ID = 99
@@ -331,6 +345,44 @@ internal fun ObjectListSection(state: EditorState, modifier: Modifier, inDrawer:
                         placeholder = readI18n("mapeditor.object.searchPlaceholder"),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        EditorButton(
+                            text = readI18n("mapeditor.view.snap"),
+                            selected = state.snapObjectsToGrid,
+                            accentColor = colors.secondary,
+                            height = 22.dp,
+                            onClick = { state.setGridSnap(!state.snapObjectsToGrid) },
+                        )
+                        EditorButton(
+                            text = readI18n("mapeditor.object.alwaysShowName"),
+                            selected = state.alwaysShowSelectedObjectName,
+                            accentColor = Color(0xFF4CE8FF),
+                            height = 22.dp,
+                            onClick = { state.updateAlwaysShowSelectedObjectName(!state.alwaysShowSelectedObjectName) },
+                        )
+                        EditorButton(
+                            text = "-",
+                            height = 22.dp,
+                            enabled = state.objectLabelFontSize > 8f,
+                            onClick = { state.updateObjectLabelFontSize((state.objectLabelFontSize - 2f).coerceAtLeast(8f)) },
+                        )
+                        Text(
+                            text = "${state.objectLabelFontSize.roundToInt()}sp",
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = colors.primary,
+                        )
+                        EditorButton(
+                            text = "+",
+                            height = 22.dp,
+                            enabled = state.objectLabelFontSize < 28f,
+                            onClick = { state.updateObjectLabelFontSize((state.objectLabelFontSize + 2f).coerceAtMost(28f)) },
+                        )
+                    }
                 }
             }
             if (!inDrawer) searchAndMeta()
@@ -625,11 +677,11 @@ internal fun TeamSelectorField(
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = Alignment.Bottom,
         ) {
             EditorButton(
                 text = "-",
-                height = if (compact) 26.dp else 32.dp,
+                height = 38.dp,
                 onClick = {
                     val next = stepTeamValue(value, -1)
                     draft = next
@@ -647,7 +699,7 @@ internal fun TeamSelectorField(
             )
             EditorButton(
                 text = "+",
-                height = if (compact) 26.dp else 32.dp,
+                height = 38.dp,
                 onClick = {
                     val next = stepTeamValue(value, 1)
                     draft = next
@@ -657,7 +709,7 @@ internal fun TeamSelectorField(
             if (allowUnset && value.isNotEmpty()) {
                 EditorButton(
                     text = readI18n("mapeditor.common.clear"),
-                    height = if (compact) 26.dp else 32.dp,
+                    height = 38.dp,
                     onClick = {
                         draft = ""
                         onValueChange("")
@@ -752,6 +804,7 @@ fun ObjectInspectorPanel(
     val colors = MaterialTheme.colorScheme
     val obj = state.selectedObject()
     val groupIndex = state.activeObjectGroupIndex
+    var showFullInspector by remember { mutableStateOf(false) }
 
     val body: @Composable () -> Unit = {
         Column(
@@ -767,6 +820,12 @@ fun ObjectInspectorPanel(
                     AeroHeader(title = "INSPECTOR", tag = "PROPERTIES", modifier = Modifier.weight(1f))
                     if (obj != null) {
                         AeroBadge(text = "#${obj.id}", color = colors.primary)
+                        EditorButton(
+                            text = "+",
+                            accentColor = Color(0xFF4CE8FF),
+                            height = 24.dp,
+                            onClick = { showFullInspector = true },
+                        )
                         EditorButton(
                             text = readI18n("mapeditor.object.duplicate"),
                             height = 24.dp,
@@ -797,6 +856,12 @@ fun ObjectInspectorPanel(
                         modifier = Modifier.weight(1f),
                     )
                     EditorButton(
+                        text = "+",
+                        accentColor = Color(0xFF4CE8FF),
+                        height = 26.dp,
+                        onClick = { showFullInspector = true },
+                    )
+                    EditorButton(
                         text = readI18n("mapeditor.object.duplicate"),
                         height = 26.dp,
                         onClick = { state.duplicateSelectedObject() },
@@ -819,6 +884,16 @@ fun ObjectInspectorPanel(
                     modifier = Modifier.padding(vertical = 8.dp),
                 )
             } else {
+                val stacked = remember(state.structureRevision, state.selectedObjectId, state.lastPickedCandidates) {
+                    state.overlappingObjectsForSelection()
+                }
+                if (stacked.size > 1) {
+                    OverlappingObjectSelector(
+                        state = state,
+                        stacked = stacked,
+                        selectedId = obj.id,
+                    )
+                }
                 ObjectInspectorBody(state, groupIndex, obj, Modifier.fillMaxWidth().weight(1f))
             }
         }
@@ -829,6 +904,136 @@ fun ObjectInspectorPanel(
     } else {
         AeroPanel(modifier, borderColor = colors.outlineVariant) { body() }
     }
+
+    if (showFullInspector && obj != null) {
+        AnimatedDialog(onDismissRequest = { showFullInspector = false }) { dismiss ->
+            ResponsiveDialogPanel(maxWidth = 680.dp, maxHeight = 620.dp) { _, _ ->
+                Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AeroHeaderWithCloseButton(
+                        title = "OBJECT INSPECTOR",
+                        tag = "#${obj.id} ${obj.name.ifBlank { ObjectTypes.effectiveType(obj) }}",
+                        onDismissRequest = dismiss,
+                    )
+                    AeroDivider()
+                    ObjectInspectorBody(state, groupIndex, obj, Modifier.fillMaxWidth().weight(1f), expandAllSections = true)
+                }
+            }
+        }
+    }
+}
+
+private data class ExpandedPropertyPrompt(
+    val title: String,
+    val initialValue: String,
+    val isIdList: Boolean,
+    val onApply: (String) -> Unit,
+)
+
+@Composable
+private fun OverlappingObjectSelector(
+    state: EditorState,
+    stacked: List<Pair<Int, TmxObject>>,
+    selectedId: Int,
+) {
+    val colors = MaterialTheme.colorScheme
+    var expanded by remember { mutableStateOf(true) }
+    val scroll = rememberScrollState()
+    val useNestedScroll = stacked.size > 4
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.surfaceVariant.copy(alpha = 0.24f))
+            .border(1.dp, colors.primary.copy(alpha = 0.45f))
+            .padding(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { expanded = !expanded },
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = if (expanded) "▾" else "▸",
+                fontSize = 11.sp,
+                color = colors.primary,
+            )
+            Text(
+                text = readI18n("mapeditor.inspector.stackedHere"),
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Bold,
+                color = colors.onSurface,
+                modifier = Modifier.weight(1f),
+            )
+            AeroBadge(text = "${stacked.size}", color = colors.primary)
+        }
+        if (expanded) {
+            Box(
+                modifier = if (useNestedScroll) {
+                    Modifier.fillMaxWidth().heightIn(max = 132.dp)
+                } else {
+                    Modifier.fillMaxWidth()
+                },
+            ) {
+                Column(
+                    modifier = if (useNestedScroll) {
+                        Modifier.fillMaxWidth().padding(end = 10.dp).verticalScroll(scroll)
+                    } else {
+                        Modifier.fillMaxWidth()
+                    },
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    for ((grpIdx, item) in stacked) {
+                        val isSel = item.id == selectedId
+                        val effType = ObjectTypes.effectiveType(item)
+                        val propId = item.properties["id"]?.takeIf { it.isNotBlank() }
+                        val title = when {
+                            item.name.isNotBlank() -> item.name
+                            propId != null && effType.isNotBlank() -> "$effType#$propId"
+                            propId != null -> "#$propId"
+                            effType.isNotBlank() -> effType
+                            else -> "#${item.id}"
+                        }
+                        val swatch = Color.fromArgb(ObjectTypes.color(effType, item.name))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(if (isSel) colors.primary.copy(alpha = 0.18f) else colors.surface.copy(alpha = 0.35f))
+                                .border(if (isSel) 1.5.dp else 1.dp, if (isSel) colors.primary else colors.outlineVariant.copy(alpha = 0.5f))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) { state.select(grpIdx, item.id) }
+                                .padding(horizontal = 6.dp, vertical = 3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.size(8.dp).background(swatch))
+                            Text(
+                                text = "#${item.id} $title",
+                                fontSize = 11.sp,
+                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                                color = colors.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (effType.isNotBlank()) {
+                                AeroBadge(text = effType, color = swatch)
+                            }
+                        }
+                    }
+                }
+                if (useNestedScroll) {
+                    EditorVerticalScrollbar(scroll, Modifier.align(Alignment.CenterEnd))
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -837,12 +1042,15 @@ private fun ObjectInspectorBody(
     groupIndex: Int,
     obj: TmxObject,
     modifier: Modifier,
+    expandAllSections: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     val scroll = rememberScrollState()
     var unitPickerField by remember { mutableStateOf<FieldDef?>(null) }
     var pickingUnitHeader by remember { mutableStateOf(false) }
-    var spawnUnitsField by remember { mutableStateOf<String?>(null) }
+    var spawnUnitsField by remember { mutableStateOf<FieldDef?>(null) }
+    var expandedPrompt by remember { mutableStateOf<ExpandedPropertyPrompt?>(null) }
+    var colorPrompt by remember { mutableStateOf<ColorPickerPrompt?>(null) }
     var newPropKey by remember { mutableStateOf("") }
     var newPropVal by remember { mutableStateOf("") }
     val unitBitmaps = remember(state) { HashMap<String, ImageBitmap?>() }
@@ -850,8 +1058,8 @@ private fun ObjectInspectorBody(
     val pointNames = remember(state.structureRevision, state.map) {
         val names = ArrayList<String>()
         names += ""
-        state.map?.layers?.filterIsInstance<TmxObjectGroup>()?.forEach { g ->
-            g.objects.filter { it.type == "point" && it.name.isNotBlank() }.forEach { names += it.name }
+        state.map?.allLeafLayers()?.filterIsInstance<TmxObjectGroup>()?.forEach { g ->
+            g.objects.filter { it.type.equals("point", true) && it.name.isNotBlank() }.forEach { names += it.name }
         }
         names.distinct()
     }
@@ -931,28 +1139,256 @@ private fun ObjectInspectorBody(
                         } else {
                             it.type = chosen.type
                         }
-                        it.point = chosen.point
+                        if (chosen.point) {
+                            it.clearShapes()
+                            it.point = true
+                            it.width = 0.0
+                            it.height = 0.0
+                        } else if (it.point) {
+                            it.point = false
+                            if (it.width <= 0.0) it.width = 40.0
+                            if (it.height <= 0.0) it.height = 40.0
+                        }
                         for ((k, v) in chosen.defaults) if (k !in it.properties) it.properties[k] = v
                     }
                 },
                 modifier = Modifier.fillMaxWidth(),
             )
 
+            // Shape selector (Tiled 1.x compatible: Rectangle / Ellipse / Point / Polygon / Polyline / Text)
+            if (obj.gid == null) {
+                val shapeKeys = remember { listOf("rect", "ellipse", "point", "polygon", "polyline", "text") }
+                val currentShapeIdx = when {
+                    obj.isPolygon -> 3
+                    obj.isPolyline -> 4
+                    obj.isText -> 5
+                    obj.point -> 2
+                    obj.ellipse -> 1
+                    else -> 0
+                }
+                AeroDropdownMenu(
+                    label = readI18n("mapeditor.inspector.shape"),
+                    items = shapeKeys.map { readI18n("mapeditor.shape.$it") },
+                    selectedIndex = currentShapeIdx,
+                    onItemSelected = { idx ->
+                        if (idx == currentShapeIdx) return@AeroDropdownMenu
+                        edit("shape") {
+                            val refW = it.width.takeIf { v -> v > 0.0 } ?: 40.0
+                            val refH = it.height.takeIf { v -> v > 0.0 } ?: 40.0
+                            it.clearShapes()
+                            when (idx) {
+                                0 -> { it.width = refW; it.height = refH }
+                                1 -> { it.ellipse = true; it.width = refW; it.height = refH }
+                                2 -> { it.point = true; it.width = 0.0; it.height = 0.0 }
+                                3 -> {
+                                    it.width = 0.0; it.height = 0.0
+                                    it.polygon = mutableListOf(
+                                        TmxPoint(0.0, 0.0),
+                                        TmxPoint(refW, 0.0),
+                                        TmxPoint(refW, refH),
+                                        TmxPoint(0.0, refH),
+                                    )
+                                }
+                                4 -> {
+                                    it.width = 0.0; it.height = 0.0
+                                    it.polyline = mutableListOf(
+                                        TmxPoint(0.0, 0.0),
+                                        TmxPoint(refW, refH),
+                                    )
+                                }
+                                5 -> {
+                                    it.width = refW.coerceAtLeast(80.0); it.height = refH.coerceAtLeast(24.0)
+                                    it.text = TmxText(text = it.name.ifBlank { "Text" }, pixelSize = 16, color = "#ffffff")
+                                }
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+
             // Geometry
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 InspectorNumberField("X", obj.x, Modifier.weight(1f)) { v -> edit("x") { it.x = v } }
                 InspectorNumberField("Y", obj.y, Modifier.weight(1f)) { v -> edit("y") { it.y = v } }
             }
-            if (!obj.point) {
+            if (!obj.point && !obj.hasVertices) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     InspectorNumberField("W", obj.width, Modifier.weight(1f)) { v -> edit("w") { it.width = v.coerceAtLeast(0.0) } }
                     InspectorNumberField("H", obj.height, Modifier.weight(1f)) { v -> edit("h") { it.height = v.coerceAtLeast(0.0) } }
                 }
             }
+            val verts = obj.vertices()
+            if (verts != null) {
+                var vertsExpanded by remember(obj.id) { mutableStateOf(verts.size <= 12) }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.surfaceVariant.copy(alpha = 0.25f))
+                        .border(1.dp, colors.outlineVariant.copy(alpha = 0.6f))
+                        .padding(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${if (vertsExpanded) "▾" else "▸"} ${readI18n("mapeditor.inspector.vertices", verts.size)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.primary,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) { vertsExpanded = !vertsExpanded },
+                        )
+                        EditorButton(
+                            text = "+ ${readI18n("mapeditor.inspector.addVertex")}",
+                            height = 22.dp,
+                            onClick = {
+                                vertsExpanded = true
+                                edit("add-vertex") { target ->
+                                    val list = target.vertices() ?: return@edit
+                                    val last = list.lastOrNull() ?: TmxPoint(0.0, 0.0)
+                                    list += TmxPoint(last.x + 20.0, last.y)
+                                }
+                            },
+                        )
+                    }
+                    if (vertsExpanded) {
+                        val vertScroll = rememberScrollState()
+                        val useNestedVertScroll = verts.size > 4
+                        Box(
+                            modifier = if (useNestedVertScroll) {
+                                Modifier.fillMaxWidth().heightIn(max = 180.dp)
+                            } else {
+                                Modifier.fillMaxWidth()
+                            },
+                        ) {
+                            Column(
+                                modifier = if (useNestedVertScroll) {
+                                    Modifier.fillMaxWidth().padding(end = 10.dp).verticalScroll(vertScroll)
+                                } else {
+                                    Modifier.fillMaxWidth()
+                                },
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                verts.forEachIndexed { vIdx, pt ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalAlignment = Alignment.Bottom,
+                                    ) {
+                                        Text(
+                                            text = "#$vIdx",
+                                            fontSize = 10.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = colors.onSurfaceVariant,
+                                            modifier = Modifier.padding(bottom = 11.dp),
+                                        )
+                                        InspectorNumberField("dx", pt.x, Modifier.weight(1f)) { nx ->
+                                            edit("vx-$vIdx") { t -> t.vertices()?.let { if (vIdx in it.indices) it[vIdx] = TmxPoint(nx, it[vIdx].y) } }
+                                        }
+                                        InspectorNumberField("dy", pt.y, Modifier.weight(1f)) { ny ->
+                                            edit("vy-$vIdx") { t -> t.vertices()?.let { if (vIdx in it.indices) it[vIdx] = TmxPoint(it[vIdx].x, ny) } }
+                                        }
+                                        EditorButton(
+                                            text = "×",
+                                            isDanger = true,
+                                            enabled = verts.size > (if (obj.isPolygon) 3 else 2),
+                                            height = 38.dp,
+                                            onClick = {
+                                                edit("del-vertex") { t ->
+                                                    t.vertices()?.let { if (vIdx in it.indices) it.removeAt(vIdx) }
+                                                }
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                            if (useNestedVertScroll) {
+                                EditorVerticalScrollbar(vertScroll, Modifier.align(Alignment.CenterEnd))
+                            }
+                        }
+                    }
+                }
+            }
+            obj.text?.let { textObj ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.surfaceVariant.copy(alpha = 0.25f))
+                        .border(1.dp, colors.outlineVariant.copy(alpha = 0.6f))
+                        .padding(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    InspectorTextField(
+                        label = readI18n("mapeditor.inspector.textContent"),
+                        value = textObj.text,
+                        onValueChange = { v -> edit("text-body") { it.text?.text = v } },
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        InspectorNumberField("px", (textObj.pixelSize ?: 16).toDouble(), Modifier.weight(1f)) { v ->
+                            edit("text-px") { it.text?.pixelSize = v.toInt().coerceIn(6, 128) }
+                        }
+                        Box(Modifier.weight(1f)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(readI18n("mapeditor.inspector.textColor"), fontSize = 11.sp, color = colors.onSurfaceVariant)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    ColorSwatchButton(
+                                        value = textObj.color.orEmpty(),
+                                        size = 38.dp,
+                                        onClick = {
+                                            colorPrompt = ColorPickerPrompt(
+                                                title = readI18n("mapeditor.inspector.textColor"),
+                                                initialValue = textObj.color.orEmpty(),
+                                                onApply = { picked -> edit("text-color") { it.text?.color = picked.trim().takeIf(String::isNotEmpty) } },
+                                            )
+                                        },
+                                    )
+                                    AeroTextField(
+                                        value = textObj.color.orEmpty(),
+                                        onValueChange = { v -> edit("text-color") { it.text?.color = v.trim().takeIf(String::isNotEmpty) } },
+                                        placeholder = "#RRGGBB",
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        EditorButton(
+                            text = "B",
+                            selected = textObj.bold,
+                            height = 24.dp,
+                            onClick = { edit("text-bold") { it.text?.bold = !(it.text?.bold ?: false) } },
+                        )
+                        EditorButton(
+                            text = "I",
+                            selected = textObj.italic,
+                            height = 24.dp,
+                            onClick = { edit("text-italic") { it.text?.italic = !(it.text?.italic ?: false) } },
+                        )
+                        EditorButton(
+                            text = "U",
+                            selected = textObj.underline,
+                            height = 24.dp,
+                            onClick = { edit("text-underline") { it.text?.underline = !(it.text?.underline ?: false) } },
+                        )
+                    }
+                }
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Bottom,
             ) {
                 var rotText by remember(obj.id, obj.rotation) {
                     mutableStateOf(obj.rotation?.let { TmxSerializer.number(it) }.orEmpty())
@@ -968,7 +1404,7 @@ private fun ObjectInspectorBody(
                     modifier = Modifier.weight(1f),
                 )
                 if (obj.rotation != null) {
-                    EditorButton(text = readI18n("mapeditor.common.clear"), onClick = { edit("rot") { it.rotation = null } })
+                    EditorButton(text = readI18n("mapeditor.common.clear"), height = 38.dp, onClick = { edit("rot") { it.rotation = null } })
                 }
             }
 
@@ -979,150 +1415,336 @@ private fun ObjectInspectorBody(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            // Typed trigger / marker / unit fields
-            val fields = remember(effectiveType, obj.name) { ObjectTypes.fieldsFor(effectiveType, obj.name) }
-            val knownKeys = remember(fields) { fields.mapTo(HashSet()) { it.key } }
-            if (fields.isNotEmpty()) {
-                AeroDivider()
-                for (field in fields) {
-                    val value = obj.properties[field.key].orEmpty()
-                    val label = readI18n("mapeditor.field.${field.labelKey}")
-                    val setProp: (String) -> Unit = { next ->
-                        edit("prop-${field.key}") {
-                            if (next.isEmpty()) it.properties.remove(field.key) else it.properties[field.key] = next
+            // Typed trigger / marker / unit fields (case-insensitive & alias-aware, grouped in collapsible sections)
+            val fields = remember(effectiveType, obj.name, state.structureRevision) { ObjectTypes.fieldsFor(obj) }
+
+            @Composable
+            fun renderTypedField(field: FieldDef) {
+                val value = field.readValue(obj.properties)
+                val label = readI18n("mapeditor.field.${field.labelKey}")
+                val setProp: (String) -> Unit = { next ->
+                    edit("prop-${field.key}") { field.writeValue(it.properties, next) }
+                }
+                when (field.type) {
+                    FieldType.BOOL -> {
+                        AeroToggleTile(
+                            label = label,
+                            checked = value.equals("true", true),
+                            onCheckedChange = { checked -> setProp(if (checked) "true" else "") },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    FieldType.ENUM -> {
+                        val opts = if (value.isNotEmpty() && value !in field.options) field.options + value else field.options
+                        val idx = opts.indexOf(value).coerceAtLeast(0)
+                        AeroDropdownMenu(
+                            label = label,
+                            items = opts.map { it.ifEmpty { readI18n("mapeditor.common.unset") } },
+                            selectedIndex = idx,
+                            onItemSelected = { setProp(opts[it]) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    FieldType.TEAM -> {
+                        TeamSelectorField(
+                            label = label,
+                            value = value,
+                            allowUnset = true,
+                            allowNone = true,
+                            onValueChange = setProp,
+                        )
+                    }
+                    FieldType.POINT_ID -> {
+                        val opts = if (value.isNotEmpty() && value !in pointNames) pointNames + value else pointNames
+                        val idx = opts.indexOf(value).coerceAtLeast(0)
+                        AeroDropdownMenu(
+                            label = label,
+                            items = opts.map { it.ifEmpty { readI18n("mapeditor.common.unset") } },
+                            selectedIndex = idx,
+                            onItemSelected = { setProp(opts[it]) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    FieldType.UNIT -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(label, fontSize = 11.sp, color = colors.onSurfaceVariant)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.Bottom,
+                            ) {
+                                AeroTextField(
+                                    value = value,
+                                    onValueChange = setProp,
+                                    placeholder = field.placeholder.ifEmpty { "tank" },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                EditorButton(text = readI18n("mapeditor.unit.pick"), height = 38.dp, onClick = { unitPickerField = field })
+                            }
                         }
                     }
-                    when (field.type) {
-                        FieldType.BOOL -> {
-                            AeroToggleTile(
-                                label = label,
-                                checked = value.equals("true", true),
-                                onCheckedChange = { checked -> setProp(if (checked) "true" else "") },
+                    FieldType.UNIT_LIST -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(label, fontSize = 11.sp, color = colors.onSurfaceVariant)
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                        FieldType.ENUM -> {
-                            val opts = if (value.isNotEmpty() && value !in field.options) field.options + value else field.options
-                            val idx = opts.indexOf(value).coerceAtLeast(0)
-                            AeroDropdownMenu(
-                                label = label,
-                                items = opts.map { it.ifEmpty { readI18n("mapeditor.common.unset") } },
-                                selectedIndex = idx,
-                                onItemSelected = { setProp(opts[it]) },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                        FieldType.TEAM -> {
-                            TeamSelectorField(
-                                label = label,
-                                value = value,
-                                allowUnset = true,
-                                allowNone = true,
-                                onValueChange = setProp,
-                            )
-                        }
-                        FieldType.POINT_ID -> {
-                            val opts = if (value.isNotEmpty() && value !in pointNames) pointNames + value else pointNames
-                            val idx = opts.indexOf(value).coerceAtLeast(0)
-                            AeroDropdownMenu(
-                                label = label,
-                                items = opts.map { it.ifEmpty { readI18n("mapeditor.common.unset") } },
-                                selectedIndex = idx,
-                                onItemSelected = { setProp(opts[it]) },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                        FieldType.UNIT -> {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(label, fontSize = 11.sp, color = colors.onSurfaceVariant)
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    AeroTextField(
-                                        value = value,
-                                        onValueChange = setProp,
-                                        placeholder = field.placeholder.ifEmpty { "tank" },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    EditorButton(text = readI18n("mapeditor.unit.pick"), onClick = { unitPickerField = field })
-                                }
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.Bottom,
+                            ) {
+                                AeroTextField(
+                                    value = value,
+                                    onValueChange = setProp,
+                                    placeholder = field.placeholder.ifEmpty { "tank*3, heavyTank" },
+                                    modifier = Modifier.weight(1f),
+                                )
+                                EditorButton(text = readI18n("mapeditor.spawnUnits.edit"), height = 38.dp, onClick = { spawnUnitsField = field })
                             }
                         }
-                        FieldType.UNIT_LIST -> {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(label, fontSize = 11.sp, color = colors.onSurfaceVariant)
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    AeroTextField(
-                                        value = value,
-                                        onValueChange = setProp,
-                                        placeholder = field.placeholder.ifEmpty { "tank*3, heavyTank" },
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    EditorButton(text = readI18n("mapeditor.spawnUnits.edit"), onClick = { spawnUnitsField = field.key })
-                                }
+                    }
+                    FieldType.ID_LIST -> {
+                        InspectorExpandableTextField(
+                            label = label,
+                            value = value,
+                            onValueChange = setProp,
+                            placeholder = field.placeholder.ifEmpty { "id1, id2, !id3" },
+                            onExpand = {
+                                expandedPrompt = ExpandedPropertyPrompt(
+                                    title = "$label (${field.key})",
+                                    initialValue = value,
+                                    isIdList = true,
+                                    onApply = setProp,
+                                )
+                            },
+                        )
+                    }
+                    FieldType.TEXT -> {
+                        InspectorExpandableTextField(
+                            label = label,
+                            value = value,
+                            onValueChange = setProp,
+                            placeholder = field.placeholder,
+                            multiline = true,
+                            onExpand = {
+                                expandedPrompt = ExpandedPropertyPrompt(
+                                    title = "$label (${field.key})",
+                                    initialValue = value,
+                                    isIdList = false,
+                                    onApply = setProp,
+                                )
+                            },
+                        )
+                    }
+                    FieldType.COLOR -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(label, fontSize = 11.sp, color = colors.onSurfaceVariant)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ColorSwatchButton(
+                                    value = value,
+                                    size = 38.dp,
+                                    onClick = {
+                                        colorPrompt = ColorPickerPrompt(
+                                            title = "$label (${field.key})",
+                                            initialValue = value,
+                                            onApply = setProp,
+                                        )
+                                    },
+                                )
+                                AeroTextField(
+                                    value = value,
+                                    onValueChange = setProp,
+                                    placeholder = field.placeholder.ifEmpty { "#RRGGBB" },
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
                         }
-                        FieldType.TEXT -> {
-                            InspectorTextField(
-                                label = label,
-                                value = value,
-                                onValueChange = setProp,
-                                placeholder = field.placeholder,
-                                multiline = true,
-                            )
+                    }
+                    FieldType.STRING -> {
+                        InspectorExpandableTextField(
+                            label = label,
+                            value = value,
+                            onValueChange = setProp,
+                            placeholder = field.placeholder,
+                            onExpand = {
+                                expandedPrompt = ExpandedPropertyPrompt(
+                                    title = "$label (${field.key})",
+                                    initialValue = value,
+                                    isIdList = false,
+                                    onApply = setProp,
+                                )
+                            },
+                        )
+                    }
+                    else -> {
+                        InspectorTextField(
+                            label = label,
+                            value = value,
+                            onValueChange = setProp,
+                            placeholder = field.placeholder,
+                        )
+                    }
+                }
+            }
+
+            if (fields.isNotEmpty()) {
+                val activationFields = fields.filter { it.key in ObjectTypes.TRIGGER_ACTIVATION_KEYS }
+                val messageFields = fields.filter { it.key in ObjectTypes.TRIGGER_MESSAGE_KEYS }
+                val specificFields = fields.filter { it.key !in ObjectTypes.TRIGGER_ACTIVATION_KEYS && it.key !in ObjectTypes.TRIGGER_MESSAGE_KEYS }
+                val isSplitTrigger = activationFields.isNotEmpty() || messageFields.isNotEmpty()
+
+                if (!isSplitTrigger) {
+                    AeroDivider()
+                    for (field in fields) renderTypedField(field)
+                } else {
+                    if (specificFields.isNotEmpty()) {
+                        val popSpecific = specificFields.count { it.readValue(obj.properties).isNotEmpty() }
+                        var openSpecific by remember(obj.id, expandAllSections) { mutableStateOf(true) }
+                        AeroDivider()
+                        InspectorSectionHeader(
+                            title = readI18n("mapeditor.inspector.sectionSpecific"),
+                            populated = popSpecific,
+                            total = specificFields.size,
+                            expanded = openSpecific,
+                            onToggle = { openSpecific = !openSpecific },
+                        )
+                        if (openSpecific) {
+                            for (field in specificFields) renderTypedField(field)
                         }
-                        else -> {
-                            InspectorTextField(
-                                label = label,
-                                value = value,
-                                onValueChange = setProp,
-                                placeholder = field.placeholder,
-                            )
+                    }
+                    if (activationFields.isNotEmpty()) {
+                        val popAct = activationFields.count { it.readValue(obj.properties).isNotEmpty() }
+                        var openAct by remember(obj.id, expandAllSections) { mutableStateOf(expandAllSections || popAct > 0 || specificFields.isEmpty()) }
+                        AeroDivider()
+                        InspectorSectionHeader(
+                            title = readI18n("mapeditor.inspector.sectionActivation"),
+                            populated = popAct,
+                            total = activationFields.size,
+                            expanded = openAct,
+                            onToggle = { openAct = !openAct },
+                        )
+                        if (openAct) {
+                            for (field in activationFields) renderTypedField(field)
+                        }
+                    }
+                    if (messageFields.isNotEmpty()) {
+                        val popMsg = messageFields.count { it.readValue(obj.properties).isNotEmpty() }
+                        var openMsg by remember(obj.id, expandAllSections) { mutableStateOf(expandAllSections || popMsg > 0) }
+                        AeroDivider()
+                        InspectorSectionHeader(
+                            title = readI18n("mapeditor.inspector.sectionMessages"),
+                            populated = popMsg,
+                            total = messageFields.size,
+                            expanded = openMsg,
+                            onToggle = { openMsg = !openMsg },
+                        )
+                        if (openMsg) {
+                            for (field in messageFields) renderTypedField(field)
                         }
                     }
                 }
             }
 
-            // Custom / extra properties
+            // Custom / extra properties (excluding any keys matched case-insensitively or by alias above)
+            val extraKeys = obj.properties.keys.filterNot { k -> fields.any { it.matchesKey(k) } }
+            var openCustom by remember(obj.id, expandAllSections) { mutableStateOf(true) }
             AeroDivider()
-            Text(
-                text = readI18n("mapeditor.inspector.customProps"),
-                style = MaterialTheme.typography.titleSmall,
-                color = colors.secondary,
+            InspectorSectionHeader(
+                title = readI18n("mapeditor.inspector.customProps"),
+                populated = extraKeys.size,
+                total = extraKeys.size,
+                expanded = openCustom,
+                onToggle = { openCustom = !openCustom },
             )
-            val extraKeys = obj.properties.keys.filterNot { it in knownKeys }
-            for (key in extraKeys) {
-                val v = obj.properties[key].orEmpty()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = key,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = colors.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(0.45f),
-                    )
-                    AeroTextField(
-                        value = v,
-                        onValueChange = { next -> edit("custom-$key") { it.properties[key] = next } },
-                        placeholder = "",
-                        modifier = Modifier.weight(0.55f),
-                    )
-                    EditorButton(
-                        text = "×",
-                        isDanger = true,
-                        onClick = { edit { it.properties.remove(key) } },
-                        height = 28.dp,
-                    )
+            if (openCustom) {
+                val customScroll = rememberScrollState()
+                val useNestedCustomScroll = extraKeys.size > 6
+                if (extraKeys.isNotEmpty()) {
+                    Box(
+                        modifier = if (useNestedCustomScroll) {
+                            Modifier.fillMaxWidth().heightIn(max = 220.dp)
+                        } else {
+                            Modifier.fillMaxWidth()
+                        },
+                    ) {
+                        Column(
+                            modifier = if (useNestedCustomScroll) {
+                                Modifier.fillMaxWidth().padding(end = 10.dp).verticalScroll(customScroll)
+                            } else {
+                                Modifier.fillMaxWidth()
+                            },
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            for (key in extraKeys) {
+                                val v = obj.properties[key].orEmpty()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = key,
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = colors.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(0.4f),
+                                    )
+                                    if (key.contains("color", ignoreCase = true)) {
+                                        ColorSwatchButton(
+                                            value = v,
+                                            size = 28.dp,
+                                            onClick = {
+                                                colorPrompt = ColorPickerPrompt(
+                                                    title = key,
+                                                    initialValue = v,
+                                                    onApply = { next -> edit("custom-$key") { it.properties[key] = next } },
+                                                )
+                                            },
+                                        )
+                                    }
+                                    AeroTextField(
+                                        value = v,
+                                        onValueChange = { next -> edit("custom-$key") { it.properties[key] = next } },
+                                        placeholder = "",
+                                        modifier = Modifier.weight(0.6f).heightIn(max = 56.dp),
+                                    )
+                                    EditorButton(
+                                        text = "+",
+                                        selected = v.length > 20 || '\n' in v,
+                                        accentColor = colors.secondary,
+                                        height = 28.dp,
+                                        onClick = {
+                                            expandedPrompt = ExpandedPropertyPrompt(
+                                                title = key,
+                                                initialValue = v,
+                                                isIdList = false,
+                                                onApply = { next -> edit("custom-$key") { it.properties[key] = next } },
+                                            )
+                                        },
+                                    )
+                                    EditorButton(
+                                        text = "×",
+                                        isDanger = true,
+                                        onClick = { edit { it.properties.remove(key) } },
+                                        height = 28.dp,
+                                    )
+                                }
+                            }
+                        }
+                        if (useNestedCustomScroll) {
+                            EditorVerticalScrollbar(customScroll, Modifier.align(Alignment.CenterEnd))
+                        }
+                    }
                 }
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Bottom,
             ) {
                 AeroTextField(
                     value = newPropKey,
@@ -1146,7 +1768,7 @@ private fun ObjectInspectorBody(
                         newPropKey = ""
                         newPropVal = ""
                     },
-                    height = 28.dp,
+                    height = 38.dp,
                 )
             }
         }
@@ -1177,25 +1799,512 @@ private fun ObjectInspectorBody(
         UnitPickerDialog(
             state = state,
             onPick = { unitName ->
-                edit("prop-${field.key}") { it.properties[field.key] = unitName }
+                edit("prop-${field.key}") { field.writeValue(it.properties, unitName) }
                 unitPickerField = null
             },
             onDismiss = { unitPickerField = null },
         )
     }
 
-    spawnUnitsField?.let { key ->
+    spawnUnitsField?.let { field ->
         SpawnUnitsDialog(
             state = state,
-            initialRaw = obj.properties[key].orEmpty(),
+            initialRaw = field.readValue(obj.properties),
             onApply = { raw ->
-                edit("prop-$key") {
-                    if (raw.isBlank()) it.properties.remove(key) else it.properties[key] = raw
-                }
+                edit("prop-${field.key}") { field.writeValue(it.properties, raw.trim()) }
                 spawnUnitsField = null
             },
             onDismiss = { spawnUnitsField = null },
         )
+    }
+
+    expandedPrompt?.let { active ->
+        if (active.isIdList) {
+            TriggerIdListDialog(
+                state = state,
+                title = active.title,
+                initialValue = active.initialValue,
+                onApply = { next ->
+                    active.onApply(next)
+                    expandedPrompt = null
+                },
+                onDismiss = { expandedPrompt = null },
+            )
+        } else {
+            ExpandedTextPropertyDialog(
+                title = active.title,
+                initialValue = active.initialValue,
+                onApply = { next ->
+                    active.onApply(next)
+                    expandedPrompt = null
+                },
+                onDismiss = { expandedPrompt = null },
+            )
+        }
+    }
+
+    colorPrompt?.let { active ->
+        ColorPickerDialog(
+            title = active.title,
+            initialValue = active.initialValue,
+            onApply = { next ->
+                active.onApply(next)
+                colorPrompt = null
+            },
+            onDismiss = { colorPrompt = null },
+        )
+    }
+}
+
+@Composable
+private fun InspectorSectionHeader(
+    title: String,
+    populated: Int,
+    total: Int,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.surfaceVariant.copy(alpha = 0.28f))
+            .border(1.dp, colors.outlineVariant.copy(alpha = 0.55f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onToggle,
+            )
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = if (expanded) "▾" else "▸",
+            fontSize = 11.sp,
+            color = colors.primary,
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Bold,
+            color = colors.onSurface,
+            modifier = Modifier.weight(1f),
+        )
+        AeroBadge(
+            text = "$populated/$total",
+            color = if (populated > 0) colors.primary else colors.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun InspectorExpandableTextField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String = "",
+    multiline: Boolean = false,
+    onExpand: () -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            val inlineScroll = rememberScrollState()
+            val needsNested = multiline && ('\n' in value || value.length > 60)
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .then(if (multiline) Modifier.heightIn(max = 76.dp) else Modifier),
+            ) {
+                Box(
+                    modifier = if (needsNested) {
+                        Modifier.fillMaxWidth().padding(end = 8.dp).verticalScroll(inlineScroll)
+                    } else {
+                        Modifier.fillMaxWidth()
+                    },
+                ) {
+                    AeroTextField(
+                        value = value,
+                        onValueChange = onValueChange,
+                        placeholder = placeholder,
+                        normalizeInput = if (multiline) { { it } } else { { it.substringAfterLast('\n') } },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (needsNested) {
+                    EditorVerticalScrollbar(inlineScroll, Modifier.align(Alignment.CenterEnd))
+                }
+            }
+            EditorButton(
+                text = "+",
+                selected = value.length > 24 || '\n' in value,
+                accentColor = MaterialTheme.colorScheme.secondary,
+                height = 38.dp,
+                onClick = onExpand,
+            )
+        }
+    }
+}
+
+private data class ColorPickerPrompt(
+    val title: String,
+    val initialValue: String,
+    val onApply: (String) -> Unit,
+)
+
+@Composable
+internal fun ExpandedTextPropertyDialog(
+    title: String,
+    initialValue: String,
+    onApply: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var draft by remember(initialValue) { mutableStateOf(initialValue) }
+    val lineCount = remember(draft) { if (draft.isEmpty()) 0 else draft.count { it == '\n' } + 1 }
+    val colors = MaterialTheme.colorScheme
+    val focusTracker = LocalAeroFocusTracker.current
+    val focusToken = remember { Any() }
+    var isFocused by remember { mutableStateOf(false) }
+    var fieldCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+
+    DisposableEffect(focusTracker, focusToken) {
+        onDispose { focusTracker?.onBlurred(focusToken) }
+    }
+
+    AnimatedDialog(onDismissRequest = onDismiss) { dismiss ->
+        ResponsiveDialogPanel(maxWidth = 640.dp, maxHeight = 560.dp) { _, _ ->
+            Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AeroHeaderWithCloseButton(
+                    title = "PROPERTY EDITOR",
+                    tag = title.take(36),
+                    onDismissRequest = dismiss,
+                )
+                AeroDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.primary,
+                    )
+                    AeroBadge(text = "${draft.length} chars · $lineCount L", color = colors.secondary)
+                }
+                val textScroll = rememberScrollState()
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .background(colors.surfaceVariant.copy(alpha = 0.35f))
+                        .border(
+                            width = if (isFocused) 1.5.dp else 1.dp,
+                            color = if (isFocused) colors.primary else colors.outlineVariant,
+                        )
+                        .onGloballyPositioned { coords ->
+                            fieldCoordinates = coords
+                            if (isFocused && coords.isAttached) {
+                                focusTracker?.updateBounds(focusToken, coords.boundsInRoot())
+                            }
+                        },
+                ) {
+                    BasicTextField(
+                        value = draft,
+                        onValueChange = { draft = it },
+                        singleLine = false,
+                        textStyle = TextStyle(
+                            color = colors.onSurface,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                            fontFamily = FontFamily.Monospace,
+                        ),
+                        cursorBrush = SolidColor(colors.primary),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(textScroll)
+                            .padding(start = 10.dp, top = 10.dp, end = 16.dp, bottom = 10.dp)
+                            .onFocusChanged { state ->
+                                isFocused = state.isFocused
+                                if (state.isFocused) {
+                                    val bounds = fieldCoordinates?.takeIf { it.isAttached }?.boundsInRoot()
+                                    focusTracker?.onFocused(focusToken, bounds)
+                                } else {
+                                    focusTracker?.onBlurred(focusToken)
+                                }
+                            },
+                        decorationBox = { innerTextField ->
+                            Box(Modifier.fillMaxSize()) {
+                                if (draft.isEmpty()) {
+                                    Text(
+                                        text = readI18n("mapeditor.inspector.valuePlaceholder"),
+                                        color = colors.onSurfaceVariant.copy(alpha = 0.6f),
+                                        fontSize = 13.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                    )
+                                }
+                                innerTextField()
+                            }
+                        },
+                    )
+                    EditorVerticalScrollbar(textScroll, Modifier.align(Alignment.CenterEnd))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    EditorButton(
+                        text = readI18n("mapeditor.common.clear"),
+                        isDanger = true,
+                        onClick = { draft = "" },
+                        height = 30.dp,
+                    )
+                    Box(Modifier.weight(1f))
+                    EditorButton(
+                        text = readI18n("mapeditor.common.cancel"),
+                        onClick = dismiss,
+                        height = 30.dp,
+                    )
+                    EditorButton(
+                        text = readI18n("mapeditor.common.apply"),
+                        selected = true,
+                        onClick = { onApply(draft) },
+                        height = 30.dp,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TriggerIdListDialog(
+    state: EditorState,
+    title: String,
+    initialValue: String,
+    onApply: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var draft by remember(initialValue) { mutableStateOf(initialValue) }
+    var search by remember { mutableStateOf("") }
+    val colors = MaterialTheme.colorScheme
+    val tokens = remember(draft) {
+        draft.split(',').map(String::trim).filter(String::isNotEmpty)
+    }
+    val allTriggers = remember(state.map, state.structureRevision) {
+        val out = ArrayList<Triple<String, String, String>>()
+        val seen = HashSet<String>()
+        state.map?.allLeafLayers()?.filterIsInstance<TmxObjectGroup>()?.forEach { grp ->
+            for (o in grp.objects) {
+                val triggerId = o.properties["id"]?.trim()?.takeIf(String::isNotEmpty)
+                    ?: o.name.trim().takeIf(String::isNotEmpty)
+                    ?: o.id.toString()
+                if (seen.add(triggerId.lowercase())) {
+                    val effType = ObjectTypes.effectiveType(o).ifBlank { grp.name }
+                    val detail = o.name.takeIf { it.isNotBlank() && !it.equals(triggerId, true) }
+                        ?: o.properties["comment"]?.take(32)
+                        ?: ""
+                    out += Triple(triggerId, effType, detail)
+                }
+            }
+        }
+        out.sortedBy { it.first.lowercase() }
+    }
+    val filteredTriggers = remember(allTriggers, search) {
+        val q = search.trim().lowercase()
+        if (q.isEmpty()) allTriggers else allTriggers.filter {
+            q in it.first.lowercase() || q in it.second.lowercase() || q in it.third.lowercase()
+        }
+    }
+    val listState = rememberLazyListState()
+
+    fun setTokens(next: List<String>) {
+        draft = next.joinToString(", ")
+    }
+
+    AnimatedDialog(onDismissRequest = onDismiss) { dismiss ->
+        ResponsiveDialogPanel(maxWidth = 620.dp, maxHeight = 580.dp) { _, _ ->
+            Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AeroHeaderWithCloseButton(
+                    title = "TRIGGER ID LIST",
+                    tag = title.take(36),
+                    onDismissRequest = dismiss,
+                )
+                AeroDivider()
+                // Unified globally scrollable list: raw expression, selected chips, search bar, and all triggers
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize().padding(end = 10.dp),
+                        contentPadding = PaddingValues(bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        item(key = "trigger-raw-expr") {
+                            AeroTextField(
+                                value = draft,
+                                onValueChange = { draft = it },
+                                placeholder = "id1, id2, !id3",
+                                normalizeInput = { it },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (tokens.isNotEmpty()) {
+                            item(key = "trigger-selected-chips") {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = readI18n("mapeditor.inspector.selectedIds", tokens.size),
+                                            fontSize = 11.sp,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                        AeroBadge(text = "${tokens.size}", color = colors.primary)
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(colors.surfaceVariant.copy(alpha = 0.2f))
+                                            .border(1.dp, colors.outlineVariant.copy(alpha = 0.55f))
+                                            .padding(6.dp),
+                                    ) {
+                                        FlowRow(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            tokens.forEachIndexed { idx, tok ->
+                                                val negated = tok.startsWith("!")
+                                                Row(
+                                                    modifier = Modifier
+                                                        .background(if (negated) colors.error.copy(alpha = 0.16f) else colors.primary.copy(alpha = 0.14f))
+                                                        .border(1.dp, if (negated) colors.error.copy(alpha = 0.7f) else colors.primary.copy(alpha = 0.7f))
+                                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    Text(
+                                                        text = tok,
+                                                        fontSize = 11.sp,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        color = colors.onSurface,
+                                                        modifier = Modifier.clickable(
+                                                            interactionSource = remember { MutableInteractionSource() },
+                                                            indication = null,
+                                                        ) {
+                                                            val next = tokens.toMutableList()
+                                                            next[idx] = if (negated) tok.removePrefix("!") else "!$tok"
+                                                            setTokens(next)
+                                                        },
+                                                    )
+                                                    Text(
+                                                        text = "×",
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = colors.error,
+                                                        modifier = Modifier.clickable(
+                                                            interactionSource = remember { MutableInteractionSource() },
+                                                            indication = null,
+                                                        ) {
+                                                            val next = tokens.toMutableList()
+                                                            next.removeAt(idx)
+                                                            setTokens(next)
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        item(key = "trigger-search-bar") {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                AeroDivider()
+                                AeroTextField(
+                                    value = search,
+                                    onValueChange = { search = it },
+                                    placeholder = readI18n("mapeditor.object.searchPlaceholder"),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                        items(filteredTriggers, key = { "trig-${it.first}" }) { (trigId, effType, detail) ->
+                            val active = tokens.any { it.removePrefix("!").equals(trigId, ignoreCase = true) }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(if (active) colors.primary.copy(alpha = 0.12f) else colors.surfaceVariant.copy(alpha = 0.28f))
+                                    .border(1.dp, if (active) colors.primary else colors.outlineVariant.copy(alpha = 0.55f))
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = trigId,
+                                        fontSize = 12.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (detail.isNotEmpty()) {
+                                        Text(
+                                            text = detail,
+                                            fontSize = 10.sp,
+                                            color = colors.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                AeroBadge(text = effType, color = colors.secondary)
+                                EditorButton(
+                                    text = "+",
+                                    height = 24.dp,
+                                    selected = active,
+                                    onClick = {
+                                        if (!active) setTokens(tokens + trigId)
+                                    },
+                                )
+                                EditorButton(
+                                    text = "!",
+                                    height = 24.dp,
+                                    accentColor = colors.error,
+                                    onClick = {
+                                        val next = tokens.filterNot { it.removePrefix("!").equals(trigId, ignoreCase = true) } + "!$trigId"
+                                        setTokens(next)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    EditorLazyVerticalScrollbar(listState, Modifier.align(Alignment.CenterEnd))
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    EditorButton(text = readI18n("mapeditor.common.clear"), isDanger = true, onClick = { draft = "" }, height = 30.dp)
+                    Box(Modifier.weight(1f))
+                    EditorButton(text = readI18n("mapeditor.common.cancel"), onClick = dismiss, height = 30.dp)
+                    EditorButton(text = readI18n("mapeditor.common.apply"), selected = true, onClick = { onApply(draft.trim()) }, height = 30.dp)
+                }
+            }
+        }
     }
 }
 
@@ -1369,7 +2478,7 @@ internal fun UnitPickerDialog(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Bottom,
                 ) {
                     AeroTextField(
                         value = customUnitName,
@@ -1379,6 +2488,7 @@ internal fun UnitPickerDialog(
                     )
                     EditorButton(
                         text = readI18n("mapeditor.unit.useCustom"),
+                        height = 38.dp,
                         enabled = customUnitName.isNotBlank(),
                         onClick = {
                             val trimmed = customUnitName.trim()
@@ -1433,7 +2543,7 @@ internal fun SpawnUnitsDialog(
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalAlignment = Alignment.Bottom,
                             ) {
                                 AeroTextField(
                                     value = entry.unit,
@@ -1461,6 +2571,7 @@ internal fun SpawnUnitsDialog(
                                 EditorButton(
                                     text = "×",
                                     isDanger = true,
+                                    height = 38.dp,
                                     onClick = { entries = entries.toMutableList().also { it.removeAt(idx) } },
                                 )
                             }

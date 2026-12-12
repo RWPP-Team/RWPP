@@ -45,8 +45,13 @@ object RoomOptionHandshakeMixin {
     fun includeServerRoomOption(output: Any, gamePackage: String) {
         val value =
             if (gamePackage == "com.corrodinggames.rts" && GameEngine.getInstance()?.networkEngine?.usingRelayServer != true) {
-                val option = appKoin.get<Game>().gameRoom.option
-                io.github.rwpp.packageName + Toml.encodeToString(RoomOption.serializer(), option)
+                val room = appKoin.get<Game>().gameRoom
+                val option = room.option
+                if (room.rwppOptions.value.exclusive || option.canTransferMod) {
+                    io.github.rwpp.packageName + Toml.encodeToString(RoomOption.serializer(), option)
+                } else {
+                    gamePackage
+                }
             } else {
                 gamePackage
             }
@@ -82,7 +87,7 @@ object RoomNetworkPacketMixin {
                 }
             if (result == PreregisterPacketResult.CANCEL_FOR_PROTOCOL_MISMATCH) {
                 val remoteProtocolVersion = checkNotNull(option).protocolVersion
-                gameRoom.disconnect()
+                gameRoom.disconnectIfConnection(packet.connection, "Different protocol version")
                 UI.showWarning(
                     "Different protocol version. yours: ${io.github.rwpp.protocolVersion} server's: $remoteProtocolVersion",
                     true,

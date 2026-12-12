@@ -91,11 +91,11 @@ internal fun executeHudAction(action: SpecialAction, units: List<Unit>, remove: 
             val owned = if (salvo) it.getSpecialAction(action.storedActionId) else action
             ui.canPlayerControlUnit(it) && (remove || owned != null && hudActionUnlocked(owned, it))
         }
-        val primary = targets.firstOrNull()
+        val actionPrimary = hudActionPrimaryOwner(action, targets, remove)
 
         // Target-mode cancellation is local UI state. It must remain possible after selection
         // changes, and cancelActiveAction also clears placement and patrol marker state.
-        if (primary == null) {
+        if (actionPrimary == null) {
             val route = hudActionRoute(
                 action.actionType, remove, queueEntryAvailable = false,
                 activeActionMatches = ui.activeSpecialAction == action
@@ -108,7 +108,7 @@ internal fun executeHudAction(action: SpecialAction, units: List<Unit>, remove: 
         }
 
         InterfaceEngine.markUiDirty()
-        if (action.onButtonClicked(primary, remove)) return@launch
+        if (action.onButtonClicked(actionPrimary, remove)) return@launch
 
         // onButtonClicked precedes replay handling in the native action bar. Keep that ordering
         // for ordinary actions after preserving UnitTypeInfo's earlier selection-only path.
@@ -116,10 +116,7 @@ internal fun executeHudAction(action: SpecialAction, units: List<Unit>, remove: 
         val route = hudActionRoute(
             action.actionType, remove,
             queueEntryAvailable = when (action.actionType) {
-                ActionType.none, ActionType.popupQueue -> {
-                    val owner = (action as? IndirectedAction)?.targetUnit ?: primary
-                    owner.getSpecialAction(action.storedActionId)?.getCountForUnit(owner, false)?.let { it >= 0 } == true
-                }
+                ActionType.none, ActionType.popupQueue -> hudActionHasQueueEntry(action, targets)
                 else -> false
             },
             activeActionMatches = ui.activeSpecialAction == action
@@ -183,21 +180,21 @@ internal fun executeHudAction(action: SpecialAction, units: List<Unit>, remove: 
                     command
                 }
                 if (route != HudActionRoute.RemoveTargetedOrder &&
-                    primary.getSpecialAction(action.storedActionId) is QueueUnitAction
+                    hudActionOwnsQueueUnitAction(action, targets)
                 ) RwppCommandOperation.Production.track(commands)
             }
 
             HudActionRoute.PerformDirectAction -> {
                 if (action === HoldFireAction) {
                     if (!remove) HoldFireAction.toggle(engine, targets)
-                } else action.performDirectAction(primary)
+                } else action.performDirectAction(actionPrimary)
             }
             HudActionRoute.ActivateAction, HudActionRoute.PlaceBuilding -> {
                 if (route == HudActionRoute.PlaceBuilding) {
                     engine.sound.playInterfaceSound(if (available) SoundEngine.click else SoundEngine.interfaceError, 0.8f)
                 }
                 TargetedSalvo.arm(action.takeIf { salvo })
-                ui.specialActionSourceUnit = if (route == HudActionRoute.PlaceBuilding) primary else null
+                ui.specialActionSourceUnit = if (route == HudActionRoute.PlaceBuilding) actionPrimary else null
                 if (action.actionType == ActionType.patrol) ui.patrolWaypointCount = 0
                 if (route == HudActionRoute.PlaceBuilding && ui.activeSpecialAction == null) ui.queuePlacementMode =
                     false
@@ -281,6 +278,62 @@ internal fun hudQueueCommandPlan(unitSpecificAction: Boolean, remove: Boolean) =
 
 internal fun hudActionAvailable(action: SpecialAction, nativeAvailability: () -> Boolean): Boolean =
     action.isAvailableForSelection || nativeAvailability()
+
+/**
+ * Resolves the owning unit for [action] across a mixed selection. In mixed-tier selections
+ * (such as T1 and T2 turrets selected together), `targets.firstOrNull()` may belong to a different
+ * unit type that does not own the action being cancelled or executed.
+ */
+internal fun hudActionPrimaryOwner(
+    action: SpecialAction,
+    targets: List<OrderableUnit>,
+    remove: Boolean,
+): OrderableUnit? {
+    if (action is IndirectedAction) return action.targetUnit
+    val id = action.storedActionId
+    var firstOwner: OrderableUnit? = null
+    for (unit in targets) {
+        val owned = runCatching { unit.getSpecialAction(id) }.getOrNull() ?: continue
+        if (firstOwner == null) firstOwner = unit
+        if (remove && runCatching { owned.getCountForUnit(unit, true) }.getOrDefault(0) > 0) {
+            return unit
+        }
+    }
+    return firstOwner ?: targets.firstOrNull()
+}
+
+/**
+ * Checks whether any selected controllable owner resolves a queueable count for [action].
+ * Checking only the first selected unit prevented cancelling upgrades owned by other unit types
+ * in a mixed-level selection.
+ */
+internal fun hudActionHasQueueEntry(
+    action: SpecialAction,
+    targets: List<Unit>,
+): Boolean {
+    if (action is IndirectedAction) {
+        val target = action.targetUnit
+        return runCatching { action.getCountForUnit(target, false) }.getOrDefault(-1) >= 0
+    }
+    val id = action.storedActionId
+    for (unit in targets) {
+        if (unit !is OrderableUnit) continue
+        val owned = runCatching { unit.getSpecialAction(id) }.getOrNull() ?: continue
+        if (runCatching { owned.getCountForUnit(unit, false) }.getOrDefault(-1) >= 0) return true
+    }
+    return false
+}
+
+internal fun hudActionOwnsQueueUnitAction(
+    action: SpecialAction,
+    targets: List<OrderableUnit>,
+): Boolean {
+    if (action is IndirectedAction) return action.wrappedAction is QueueUnitAction
+    val id = action.storedActionId
+    return targets.any { unit ->
+        runCatching { unit.getSpecialAction(id) }.getOrNull() is QueueUnitAction
+    }
+}
 
 /**
  * Native permission for one action is canControlSpecialActionUnits: the action is available to

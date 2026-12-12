@@ -205,10 +205,46 @@ fun EditorLazyVerticalScrollbar(
     if (totalCount <= 0 || visibleItems.isEmpty()) return
     val visibleCount = visibleItems.size
     if (visibleCount >= totalCount && !listState.canScrollForward && !listState.canScrollBackward) return
-    val viewportPx = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(1).toFloat()
-    val avgItemPx = (visibleItems.sumOf { it.size }.toFloat() / visibleCount.coerceAtLeast(1)).coerceAtLeast(1f)
-    val totalPx = max(viewportPx, avgItemPx * totalCount)
 
+    // Remember observed per-item heights so variable-height LazyColumns (e.g. header + chart + cards)
+    // scroll smoothly all the way to the last item's bottom without getting stuck mid-list.
+    val observedHeights = remember(listState) { HashMap<Int, Int>() }
+    for (item in visibleItems) {
+        if (item.size > 0) observedHeights[item.index] = item.size
+    }
+    if (observedHeights.size > totalCount + 32) {
+        observedHeights.keys.retainAll { it in 0 until totalCount }
+    }
+
+    fun estimateListMetrics(info: androidx.compose.foundation.lazy.LazyListLayoutInfo): Triple<Float, Float, Float> {
+        val count = info.totalItemsCount.coerceAtLeast(1)
+        val vItems = info.visibleItemsInfo
+        for (item in vItems) {
+            if (item.size > 0) observedHeights[item.index] = item.size
+        }
+        val spacing = info.mainAxisItemSpacing.coerceAtLeast(0).toFloat()
+        val vPx = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(1).toFloat()
+        val avgPx = when {
+            observedHeights.isNotEmpty() -> (observedHeights.values.sum().toFloat() / observedHeights.size).coerceAtLeast(1f)
+            vItems.isNotEmpty() -> (vItems.sumOf { it.size }.toFloat() / vItems.size).coerceAtLeast(1f)
+            else -> 48f
+        }
+        var totalPx = info.beforeContentPadding.toFloat() + info.afterContentPadding.toFloat()
+        for (idx in 0 until count) {
+            totalPx += (observedHeights[idx]?.toFloat() ?: avgPx)
+            if (idx > 0) totalPx += spacing
+        }
+        totalPx = max(vPx, totalPx)
+        var scrollPx = info.beforeContentPadding.toFloat()
+        val firstIdx = listState.firstVisibleItemIndex.coerceIn(0, count - 1)
+        for (idx in 0 until firstIdx) {
+            scrollPx += (observedHeights[idx]?.toFloat() ?: avgPx) + spacing
+        }
+        scrollPx += listState.firstVisibleItemScrollOffset.toFloat()
+        return Triple(vPx, totalPx, scrollPx)
+    }
+
+    val (viewportPx, totalPx, scrollPx) = estimateListMetrics(layoutInfo)
     val colors = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     var dragging by remember { mutableStateOf(false) }
@@ -224,19 +260,44 @@ fun EditorLazyVerticalScrollbar(
                         val change = event.changes.firstOrNull() ?: continue
                         val trackH = size.height.toFloat().coerceAtLeast(1f)
                         val info = listState.layoutInfo
-                        val vItems = info.visibleItemsInfo
-                        val vCount = vItems.size.coerceAtLeast(1)
-                        val vPx = (info.viewportEndOffset - info.viewportStartOffset).coerceAtLeast(1).toFloat()
-                        val aPx = (vItems.sumOf { it.size }.toFloat() / vCount).coerceAtLeast(1f)
-                        val tPx = max(vPx, aPx * info.totalItemsCount.coerceAtLeast(1))
+                        val count = info.totalItemsCount
+                        if (count <= 0) continue
+                        val (vPx, tPx, _) = estimateListMetrics(info)
                         val thumbFrac = (vPx / tPx).coerceIn(0.08f, 0.92f)
                         val thumbH = max(24f, trackH * thumbFrac).coerceAtMost(trackH)
                         val travel = (trackH - thumbH).coerceAtLeast(1f)
                         fun scrollToFrac(frac: Float) {
+                            val clamped = frac.coerceIn(0f, 1f)
+                            val lastIndex = (count - 1).coerceAtLeast(0)
+                            if (clamped <= 0.002f) {
+                                scope.launch { listState.scrollToItem(0, 0) }
+                                return
+                            }
+                            if (clamped >= 0.992f) {
+                                // Compose LazyList clamps large offsets to the exact end of the last item + afterContentPadding.
+                                scope.launch { listState.scrollToItem(lastIndex, Int.MAX_VALUE / 2) }
+                                return
+                            }
+                            val spacing = info.mainAxisItemSpacing.coerceAtLeast(0).toFloat()
+                            val avgPx = if (observedHeights.isNotEmpty()) {
+                                (observedHeights.values.sum().toFloat() / observedHeights.size).coerceAtLeast(1f)
+                            } else {
+                                48f
+                            }
                             val maxScrollPx = (tPx - vPx).coerceAtLeast(0f)
-                            val targetPx = frac * maxScrollPx
-                            val targetIdx = (targetPx / aPx).toInt().coerceIn(0, (info.totalItemsCount - 1).coerceAtLeast(0))
-                            val targetOffset = (targetPx - targetIdx * aPx).roundToInt().coerceAtLeast(0)
+                            val targetPx = clamped * maxScrollPx
+                            var acc = info.beforeContentPadding.toFloat()
+                            var targetIdx = lastIndex
+                            var targetOffset = 0
+                            for (idx in 0..lastIndex) {
+                                val itemH = (observedHeights[idx]?.toFloat() ?: avgPx) + if (idx < lastIndex) spacing else 0f
+                                if (acc + itemH > targetPx || idx == lastIndex) {
+                                    targetIdx = idx
+                                    targetOffset = (targetPx - acc).roundToInt().coerceAtLeast(0)
+                                    break
+                                }
+                                acc += itemH
+                            }
                             scope.launch { listState.scrollToItem(targetIdx, targetOffset) }
                         }
                         when (event.type) {
@@ -271,8 +332,11 @@ fun EditorLazyVerticalScrollbar(
         val thumbH = max(24f, trackH * thumbFrac).coerceAtMost(trackH)
         val travel = (trackH - thumbH).coerceAtLeast(0f)
         val maxScrollPx = (totalPx - viewportPx).coerceAtLeast(1f)
-        val scrollPx = listState.firstVisibleItemIndex * avgItemPx + listState.firstVisibleItemScrollOffset
-        val frac = (scrollPx / maxScrollPx).coerceIn(0f, 1f)
+        val frac = when {
+            !listState.canScrollBackward -> 0f
+            !listState.canScrollForward -> 1f
+            else -> (scrollPx / maxScrollPx).coerceIn(0f, 0.992f)
+        }
         val top = frac * travel
         val radius = CornerRadius(size.width / 2f, size.width / 2f)
 

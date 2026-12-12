@@ -171,7 +171,6 @@ fun AeroPanel(
     val panelStyle = style.panel
     val shape = style.shapes.panel
     val colors = MaterialTheme.colorScheme
-    // Read the local here so the scope-tree tracker cannot skip a value-returning child call.
     val panelAlpha = LocalPanelAlphaOverride.current?.coerceIn(0.05f, 1f)
     val topAlpha = panelAlpha ?: hudPanelAlpha(panelStyle.topAlpha)
     val bottomAlpha = panelAlpha ?: hudPanelAlpha(panelStyle.bottomAlpha)
@@ -1323,13 +1322,21 @@ fun AeroTextField(
             }
         }
 
-        val focusRegistration = rememberAeroFocusRegistration(isFocused)
+        val focusTracker = LocalAeroFocusTracker.current
+        val focusToken = remember { Any() }
+        var focusBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+        AeroFocusRegistrationEffect(
+            tracker = focusTracker,
+            token = focusToken,
+            isFocused = isFocused,
+            lastBounds = { focusBounds },
+        )
 
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(38.dp)
-                .then(focusRegistration),
+                .aeroFocusBoundsReporter(focusTracker, focusToken) { focusBounds = it },
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

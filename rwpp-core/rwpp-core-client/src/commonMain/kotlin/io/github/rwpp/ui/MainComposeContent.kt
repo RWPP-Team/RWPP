@@ -100,7 +100,7 @@ private fun WallpaperLayer(path: String) {
     Box(Modifier.fillMaxSize().drawWithContent {
         // The desktop scene can retain menu content across a navigation update. Check again
         // when drawing so a retained wallpaper node cannot paint over the native world.
-        if (!UI.nativeWorldOwnsSurface && !navigatorHoldsGameScreen()) drawContent()
+        if (!UI.nativeWorldOwnsSurface && !navigatorHoldsGameScreen() && !navigatorPausesMenuBackground()) drawContent()
     }) {
         PlatformBackgroundLayer(path)
     }
@@ -108,7 +108,7 @@ private fun WallpaperLayer(path: String) {
 
 @Composable
 internal fun rememberWallpaperHidden(): Boolean =
-    UI.nativeWorldOwnsSurface || rememberNavigatorHoldsGameScreen()
+    UI.nativeWorldOwnsSurface || rememberNavigatorHoldsGameScreen() || rememberNavigatorPausesMenuBackground()
 
 internal fun nativeMapOwnsSurface(loopActive: Boolean, mapLoaded: Boolean, path: String?): Boolean {
     if (!loopActive || !mapLoaded || path.isNullOrBlank()) return false
@@ -118,20 +118,26 @@ internal fun nativeMapOwnsSurface(loopActive: Boolean, mapLoaded: Boolean, path:
 
 /** Main RWPP screen and the in-game overlays, shared by both host surfaces. */
 @Composable
-fun MainComposeContent(showBackground: Boolean = true, safeInsets: Boolean = false) = RwppScopeTrees.Content {
+fun MainComposeContent(showBackground: Boolean = true, safeInsets: Boolean = false) {
+    // Keep status/navigation bars and display cutouts clear without shrinking the layout when
+    // the soft keyboard (IME) opens on Android.
     val foregroundInsets =
         if (safeInsets) {
-            Modifier.windowInsetsPadding(WindowInsets.safeDrawing)
+            Modifier.windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
         } else {
             Modifier
         }
+    val opaqueExtensionBackdrop = showBackground && !UI.nativeWorldOwnsSurface &&
+        !rememberNavigatorHoldsGameScreen() && rememberNavigatorPausesMenuBackground()
     AeroAutoClearFocusHost(
         modifier = Modifier.fillMaxSize(),
         clearUnfocusedClicks = showBackground && !rememberNavigatorHoldsGameScreen(),
     ) {
         // The background layer is part of the window, which is composited above the native
         // game surface; drawing it during gameplay would hide the running game.
-        if (showBackground) {
+        if (opaqueExtensionBackdrop) {
+            Box(Modifier.fillMaxSize().background(Color(0xFF0A0E14)))
+        } else if (showBackground) {
             WallpaperLayer(UI.backgroundImagePath)
         }
         Box(modifier = Modifier.fillMaxSize().then(foregroundInsets), contentAlignment = Alignment.Center) {

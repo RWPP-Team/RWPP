@@ -17,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.*
@@ -26,6 +27,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.api.i18n.readI18n
+import io.github.rwpp.api.ui.color.getTeamColor
+import io.github.rwpp.api.ui.color.playerNameColor
 import io.github.rwpp.config.Settings
 import io.github.rwpp.game.hud.*
 import io.github.rwpp.game.replay.aeroPresentationTeam
@@ -183,12 +186,15 @@ internal fun GameScreen.AeroGameMessages(events: Boolean) {
         if (now - lastSample >= if (events) 50L else 16L) {
             lastSample = now
             val showTeam = !events && settings.hudChatShowTeam
+            val showSpawn = !events && settings.hudChatShowSpawn
             val showTimestamp = !events && settings.hudChatShowTimestamp
             val nextMessages = displayCache.update(
-                rows = nativeSampler.sample(events, now, showTeam, showTimestamp),
-                nextPresentationKey = (if (showTeam) 1 else 0) or (if (showTimestamp) 2 else 0),
+                rows = nativeSampler.sample(events, now, showTeam, showTimestamp, showSpawn),
+                nextPresentationKey = (if (showTeam) 1 else 0) or
+                        (if (showTimestamp) 2 else 0) or
+                        (if (showSpawn) 4 else 0),
                 revealProgress = { line ->
-                    nativeHudMessageRevealCharacterCount(line, showTeam, showTimestamp)
+                    nativeHudMessageRevealCharacterCount(line, showTeam, showTimestamp, showSpawn)
                 },
             ) { line ->
                 if (!line.isChatMessage) {
@@ -198,6 +204,8 @@ internal fun GameScreen.AeroGameMessages(events: Boolean) {
                         hudChatLine(
                             line.sender, line.text, line.senderColor, line.teamLetter, line.timestamp,
                             showTeam, showTimestamp, line.messageColor,
+                            showSpawn = showSpawn, spawnLabel = line.spawnLabel,
+                            spawnSlot = line.spawnSlot, teamSlot = line.teamSlot,
                         ),
                         line.ageMillis,
                         line.revealMillisPerCharacter,
@@ -257,13 +265,77 @@ internal fun GameScreen.AeroGameMessages(events: Boolean) {
     }
 }
 
+internal fun resolveChatSpawnSlot(spawnLabel: String?, explicitSlot: Int? = null): Int? =
+    explicitSlot ?: when {
+        spawnLabel.isNullOrBlank() -> null
+        spawnLabel.equals("S", ignoreCase = true) -> -3
+        else -> spawnLabel.toIntOrNull()?.minus(1)
+    }
+
+internal fun resolveChatTeamSlot(teamLetter: String?, explicitSlot: Int? = null): Int? =
+    explicitSlot ?: when {
+        teamLetter.isNullOrBlank() -> null
+        teamLetter.equals("S", ignoreCase = true) -> -3
+        teamLetter.length == 1 && teamLetter[0] in 'A'..'Z' -> teamLetter[0] - 'A'
+        else -> teamLetter.toIntOrNull()?.minus(1)
+    }
+
+internal fun chatBadgeColor(slot: Int?): Color {
+    if (slot == null || slot == -3) return Color.Gray
+    val base = getTeamColor(slot)
+    return playerNameColor(base.toArgb(), Color.Black, Color.White)
+}
+
+internal fun AnnotatedString.Builder.appendChatIdentityTag(
+    spawnLabel: String?,
+    teamLetter: String?,
+    showSpawn: Boolean,
+    showTeam: Boolean,
+    spawnSlot: Int? = null,
+    teamSlot: Int? = null,
+) {
+    val spawn = spawnLabel?.takeIf { showSpawn && it.isNotBlank() }
+    val team = teamLetter?.takeIf { showTeam && it.isNotBlank() }
+    if (spawn == null && team == null) return
+    append("[")
+    when {
+        spawn != null && team != null && spawn == "S" && team == "S" -> {
+            withStyle(SpanStyle(color = chatBadgeColor(-3), fontWeight = FontWeight.Bold)) {
+                append("S")
+            }
+        }
+        spawn != null && team != null -> {
+            withStyle(SpanStyle(color = chatBadgeColor(resolveChatSpawnSlot(spawn, spawnSlot)), fontWeight = FontWeight.Bold)) {
+                append(spawn)
+            }
+            append("-")
+            withStyle(SpanStyle(color = chatBadgeColor(resolveChatTeamSlot(team, teamSlot)), fontWeight = FontWeight.Bold)) {
+                append(team)
+            }
+        }
+        spawn != null -> {
+            withStyle(SpanStyle(color = chatBadgeColor(resolveChatSpawnSlot(spawn, spawnSlot)), fontWeight = FontWeight.Bold)) {
+                append(spawn)
+            }
+        }
+        team != null -> {
+            withStyle(SpanStyle(color = chatBadgeColor(resolveChatTeamSlot(team, teamSlot)), fontWeight = FontWeight.Bold)) {
+                append(team)
+            }
+        }
+    }
+    append("] ")
+}
+
 /** Keep the native message color; optional metadata must not recolor its body. */
 internal fun hudChatLine(
     name: String, message: String, color: Int, team: String?, timestamp: String,
-    showTeam: Boolean, showTimestamp: Boolean, messageColor: Int? = null
+    showTeam: Boolean, showTimestamp: Boolean, messageColor: Int? = null,
+    showSpawn: Boolean = false, spawnLabel: String? = null,
+    spawnSlot: Int? = null, teamSlot: Int? = null,
 ): AnnotatedString = buildAnnotatedString {
     if (showTimestamp && timestamp.isNotBlank()) append("[$timestamp] ")
-    if (showTeam && team != null) append("[$team] ")
+    appendChatIdentityTag(spawnLabel, team, showSpawn, showTeam, spawnSlot, teamSlot)
     if (name.isNotBlank()) {
         withStyle(SpanStyle(color = Color(color), fontWeight = FontWeight.Bold)) { append(name) }
         append(": ")

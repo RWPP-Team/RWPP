@@ -14,17 +14,22 @@ import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.api.extension.WorldBorderSegment
 import io.github.rwpp.api.game.GameRoom
 import io.github.rwpp.api.game.RwppRoomRules
+import io.github.rwpp.api.game.rules.SyncedSimMutation
+import io.github.rwpp.api.game.rules.SyncedSimulationMutations
+import io.github.rwpp.api.game.rules.TeamAllianceEntry
 import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** Native side of diplomacy. Only the host mutates simulation state through this object. */
 internal object DiplomacyNative {
     private data class AllianceState(val group: Int, val explicit: Boolean)
+    private val stateLock = Any()
     private val originalAllyTeams = java.util.IdentityHashMap<Team, AllianceState>()
     private val originalSharedControl = java.util.IdentityHashMap<Team, Boolean>()
     private val originalAiPause = java.util.IdentityHashMap<AI, Boolean>()
+    private val plannedAllyTeam = HashMap<Int, Int>()
 
-    fun restoreMatchState() {
+    fun restoreMatchState() = synchronized(stateLock) {
         for ((team, state) in originalAllyTeams) {
             team.allyTeam = state.group
             team.explicitAllyTeam = state.explicit
@@ -34,6 +39,7 @@ internal object DiplomacyNative {
         originalAllyTeams.clear()
         originalSharedControl.clear()
         originalAiPause.clear()
+        plannedAllyTeam.clear()
     }
 
     fun rulesOf(room: GameRoom): RwppRoomRules = room.rwppOptions.value.rules
@@ -127,20 +133,33 @@ internal object DiplomacyNative {
     fun defeated(id: Int): Boolean = team(id)?.let { it.defeated || it.wipedOut || it.eliminated } ?: true
 
     fun applyAlliance(members: List<Int>, group: Int?) {
-        for (id in members) {
-            val team = team(id) ?: continue
-            if (group != null) {
-                originalAllyTeams.putIfAbsent(team, AllianceState(team.allyTeam, team.explicitAllyTeam))
-                team.allyTeam = group
-                team.explicitAllyTeam = true
-            } else {
-                val previous = originalAllyTeams.remove(team)
-                team.allyTeam = previous?.group ?: id
-                team.explicitAllyTeam = previous?.explicit ?: false
+        val entries = ArrayList<TeamAllianceEntry>(members.size)
+        synchronized(stateLock) {
+            for (id in members) {
+                val team = team(id) ?: continue
+                if (group != null) {
+                    originalAllyTeams.putIfAbsent(team, AllianceState(team.allyTeam, team.explicitAllyTeam))
+                    plannedAllyTeam[id] = group
+                    entries += TeamAllianceEntry(id, group, explicitAllyTeam = true)
+                } else {
+                    val previous = originalAllyTeams.remove(team)
+                    val restoredGroup = previous?.group ?: id
+                    val restoredExplicit = previous?.explicit ?: false
+                    plannedAllyTeam[id] = restoredGroup
+                    entries += TeamAllianceEntry(id, restoredGroup, restoredExplicit)
+                }
             }
         }
-        val network = GameEngine.getInstance()?.networkEngine
-        runCatching { network?.updateTeamStatuses(); network?.markPlayerListDirty() }
+        if (entries.isEmpty()) return
+        if (!SyncedSimulationMutations.enqueue(SyncedSimMutation.SetTeamAlliances(entries))) {
+            for (entry in entries) {
+                val team = team(entry.teamId) ?: continue
+                team.allyTeam = entry.allyTeam
+                team.explicitAllyTeam = entry.explicitAllyTeam
+            }
+            val network = GameEngine.getInstance()?.networkEngine
+            runCatching { network?.updateTeamStatuses(); network?.markPlayerListDirty() }
+        }
     }
 
     /** Native ally groups already present when the match starts, keyed by allyTeam. */
@@ -150,19 +169,29 @@ internal object DiplomacyNative {
     fun applyVassalAlliance(lord: Int, vassal: Int) {
         val lordTeam = team(lord) ?: return
         val vassalTeam = team(vassal) ?: return
-        originalAllyTeams.putIfAbsent(vassalTeam, AllianceState(vassalTeam.allyTeam, vassalTeam.explicitAllyTeam))
-        vassalTeam.allyTeam = lordTeam.allyTeam
-        vassalTeam.explicitAllyTeam = true
-        val network = GameEngine.getInstance()?.networkEngine
-        runCatching { network?.updateTeamStatuses(); network?.markPlayerListDirty() }
+        val entry = synchronized(stateLock) {
+            val targetGroup = plannedAllyTeam[lord] ?: lordTeam.allyTeam
+            originalAllyTeams.putIfAbsent(vassalTeam, AllianceState(vassalTeam.allyTeam, vassalTeam.explicitAllyTeam))
+            plannedAllyTeam[vassal] = targetGroup
+            TeamAllianceEntry(vassal, targetGroup, explicitAllyTeam = true)
+        }
+        if (!SyncedSimulationMutations.enqueue(SyncedSimMutation.SetTeamAlliances(listOf(entry)))) {
+            vassalTeam.allyTeam = entry.allyTeam
+            vassalTeam.explicitAllyTeam = entry.explicitAllyTeam
+            val network = GameEngine.getInstance()?.networkEngine
+            runCatching { network?.updateTeamStatuses(); network?.markPlayerListDirty() }
+        }
     }
 
     fun applyEconomy(from: Int, to: Int, amount: Double) {
-        val source = team(from) ?: return
-        val target = team(to) ?: return
-        val paid = min(amount, source.credits).coerceAtLeast(0.0)
-        source.credits -= paid
-        target.credits += paid
+        if (amount <= 0.0 || !amount.isFinite()) return
+        if (!SyncedSimulationMutations.enqueue(SyncedSimMutation.TransferCredits(from, to, amount))) {
+            val source = team(from) ?: return
+            val target = team(to) ?: return
+            val paid = min(amount, source.credits).coerceAtLeast(0.0)
+            source.credits -= paid
+            target.credits += paid
+        }
     }
 
     fun hasUnitsInArea(rect: WorldRect, from: Int): Boolean {
@@ -177,47 +206,68 @@ internal object DiplomacyNative {
     /** Moves every unit and building inside [rect] from [from] to [to]; returns how many moved. */
     fun transferArea(rect: WorldRect, from: Int, to: Int): Int {
         val target = team(to) ?: return 0
-        var moved = 0
+        var matched = 0
         val units = Unit.unitList
         for (index in 0 until units.size) {
             val unit = units[index] as? Unit ?: continue
             if (unit.dead || unit.team?.teamId != from) continue
             if (!rect.contains(unit.x, unit.y)) continue
-            unit.setTeam(target)
-            moved++
+            matched++
         }
-        return moved
+        if (matched == 0) return 0
+        if (!SyncedSimulationMutations.enqueue(
+                SyncedSimMutation.TransferUnitsInArea(from, to, rect.left, rect.top, rect.right, rect.bottom),
+            )
+        ) {
+            for (index in 0 until units.size) {
+                val unit = units[index] as? Unit ?: continue
+                if (unit.dead || unit.team?.teamId != from) continue
+                if (!rect.contains(unit.x, unit.y)) continue
+                unit.setTeam(target)
+            }
+        }
+        return matched
     }
 
     fun setFrozen(id: Int, frozen: Boolean) {
         val team = team(id) ?: return
-        if (team is AI) {
-            if (frozen) {
-                originalAiPause.putIfAbsent(team, team.aiUpdatePaused)
-                team.aiUpdatePaused = true
-            } else originalAiPause.remove(team)?.let { team.aiUpdatePaused = it }
-        }
-        if (frozen) {
-            val engine = GameEngine.getInstance() ?: return
-            engine.commandController.localPendingCommands.removeAll { command ->
-                (command as? com.corrodinggames.rts.gameFramework.CommandControllerCommand)?.team?.teamId == id
+        synchronized(stateLock) {
+            if (team is AI) {
+                if (frozen) {
+                    originalAiPause.putIfAbsent(team, team.aiUpdatePaused)
+                } else {
+                    originalAiPause.remove(team)
+                }
             }
-            val units = Unit.unitList
-            for (index in 0 until units.size) {
-                val unit = units[index] as? com.corrodinggames.rts.game.units.OrderableUnit ?: continue
-                if (unit.dead || unit.team?.teamId != id) continue
-                unit.clearWaypoints()
+        }
+        if (!SyncedSimulationMutations.enqueue(SyncedSimMutation.SetTeamFrozen(id, frozen))) {
+            if (team is AI) team.aiUpdatePaused = frozen
+            if (frozen) {
+                val engine = GameEngine.getInstance() ?: return
+                engine.commandController.localPendingCommands.removeAll { command ->
+                    (command as? com.corrodinggames.rts.gameFramework.CommandControllerCommand)?.team?.teamId == id
+                }
+                val units = Unit.unitList
+                for (index in 0 until units.size) {
+                    val unit = units[index] as? com.corrodinggames.rts.game.units.OrderableUnit ?: continue
+                    if (unit.dead || unit.team?.teamId != id) continue
+                    unit.clearWaypoints()
+                }
             }
         }
     }
 
     fun setSharedControl(id: Int, enabled: Boolean) {
         val team = team(id) ?: return
-        originalSharedControl.putIfAbsent(team, team.sharedControlEnabled)
-        team.sharedControlEnabled = enabled
-        GameEngine.getInstance()?.networkEngine?.let {
-            it.markPlayerListDirty()
-            it.updateTeamStatuses()
+        synchronized(stateLock) {
+            originalSharedControl.putIfAbsent(team, team.sharedControlEnabled)
+        }
+        if (!SyncedSimulationMutations.enqueue(SyncedSimMutation.SetSharedControl(id, enabled))) {
+            team.sharedControlEnabled = enabled
+            GameEngine.getInstance()?.networkEngine?.let {
+                it.markPlayerListDirty()
+                it.updateTeamStatuses()
+            }
         }
     }
 

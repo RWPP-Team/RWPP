@@ -66,6 +66,8 @@ class PayloadRegistry {
     private val routeLock = Any()
     private val capabilityLock = Any()
     private val remoteCapabilities = IdentityHashMap<Any, Map<PayloadId, PayloadCapability>>()
+    private val lastCapabilityReplyNanos = IdentityHashMap<Any, Long>()
+    internal var clockNanos: () -> Long = System::nanoTime
 
     /** Registers only the local codec/type; no inbound receiver is added. */
     fun <T : Any> registerType(key: PayloadKey<T>): PayloadTypeHandle = registerTypeInternal(null, key)
@@ -175,6 +177,12 @@ class PayloadRegistry {
                 remote.maxPayloadBytes == key.maxPayloadBytes
     }
 
+    /** True when any capability frame has been received for [connection]. */
+    fun hasRemoteCapabilities(connection: Connection?): Boolean {
+        if (connection == null) return false
+        return synchronized(capabilityLock) { remoteCapabilities.containsKey(connection) }
+    }
+
     /** Encodes a payload only after checking key registration, direction, and peer advertisement. */
     fun <T : Any> encodeOutgoing(
         key: PayloadKey<T>,
@@ -281,13 +289,33 @@ class PayloadRegistry {
         }
     }
 
+    /** Returns true when [payload] starts with a valid RWML capability control frame header. */
+    fun isCapabilitiesFrame(payload: ByteArray?): Boolean {
+        if (payload == null || payload.size < MIN_ENVELOPE_BYTES) return false
+        val magic = ((payload[0].toInt() and 0xff) shl 24) or
+            ((payload[1].toInt() and 0xff) shl 16) or
+            ((payload[2].toInt() and 0xff) shl 8) or
+            (payload[3].toInt() and 0xff)
+        val protocolVersion = payload[4].toInt() and 0xff
+        val frameType = payload[5].toInt() and 0xff
+        return magic == ENVELOPE_MAGIC &&
+            protocolVersion == ENVELOPE_PROTOCOL_VERSION &&
+            frameType == FRAME_CAPABILITIES
+    }
+
     /** Clears client/server capability state when the native network session disconnects. */
     fun clearNegotiatedCapabilities() {
-        synchronized(capabilityLock) { remoteCapabilities.clear() }
+        synchronized(capabilityLock) {
+            remoteCapabilities.clear()
+            lastCapabilityReplyNanos.clear()
+        }
     }
 
     fun forgetPeer(connection: Connection) {
-        synchronized(capabilityLock) { remoteCapabilities.remove(connection) }
+        synchronized(capabilityLock) {
+            remoteCapabilities.remove(connection)
+            lastCapabilityReplyNanos.remove(connection)
+        }
     }
 
     private fun readCapabilities(
@@ -345,10 +373,26 @@ class PayloadRegistry {
         }
         requireNoTrailingBytes(bodyInput)
 
+        val now = clockNanos()
         return synchronized(capabilityLock) {
             val previous = remoteCapabilities[peer]
             remoteCapabilities[peer] = capabilities
-            previous == null
+            if (previous == null) {
+                lastCapabilityReplyNanos[peer] = now
+                true
+            } else if (!isServer) {
+                // Allow a client to answer an explicit host re-negotiation attempt if its
+                // earlier reply was dropped, while the cooldown prevents a capability ping-pong loop.
+                val last = lastCapabilityReplyNanos[peer]
+                if (last == null || now - last >= CLIENT_RENEGOTIATE_COOLDOWN_NANOS) {
+                    lastCapabilityReplyNanos[peer] = now
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
         }
     }
 
@@ -478,6 +522,7 @@ class PayloadRegistry {
         const val MAX_CLIENT_TO_SERVER_PACKET_BYTES = 1_000_000
         const val MAX_ENVELOPE_PACKET_BYTES = 50_000_000
         const val MIN_ENVELOPE_BYTES = 6
+        const val CLIENT_RENEGOTIATE_COOLDOWN_NANOS = 750_000_000L
     }
 }
 

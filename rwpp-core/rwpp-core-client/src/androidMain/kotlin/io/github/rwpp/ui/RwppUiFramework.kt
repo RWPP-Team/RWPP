@@ -19,6 +19,7 @@ import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
 import android.view.Window
+import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.fillMaxSize
@@ -105,6 +106,7 @@ internal object AndroidUiRuntime {
     private var restoreLauncherUi: (() -> Unit)? = null
     private var gameSurface: UiSurface? = null
     private var openingGame = false
+    private val surfaceCloseListeners = java.util.IdentityHashMap<UiSurface, MutableList<() -> Unit>>()
 
     fun install(
         host: UiHost,
@@ -121,6 +123,7 @@ internal object AndroidUiRuntime {
     }
 
     fun clear(host: UiHost) {
+        val pendingListeners: List<() -> Unit>
         val toClose = synchronized(lock) {
             if (this.host !== host) return
             this.host = null
@@ -130,9 +133,12 @@ internal object AndroidUiRuntime {
             restoreLauncherUi = null
             openingGame = false
             UI.nativeWorldOwnsSurface = false
+            pendingListeners = surfaceCloseListeners.values.flatten()
+            surfaceCloseListeners.clear()
             gameSurface.also { gameSurface = null }
         }
         toClose?.close()
+        pendingListeners.forEach { it() }
     }
 
     fun openGameScreen() {
@@ -165,15 +171,40 @@ internal object AndroidUiRuntime {
         current?.close()
     }
 
+    fun closeGameScreenAndNotify(onClosed: () -> Unit): Boolean {
+        val current = synchronized(lock) {
+            val active = gameSurface?.takeUnless { it.isClosed }
+            if (active == null) {
+                null
+            } else {
+                surfaceCloseListeners.getOrPut(active) { mutableListOf() }.add(onClosed)
+                active
+            }
+        }
+        if (current == null) {
+            onClosed()
+            return false
+        }
+        current.close()
+        return true
+    }
+
     fun gameSurfaceClosed(host: UiHost, surface: UiSurface, restore: Boolean) {
-        val restoreUi = synchronized(lock) {
-            if (this.host !== host || gameSurface !== surface) return
-            gameSurface = null
-            openingGame = false
-            UI.nativeWorldOwnsSurface = false
-            restoreLauncherUi
+        val restoreUi: (() -> Unit)?
+        val listeners: List<() -> Unit>
+        synchronized(lock) {
+            listeners = surfaceCloseListeners.remove(surface).orEmpty()
+            if (this.host !== host || gameSurface !== surface) {
+                restoreUi = null
+            } else {
+                gameSurface = null
+                openingGame = false
+                UI.nativeWorldOwnsSurface = false
+                restoreUi = restoreLauncherUi
+            }
         }
         if (restore) restoreUi?.invoke()
+        listeners.forEach { it() }
     }
 
     fun canResume(): Boolean = runCatching {
@@ -214,6 +245,8 @@ class RwppUiFramework : UiFramework {
 
             isLoading = false
             loadingMessage = ""
+            activity.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
+            AndroidExtensionPageHost.install(activity)
             val composeView = ComposeView(AndroidExtensionResources.context(activity)).apply {
                 setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
                 setContent { MainComposeContent(safeInsets = true) }
@@ -224,6 +257,7 @@ class RwppUiFramework : UiFramework {
                 surface,
                 suspendLauncher = {
                     if (!surface.isClosed) {
+                        UI.captureSuspendedExtensionPage(UI.liveNavigator)
                         composeView.disposeComposition()
                         composeView.visibility = View.GONE
                     }
@@ -240,6 +274,7 @@ class RwppUiFramework : UiFramework {
             )
             io.github.rwpp.api.game.AndroidGameScreens.open = AndroidUiRuntime::openGameScreen
             io.github.rwpp.api.game.AndroidGameScreens.close = AndroidUiRuntime::closeGameScreen
+            io.github.rwpp.api.game.AndroidGameScreens.closeAndAwait = AndroidUiRuntime::closeGameScreenAndNotify
             val gameScreenHandle = host.services().registerScreen("game-start", surface.uiExecutor()) {
                 AndroidUiRuntime.openGameScreen()
             }
@@ -247,7 +282,9 @@ class RwppUiFramework : UiFramework {
                 gameScreenHandle.close()
                 io.github.rwpp.api.game.AndroidGameScreens.open = null
                 io.github.rwpp.api.game.AndroidGameScreens.close = null
+                io.github.rwpp.api.game.AndroidGameScreens.closeAndAwait = null
                 restoreKeys()
+                AndroidExtensionPageHost.uninstall(activity)
                 composeView.disposeComposition()
                 AndroidUiRuntime.clear(host)
             }
@@ -256,6 +293,7 @@ class RwppUiFramework : UiFramework {
             } catch (failure: Throwable) {
                 closeHandle.close()
                 restoreKeys()
+                AndroidExtensionPageHost.uninstall(activity)
                 composeView.disposeComposition()
                 AndroidUiRuntime.clear(host)
                 surface.close()
@@ -275,6 +313,7 @@ class RwppUiFramework : UiFramework {
         surface.attachFactory { nativeActivity ->
             val gameActivity = nativeActivity as? Activity
                 ?: throw IllegalArgumentException("Android game surfaces require an Activity owner")
+            gameActivity.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
             val container = object : FrameLayout(gameActivity) {
                 override fun dispatchTouchEvent(event: MotionEvent): Boolean {
                     val handled = super.dispatchTouchEvent(event)

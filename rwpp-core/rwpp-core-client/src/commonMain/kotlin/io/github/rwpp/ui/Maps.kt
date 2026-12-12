@@ -44,6 +44,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import coil3.compose.LocalPlatformContext
+import coil3.request.ImageRequest
+import coil3.size.Precision
 import com.corrodinggames.rts.gameFramework.network.GameSetupMapType
 import io.github.rwpp.api.ui.core.LocalWindowManager
 import io.github.rwpp.api.game.map.GameMap
@@ -395,7 +398,7 @@ fun MapViewDialog(
                                             items(count = maps.size, key = { maps[it].mapSelectionKey() }) { index ->
                                                 val map = maps[index]
                                                 val isSelected = index == selectedMapIndex
-                                                val name = rememberSaveable(map) { map.displayName() }
+                                                val name = remember(map) { map.displayName() }
                                                 MapGridCard(
                                                     name = name,
                                                     model = map,
@@ -674,9 +677,17 @@ fun LazyGridItemScope.MapGridCard(
                     contentAlignment = Alignment.Center
                 ) {
                     if (model != null && model !is NetworkMap) {
+                        val context = LocalPlatformContext.current
+                        val request = remember(model, context) {
+                            ImageRequest.Builder(context)
+                                .data(model)
+                                .size(256, 256)
+                                .precision(Precision.INEXACT)
+                                .build()
+                        }
                         AsyncImage(
                             imageLoader = io.github.rwpp.api.ui.coil.rwppImageLoader(),
-                            model = model,
+                            model = request,
                             contentDescription = null,
                             modifier = Modifier
                                 .padding(2.dp)

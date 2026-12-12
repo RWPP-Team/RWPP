@@ -11,8 +11,12 @@
 package io.github.rwpp.ui
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asComposeCanvas
@@ -21,8 +25,10 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.platform.FrameRecomposer
 import androidx.compose.ui.scene.CanvasLayersComposeScene
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
 import com.corrodinggames.rts.gameFramework.gui.PromptResult
 import io.github.rwpp.api.ui.aero.AeroAutoClearFocusHost
+import io.github.rwpp.api.ui.aero.AeroTextField
 import io.github.rwpp.api.ui.hud.HudViewport
 import io.github.rwpp.config.HudComponentData
 import io.github.rwpp.game.hud.NativeTouchControlBounds
@@ -334,6 +340,60 @@ class AndroidTouchHudCustomizationTest : DesktopComposeGraphicsTest() {
                 result.dispatchedToAPointerInputModifier,
                 "unfocused HUD overlay host must not claim touches on empty canvas space",
             )
+        } finally {
+            scene.close()
+            surface.close()
+            recomposer.close()
+        }
+    }
+
+    @OptIn(ExperimentalLayoutApi::class)
+    @Test
+    fun aeroTextFieldRecomposesSafelyUnderFocusHost() {
+        val tasks = ConcurrentLinkedQueue<Runnable>()
+        val dispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                tasks.add(block)
+            }
+        }
+        val recomposer = FrameRecomposer(dispatcher)
+        val scene = CanvasLayersComposeScene(recomposer, size = IntSize(800, 400))
+        val surface = Surface.makeRasterN32Premul(800, 400)
+        val tick = mutableIntStateOf(0)
+        var time = 0L
+        fun render() {
+            while (true) (tasks.poll() ?: break).run()
+            time += 16_666_667L
+            recomposer.performFrame(time)
+            while (true) (tasks.poll() ?: break).run()
+            scene.measureAndLayout()
+            scene.draw(surface.canvas.asComposeCanvas())
+        }
+
+        try {
+            scene.setContent {
+                val currentTick = tick.intValue
+                MaterialTheme {
+                    AeroAutoClearFocusHost(modifier = Modifier.fillMaxSize()) {
+                        FlowRow {
+                            repeat(6) { idx ->
+                                AeroTextField(
+                                    value = "${currentTick + idx}",
+                                    onValueChange = {},
+                                    placeholder = "",
+                                    typeInOnlyInteger = true,
+                                    modifier = Modifier.width(56.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            repeat(3) { render() }
+            repeat(5) {
+                tick.intValue++
+                render()
+            }
         } finally {
             scene.close()
             surface.close()

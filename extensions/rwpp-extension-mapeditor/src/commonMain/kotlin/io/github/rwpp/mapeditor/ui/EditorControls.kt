@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -49,8 +50,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
@@ -59,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import io.github.rwpp.api.ui.aero.AeroPanel
 import io.github.rwpp.api.ui.core.UiSounds
 import io.github.rwpp.api.ui.theme.LocalRwppThemeStyle
+import io.github.rwpp.mapeditor.platform.platformCompactTextStyle
 
 /**
  * Compact Aero-styled button for editor toolbars, inline row actions, chips and dialog footers.
@@ -77,7 +82,7 @@ fun EditorButton(
     enabled: Boolean = true,
     height: Dp = 28.dp,
     fontSize: TextUnit = 11.sp,
-    contentPadding: PaddingValues = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+    contentPadding: PaddingValues = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
 ) {
     val style = LocalRwppThemeStyle.current
     val colors = MaterialTheme.colorScheme
@@ -122,10 +127,32 @@ fun EditorButton(
         else -> colors.onSurface
     }
 
+    val isSingleChar = icon == null && text.length == 1
+    val effectivePadding = if (isSingleChar && contentPadding == PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+        PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+    } else {
+        contentPadding
+    }
+    val textStyle = platformCompactTextStyle(
+        TextStyle(
+            fontSize = fontSize,
+            lineHeight = fontSize,
+            fontFamily = controlFont,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = textColor,
+            textAlign = TextAlign.Center,
+            lineHeightStyle = LineHeightStyle(
+                alignment = LineHeightStyle.Alignment.Center,
+                trim = LineHeightStyle.Trim.Both,
+            ),
+        ),
+    )
+
     Box(
         modifier = modifier
             .graphicsLayer { alpha = if (enabled) 1f else 0.55f }
             .height(height)
+            .then(if (isSingleChar) Modifier.widthIn(min = height) else Modifier)
             .clip(shape)
             .background(bgColor, shape)
             .border(if (selected) 1.5.dp else 1.dp, borderColor, shape)
@@ -140,7 +167,7 @@ fun EditorButton(
                     onClick()
                 },
             )
-            .padding(contentPadding),
+            .padding(effectivePadding),
         contentAlignment = Alignment.Center,
     ) {
         Row(
@@ -158,10 +185,7 @@ fun EditorButton(
             if (text.isNotEmpty()) {
                 Text(
                     text = text,
-                    fontSize = fontSize,
-                    fontFamily = controlFont,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    color = textColor,
+                    style = textStyle,
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis,

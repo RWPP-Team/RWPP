@@ -38,6 +38,7 @@ import io.github.rwpp.api.game.map.GameMap
 import io.github.rwpp.api.game.map.MapEdges
 import io.github.rwpp.api.game.map.NativeMapEdges
 import io.github.rwpp.api.game.map.MapNames
+import io.github.rwpp.api.game.map.NetworkMap
 import io.github.rwpp.api.game.mode.GameModeSession
 import io.github.rwpp.api.game.mode.ModeCapableRoom
 import io.github.rwpp.api.game.mode.RoomFeatureSession
@@ -57,6 +58,7 @@ import io.github.rwpp.api.util.Reflect
 import kotlinx.coroutines.launch
 import org.koin.core.annotation.Single
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 import io.github.rwpp.api.game.RwppRoomOptions
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -78,12 +80,14 @@ class GameRoomImpl : GameRoom, ModeCapableRoom {
             network.isServer -> {
                 val current = network.gameSetup
                 change(current)
+                setupRevision.incrementAndGet()
                 network.applyChangedSetup(current)
             }
 
             network.proxyController -> {
                 val pending = network.getChangeableSetup()
                 change(pending)
+                setupRevision.incrementAndGet()
                 network.applyChangedSetup(pending)
             }
         }
@@ -103,25 +107,194 @@ class GameRoomImpl : GameRoom, ModeCapableRoom {
         get() = setup.sharedControl
         set(value) = updateSetup { it.sharedControl = value }
 
+    private data class SelectedMapCacheEntry(
+        val sessionToken: Long,
+        val catalogRevision: Long,
+        val type: GameSetupMapType,
+        val mapName: String?,
+        val currentPath: String?,
+        val map: GameMap,
+    )
+
+    @Volatile
+    private var selectedMapCache: SelectedMapCacheEntry? = null
+
+    private data class CommittedSessionSnapshot(
+        val token: Long = 0L,
+        val options: RwppRoomOptions = RwppRoomOptions(),
+    )
+
+    private val pendingStateLock = Any()
+    private val cancelledPendingTokens = HashSet<Long>()
+
+    @Volatile
+    private var committedSessionSnapshot = CommittedSessionSnapshot()
+
+    @Volatile
+    private var lastSubmittedToken: Long = 0L
+
+    @Volatile
+    private var activePendingSessionToken: Long = 0L
+
+    @Volatile
+    private var lastFailedSessionToken: Long = 0L
+
+    @Volatile
+    private var screenTeardownBlocked = false
+
+    override val sessionToken: Long get() = committedSessionSnapshot.token
+    override val lastSubmittedSessionToken: Long get() = lastSubmittedToken
+    override val pendingSessionToken: Long get() = activePendingSessionToken
+    override val isSessionPending: Boolean get() = activePendingSessionToken > 0L
+    override val failedSessionToken: Long get() = lastFailedSessionToken
+
+    private val setupRevision = AtomicLong(0L)
+
+    internal fun beginPendingSession(token: Long) = synchronized(pendingStateLock) {
+        lastSubmittedToken = token
+        activePendingSessionToken = token
+        lastFailedSessionToken = 0L
+    }
+
+    internal fun markPendingSessionFailed(token: Long) = synchronized(pendingStateLock) {
+        if (activePendingSessionToken == token) {
+            lastFailedSessionToken = token
+        }
+    }
+
+    internal fun endPendingSession(token: Long) = synchronized(pendingStateLock) {
+        cancelledPendingTokens.remove(token)
+        if (activePendingSessionToken == token) {
+            activePendingSessionToken = 0L
+        }
+    }
+
+    override fun claimLocalSession(): Long {
+        val token = RoomSessionLifecycle.beginSession()
+        commitSession(token, RwppRoomOptions())
+        return token
+    }
+
+    internal suspend fun ensureScreenTeardownClear(): Boolean {
+        if (!screenTeardownBlocked) return true
+        val closed = GamePlatform.closeGameScreenAndAwait { true }
+        if (closed) {
+            screenTeardownBlocked = false
+        }
+        return closed
+    }
+
+    internal fun retireActiveSession() {
+        val defaultOptions = RwppRoomOptions()
+        synchronized(pendingStateLock) {
+            committedSessionSnapshot = CommittedSessionSnapshot(0L, defaultOptions)
+        }
+        setupRevision.incrementAndGet()
+        pendingProtectedStart?.cancel()
+        pendingProtectedStart = null
+        selectedMapCache = null
+        setSessionRwppOptions(defaultOptions)
+    }
+
+    internal fun commitSession(token: Long, options: RwppRoomOptions? = null): Boolean {
+        val effectiveOptions = options ?: roomOptions.value
+        val wasExclusive: Boolean
+        val committed = synchronized(pendingStateLock) {
+            if (cancelledPendingTokens.remove(token)) {
+                if (activePendingSessionToken == token) activePendingSessionToken = 0L
+                return false
+            }
+            pendingProtectedStart?.cancel()
+            pendingProtectedStart = null
+            selectedMapCache = null
+            wasExclusive = roomOptions.value.exclusive
+            if (options != null) {
+                roomOptions.value = effectiveOptions
+                NativeMapEdges.edges = effectiveOptions.mapEdges
+            }
+            setupRevision.incrementAndGet()
+            if (activePendingSessionToken == token) {
+                activePendingSessionToken = 0L
+            }
+            committedSessionSnapshot = CommittedSessionSnapshot(token, effectiveOptions)
+            true
+        }
+        if (!committed) return false
+        if (options != null && !wasExclusive && effectiveOptions.exclusive && network.isServer && !network.gameStarted) {
+            gameModes.applyDefaultModes()
+        }
+        return true
+    }
+
+    internal fun clearCommittedSession(expectedToken: Long) {
+        if (committedSessionSnapshot.token == expectedToken) {
+            retireActiveSession()
+        }
+    }
+
     override val randomSeed: Int get() = setup.randomSeed
-    override val mapType: GameSetupMapType get() = setup.mapType
+    override val mapType: GameSetupMapType get() = setup.mapType ?: GameSetupMapType.skirmishMap
 
     override var selectedMap: GameMap
         get() {
+            val type = setup.mapType ?: GameSetupMapType.skirmishMap
             val currentPath = network.currentGameMapPath
             val configuredName = setup.mapName
+            val activeSession = committedSessionSnapshot.token
+            val catalogRev = (game as? GameImpl)?.currentMapCatalogRevision() ?: 0L
+            selectedMapCache?.takeIf {
+                it.sessionToken == activeSession &&
+                    it.catalogRevision == catalogRev &&
+                    it.type == type &&
+                    it.mapName == configuredName &&
+                    it.currentPath == currentPath
+            }?.let { return it.map }
             // A received setup is authoritative even when that map is unavailable locally.
-            return game.resolveSetupMap(setup.mapType, configuredName, currentPath)
+            val resolved = game.resolveSetupMap(type, configuredName, currentPath)
+            if (resolved !is NetworkMap && committedSessionSnapshot.token == activeSession) {
+                val postCatalogRev = (game as? GameImpl)?.currentMapCatalogRevision() ?: 0L
+                if (postCatalogRev == catalogRev) {
+                    selectedMapCache = SelectedMapCacheEntry(
+                        activeSession, catalogRev, type, configuredName, currentPath, resolved
+                    )
+                }
+            }
+            return resolved
         }
         set(value) {
             if (!isHost && !isHostServer) return
-            restoreGeneratedMapSelection()
-            updateSetup {
-                it.mapType = value.mapType
-                it.mapName = value.mapName + value.getMapSuffix()
+            val configuredName = value.mapName + value.getMapSuffix()
+            val previousGenerated = generatedSelection
+            val previousPath = network.currentGameMapPath
+            val previousMapName = network.mapName
+            val previousSetupType = setup.mapType
+            val previousSetupName = setup.mapName
+            try {
+                restoreGeneratedMapSelection()
+                updateSetup {
+                    it.mapType = value.mapType
+                    it.mapName = configuredName
+                    network.currentGameMapPath = value.enginePath
+                    val catalogRev = (game as? GameImpl)?.currentMapCatalogRevision() ?: 0L
+                    selectedMapCache = if (value !is NetworkMap) {
+                        SelectedMapCacheEntry(
+                            committedSessionSnapshot.token, catalogRev, value.mapType, configuredName, value.enginePath, value
+                        )
+                    } else {
+                        null
+                    }
+                }
+            } catch (failure: Throwable) {
+                generatedSelection = previousGenerated
+                network.currentGameMapPath = previousPath
+                network.mapName = previousMapName
+                if (network.isServer) {
+                    setup.mapType = previousSetupType
+                    setup.mapName = previousSetupName
+                }
+                selectedMapCache = null
+                throw failure
             }
-            network.currentGameMapPath = value.enginePath
-            updateUI()
         }
 
     override var displayMapName: String
@@ -184,6 +357,10 @@ class GameRoomImpl : GameRoom, ModeCapableRoom {
     internal fun setSessionRwppOptions(options: RwppRoomOptions) {
         val wasExclusive = roomOptions.value.exclusive
         roomOptions.value = options
+        val currentSnapshot = committedSessionSnapshot
+        if (currentSnapshot.token != 0L) {
+            committedSessionSnapshot = currentSnapshot.copy(options = options)
+        }
         NativeMapEdges.edges = options.mapEdges
         if (!wasExclusive && options.exclusive && network.isServer && !network.gameStarted) {
             gameModes.applyDefaultModes()
@@ -483,6 +660,7 @@ class GameRoomImpl : GameRoom, ModeCapableRoom {
         try {
             gameModes.clear()
         } finally {
+            selectedMapCache = null
             restoreGeneratedMapSelection()
             generatedMaps.forEach { it.delete() }
             generatedMaps.clear()
@@ -505,14 +683,165 @@ class GameRoomImpl : GameRoom, ModeCapableRoom {
     }
 
     override fun disconnect(reason: String) {
-        val wasConnecting = isConnecting
-        network.disconnect(reason)
-        if (wasConnecting) {
-            game.state = GameState()
-            GameEventPublisher.stateChanged(State.Menu)
+        disconnectUnscopedAsync(reason)
+    }
+
+    override fun disconnectAsync(reason: String) {
+        disconnectUnscopedAsync(reason)
+    }
+
+    override fun cancelPendingSession(expectedPendingToken: Long, reason: String): Boolean {
+        if (expectedPendingToken <= 0L) return false
+        // Atomically check pending state against commitSession(): if expectedPendingToken already
+        // committed or was superseded, this is a no-op and returns false so the caller keeps the committed room open.
+        val cancelled = synchronized(pendingStateLock) {
+            if (activePendingSessionToken != expectedPendingToken) return false
+            activePendingSessionToken = 0L
+            cancelledPendingTokens.add(expectedPendingToken)
+            true
         }
-        engine.interfaceEngine.pauseMenuOpen = false
-        GamePlatform.closeGameScreen()
+        if (cancelled) {
+            RoomSessionLifecycle.cancelIfCurrent(expectedPendingToken)
+        }
+        return cancelled
+    }
+
+    override fun disconnectIfSession(expectedSessionToken: Long, reason: String) {
+        if (expectedSessionToken <= 0L) return
+        val wasConnecting = isConnecting
+        val wasInGame = game.state.state == State.Playing || game.state.state == State.Paused
+        RoomSessionLifecycle.submitScopedAction {
+            val matched = onMain {
+                if (committedSessionSnapshot.token != expectedSessionToken) return@onMain false
+                retireActiveSession()
+                engine.interfaceEngine.pauseMenuOpen = false
+                true
+            }
+            if (!matched) return@submitScopedAction
+            // Do NOT advance startup generation here: a replacement transition may already be
+            // queued behind this scoped leave and must remain current once teardown completes.
+            performDisconnectTeardown(
+                resetMenuIfNoReplacement = { RoomSessionLifecycle.isCurrent(expectedSessionToken) },
+                wasConnecting = wasConnecting,
+                wasInGame = wasInGame,
+                reason = reason,
+            )
+        }
+    }
+
+    override fun disconnectIfConnection(connection: Connection?, reason: String) {
+        if (connection == null) return
+        if (GamePlatform.cancelJoinIfConnection(connection)) return
+        val wasConnecting = isConnecting
+        val wasInGame = game.state.state == State.Playing || game.state.state == State.Paused
+        RoomSessionLifecycle.submitScopedAction {
+            val matchedToken = onMain {
+                val activeToken = committedSessionSnapshot.token
+                if (activeToken == 0L || !network.connections.contains(connection)) return@onMain 0L
+                retireActiveSession()
+                engine.interfaceEngine.pauseMenuOpen = false
+                activeToken
+            }
+            if (matchedToken == 0L) return@submitScopedAction
+            performDisconnectTeardown(
+                resetMenuIfNoReplacement = { RoomSessionLifecycle.isCurrent(matchedToken) },
+                wasConnecting = wasConnecting,
+                wasInGame = wasInGame,
+                reason = reason,
+            )
+        }
+    }
+
+    override fun selectMapForSession(expectedSessionToken: Long, map: GameMap) {
+        if (expectedSessionToken <= 0L) return
+        RoomSessionLifecycle.submitScopedAction {
+            onMain {
+                if (committedSessionSnapshot.token == expectedSessionToken && (isHost || isHostServer)) {
+                    selectedMap = map
+                }
+            }
+        }
+    }
+
+    override fun startGameForSession(
+        expectedSessionToken: Long,
+        formatUnreadyMessage: (String) -> String,
+    ) {
+        if (expectedSessionToken <= 0L) return
+        RoomSessionLifecycle.submitScopedAction {
+            onMain {
+                if (committedSessionSnapshot.token != expectedSessionToken || (!isHost && !isHostServer)) {
+                    return@onMain
+                }
+                val unpreparedPlayers = getPlayers().filterNot(ModTransferHost::isReady)
+                if (unpreparedPlayers.isNotEmpty()) {
+                    sendSystemMessage(
+                        formatUnreadyMessage(unpreparedPlayers.joinToString(", ") { it.name.orEmpty() })
+                    )
+                } else if (isHostServer) {
+                    sendQuickGameCommand("-start")
+                } else {
+                    startGame()
+                }
+            }
+        }
+    }
+
+    private fun disconnectUnscopedAsync(reason: String) {
+        val wasConnecting = isConnecting
+        val wasInGame = game.state.state == State.Playing || game.state.state == State.Paused
+        RoomSessionLifecycle.submitTransition { token, _ ->
+            onMain {
+                retireActiveSession()
+                engine.interfaceEngine.pauseMenuOpen = false
+            }
+            performDisconnectTeardown(
+                resetMenuIfNoReplacement = { RoomSessionLifecycle.isCurrent(token) },
+                wasConnecting = wasConnecting,
+                wasInGame = wasInGame,
+                reason = reason,
+            )
+        }
+    }
+
+    private suspend fun RoomSessionCoordinator.TransitionScope.performDisconnectTeardown(
+        resetMenuIfNoReplacement: () -> Boolean,
+        wasConnecting: Boolean,
+        wasInGame: Boolean,
+        reason: String,
+    ) {
+        try {
+            onIo {
+                network.disconnect(reason)
+            }
+        } finally {
+            onMain {
+                engine.interfaceEngine.pauseMenuOpen = false
+                if (wasConnecting && resetMenuIfNoReplacement()) {
+                    game.state = GameState()
+                    GameEventPublisher.stateChanged(State.Menu)
+                }
+            }
+            if (wasInGame) {
+                // Required render-thread teardown for the departing match must complete before
+                // any queued subsequent transition can start.
+                var closed = GamePlatform.closeGameScreenAndAwait { true }
+                if (!closed) {
+                    io.github.rwpp.api.logging.logger().warn(
+                        "Game screen close did not complete on first attempt; retrying while holding teardown slot"
+                    )
+                    closed = GamePlatform.closeGameScreenAndAwait { true }
+                }
+                if (closed) {
+                    screenTeardownBlocked = false
+                } else {
+                    screenTeardownBlocked = true
+                    io.github.rwpp.api.logging.logger().error(
+                        "Game screen close failed after retry; blocking subsequent gameplay launches until recovered"
+                    )
+                }
+            }
+        }
     }
 
     override fun updateUI() {
@@ -530,7 +859,8 @@ class GameRoomImpl : GameRoom, ModeCapableRoom {
             return
         }
         if (pendingProtectedStart != null) return
-        val options = rwppOptions.value
+        val sessionSnapshot = committedSessionSnapshot
+        val options = sessionSnapshot.options
         check(getPlayers().all(ModTransferHost::isReady)) {
             "Cannot start while players are downloading mods"
         }
@@ -576,23 +906,40 @@ class GameRoomImpl : GameRoom, ModeCapableRoom {
                 }
             }
             val protectedTerrain = options.aoiEnabled && setup.mapType == GameSetupMapType.customMap
-            val protectedMods = options.hybridSync && ProtectedSessionBridge.current.hasMods(network)
-            if (options.hybridSync && (protectedTerrain || protectedMods)) {
+            val protectedMods = options.aoiEnabled && ProtectedSessionBridge.current.hasMods(network)
+            val needsPeerSync = options.hybridSync &&
+                !ProtectedSessionBridge.current.peersNegotiated(network, options.aoiEnabled)
+            if (options.hybridSync && (needsPeerSync || protectedTerrain || protectedMods)) {
                 val hostNetwork = network
+                val expectedSetupRevision = setupRevision.get()
+                val expectedSetupType = setup.mapType
+                val expectedSetupName = setup.mapName
+                val expectedPeerConnections = getPlayers().map { it.teamId to network.getConnectionForTeam(it) }.toSet()
                 val mapPath = selectedPath
+                val expectedMapName = network.mapName
                 val originalPath = source.enginePath
                 val modeSnapshot = gameModes.activeModes
                 val job = GameScope.launch(start = CoroutineStart.LAZY) {
                     var started = false
-                    var preparingMods = protectedMods
+                    var stage = 0 // 0 = peerSync, 1 = modCatalog, 2 = terrain
                     try {
-                        ProtectedSessionBridge.current.prepareUnitCatalog(hostNetwork)
-                        preparingMods = false
+                        ProtectedSessionBridge.current.preparePeerSync(hostNetwork, options.aoiEnabled)
+                        if (protectedMods) {
+                            stage = 1
+                            ProtectedSessionBridge.current.prepareUnitCatalog(hostNetwork)
+                        }
                         if (protectedTerrain) {
+                            stage = 2
                             ProtectedSessionBridge.current.prepareRoomMap(hostNetwork, originalPath) { generatedFile?.inputStream() ?: source.openInputStream() }
                         }
-                        check(hostNetwork === network && network.currentGameMapPath == mapPath && network.mapName == mapPath &&
+                        check(committedSessionSnapshot == sessionSnapshot &&
+                            (sessionSnapshot.token == 0L || RoomSessionLifecycle.isCurrent(sessionSnapshot.token)) &&
+                            setupRevision.get() == expectedSetupRevision &&
+                            setup.mapType == expectedSetupType &&
+                            setup.mapName == expectedSetupName &&
+                            hostNetwork === network && network.currentGameMapPath == mapPath && network.mapName == expectedMapName &&
                             gameModes.activeModes == modeSnapshot && rwppOptions.value == options &&
+                            getPlayers().map { it.teamId to network.getConnectionForTeam(it) }.toSet() == expectedPeerConnections &&
                             getPlayers().all(ModTransferHost::isReady)
                         ) {
                             "The map or room settings changed during preparation"
@@ -600,11 +947,21 @@ class GameRoomImpl : GameRoom, ModeCapableRoom {
                         hostNetwork.startGame()
                         started = hostNetwork.gameStarted
                     } catch (failure: TimeoutCancellationException) {
-                        sendSystemMessage(AoiText.text(if (preparingMods) "veil.nativeRoom.modCatalogTimeout" else "veil.nativeRoom.terrainTimeout"))
+                        val key = when (stage) {
+                            1 -> "veil.nativeRoom.modCatalogTimeout"
+                            2 -> "veil.nativeRoom.terrainTimeout"
+                            else -> "veil.nativeRoom.syncNotReady"
+                        }
+                        sendSystemMessage(AoiText.text(key))
                     } catch (failure: CancellationException) {
                         throw failure
                     } catch (failure: Exception) {
-                        sendSystemMessage(AoiText.text(if (preparingMods) "veil.nativeRoom.modCatalogFailure" else "veil.nativeRoom.terrainFailure", failure.message))
+                        val message = when (stage) {
+                            1 -> AoiText.text("veil.nativeRoom.modCatalogFailure", failure.message)
+                            2 -> AoiText.text("veil.nativeRoom.terrainFailure", failure.message)
+                            else -> failure.message?.takeIf(String::isNotBlank) ?: AoiText.text("veil.nativeRoom.syncNotReady")
+                        }
+                        sendSystemMessage(message)
                     } finally {
                         if (pendingProtectedStart === currentCoroutineContext()[Job]) {
                             pendingProtectedStart = null

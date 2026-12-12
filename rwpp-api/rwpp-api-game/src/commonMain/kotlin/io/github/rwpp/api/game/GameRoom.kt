@@ -12,10 +12,12 @@ import com.corrodinggames.rts.game.units.UnitTypeInterface
 import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.network.Connection
 import com.corrodinggames.rts.gameFramework.network.GameSetupMapType
+import io.github.rwpp.api.coroutines.GameScope
 import io.github.rwpp.api.game.map.GameMap
 import io.github.rwpp.api.game.team.TeamMode
 import io.github.rwpp.api.map.XMLMap
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 
 interface GameRoom {
     var maxPlayerCount: Int
@@ -118,7 +120,73 @@ interface GameRoom {
 
     fun remainingPlayersCount(): Int
     fun kickPlayer(player: Team)
+    /** Monotonic identifier of the currently committed room session, or 0 when no session is committed. */
+    val sessionToken: Long get() = 0L
+    /** Identifier of the most recently submitted host/room startup attempt, or 0 when none. */
+    val lastSubmittedSessionToken: Long get() = 0L
+    /** Identifier of the currently pending host startup attempt, or 0 when none is pending. */
+    val pendingSessionToken: Long get() = 0L
+    /** True while a host/room creation transition is still preparing and has not yet committed. */
+    val isSessionPending: Boolean get() = pendingSessionToken > 0L
+    /** Identifier of the most recent failed host startup attempt, or 0 when cleared/succeeded. */
+    val failedSessionToken: Long get() = 0L
+    /** Commits a fresh local session token for direct save loads so GameScreen exits remain session-scoped. */
+    fun claimLocalSession(): Long = sessionToken
     fun disconnect(reason: String = "excited")
+    /** Asynchronously disconnects the room on [GameScope] (`GameMainDispatcher`). */
+    fun disconnectAsync(reason: String = "excited") {
+        GameScope.launch { disconnect(reason) }
+    }
+    /**
+     * Cancels only the specific pending startup attempt [expectedPendingToken] without disturbing
+     * newer transitions. Returns true if cancellation won before commit, or false if the attempt
+     * had already committed or been superseded.
+     */
+    fun cancelPendingSession(expectedPendingToken: Long, reason: String = "cancelled"): Boolean {
+        if (expectedPendingToken > 0L && expectedPendingToken == pendingSessionToken) {
+            disconnectAsync(reason)
+            return true
+        }
+        return false
+    }
+    /**
+     * Asynchronously disconnects only if [expectedSessionToken] (> 0) still matches the committed
+     * room session, without advancing generation or disturbing any replacement session.
+     */
+    fun disconnectIfSession(expectedSessionToken: Long, reason: String = "excited") {
+        if (expectedSessionToken > 0L && expectedSessionToken == sessionToken) {
+            disconnectAsync(reason)
+        }
+    }
+    /**
+     * Asynchronously cancels an active join or disconnects the committed session only if
+     * [connection] still belongs to the active native transport.
+     */
+    fun disconnectIfConnection(connection: Connection?, reason: String = "excited") {
+        if (connection != null) disconnectAsync(reason)
+    }
+    /** Serializes a host map selection with room lifecycle transitions for [expectedSessionToken]. */
+    fun selectMapForSession(expectedSessionToken: Long, map: GameMap) {
+        if (expectedSessionToken > 0L && expectedSessionToken == sessionToken) {
+            selectedMap = map
+        }
+    }
+    /**
+     * Serializes readiness validation and host/proxy game start with room lifecycle transitions
+     * for [expectedSessionToken].
+     */
+    fun startGameForSession(
+        expectedSessionToken: Long,
+        formatUnreadyMessage: (String) -> String = { "Unready players: $it" },
+    ) {
+        if (expectedSessionToken > 0L && expectedSessionToken == sessionToken) {
+            if (isHostServer) {
+                sendQuickGameCommand("-start")
+            } else {
+                startGame()
+            }
+        }
+    }
     fun updateUI()
     fun startGame()
 }

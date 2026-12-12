@@ -126,6 +126,8 @@ class BuiltinTilesets(private val source: GameAssetSource) {
 
 /** Loads tileset bitmaps from embedded data, the built-in bitmap folder or the map's directory. */
 class TilesetImageLoader(private val builtins: BuiltinTilesets) {
+    private val builtinRasterCache = ConcurrentHashMap<String, TileRaster>()
+
     fun load(tileset: TmxTileset, mapDirectory: File?): TileRaster? {
         tileset.embeddedPng?.let { embedded ->
             decode(runCatching { Base64.getMimeDecoder().decode(embedded.replace(Regex("\\s+"), "")) }.getOrNull())?.let {
@@ -136,11 +138,15 @@ class TilesetImageLoader(private val builtins: BuiltinTilesets) {
             }
         }
         if (tileset.image.isNotEmpty() && builtins.isBuiltinImage(tileset.image)) {
-            decode(builtins.readBuiltinImage(tileset.image))?.let {
+            val cacheKey = "${basename(tileset.image).lowercase()}|${tileset.imageTrans.orEmpty().lowercase()}"
+            val cached = builtinRasterCache[cacheKey] ?: decode(builtins.readBuiltinImage(tileset.image))?.let { decoded ->
+                applyColorKey(decoded, tileset.imageTrans).also { builtinRasterCache[cacheKey] = it }
+            }
+            if (cached != null) {
                 tileset.builtin = true
                 tileset.missing = false
-                tileset.syncGeometry(it.width, it.height)
-                return applyColorKey(it, tileset.imageTrans)
+                tileset.syncGeometry(cached.width, cached.height)
+                return cached
             }
         }
         val localCandidates = buildList {

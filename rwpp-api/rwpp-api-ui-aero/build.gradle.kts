@@ -15,24 +15,6 @@ description = "RWPP UI API Aero Sci-Fi design system controls, dialogs, animatio
 
 apply(from = rootProject.file("gradle/rwpp-api-ui-module.gradle.kts"))
 
-val scopeTreeVersion = "0.1.1"
-val scopeTreeGroup = "io.github.minxyzgo"
-val scopeTreeCompiler = configurations.create("scopeTreeCompiler") {
-    isCanBeResolved = true
-    isCanBeConsumed = false
-    isTransitive = false
-}.also { dependencies.add(it.name, "$scopeTreeGroup:compose-scope-tree-compiler-plugin:$scopeTreeVersion") }
-
-tasks.withType<KotlinCompile>().configureEach {
-    inputs.files(scopeTreeCompiler)
-    compilerOptions.freeCompilerArgs.add(
-        "-Xcompiler-plugin-order=dev.composescopetree.compiler>androidx.compose.compiler.plugins.kotlin"
-    )
-    compilerOptions.freeCompilerArgs.add(
-        providers.provider { "-Xplugin=${scopeTreeCompiler.singleFile.absolutePath}" }
-    )
-}
-
 kotlin {
     compilerOptions {
         freeCompilerArgs.add("-Xexpect-actual-classes")

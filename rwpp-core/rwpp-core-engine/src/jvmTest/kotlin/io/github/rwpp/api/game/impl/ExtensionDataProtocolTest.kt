@@ -7,12 +7,18 @@
 
 package io.github.rwpp.api.game.impl
 
+import com.corrodinggames.rts.game.RWGameEngine
+import com.corrodinggames.rts.gameFramework.network.NetworkEngine
 import io.github.rwpp.api.extension.*
 import io.github.rwpp.api.game.rules.AreaRestrictions
 import io.github.rwpp.api.game.rules.NativeDiplomacyRules
+import io.github.rwpp.api.game.rules.ScheduledSimMutation
 import io.github.rwpp.api.game.rules.SyncedAreaGrid
 import io.github.rwpp.api.game.rules.SyncedRoomRules
 import io.github.rwpp.api.game.rules.SyncedRoomRulesState
+import io.github.rwpp.api.game.rules.SyncedSimMutation
+import io.github.rwpp.api.game.rules.TeamAllianceEntry
+import sun.misc.Unsafe
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -27,6 +33,9 @@ class ExtensionDataProtocolTest {
         SyncedRoomRules.clearMatch()
         SyncedRoomRules.localTeamIdProvider = { 0 }
         SyncedRoomRules.onHostPublish = null
+        SyncedSimulationExecutor.clearMatchState()
+        SyncedSimulationExecutor.onHostBroadcast = null
+        SyncedSimulationExecutor.mutationApplierOverride = null
     }
 
     @Test
@@ -289,5 +298,147 @@ class ExtensionDataProtocolTest {
             assertTrue(overlayBytes < 32_000)
             assertTrue(rulesBytes < 8_000)
         }
+    }
+
+    @Test
+    fun scheduledSimMutationCodecRoundTripAndValidation() {
+        val samples = listOf(
+            ScheduledSimMutation(
+                targetTick = 120,
+                sequence = 1L,
+                mutation = SyncedSimMutation.SetTeamAlliances(
+                    listOf(
+                        TeamAllianceEntry(0, 0, true),
+                        TeamAllianceEntry(1, 0, true),
+                    ),
+                ),
+            ),
+            ScheduledSimMutation(
+                targetTick = 130,
+                sequence = 2L,
+                mutation = SyncedSimMutation.TransferCredits(0, 1, 250.5),
+            ),
+            ScheduledSimMutation(
+                targetTick = 140,
+                sequence = 3L,
+                mutation = SyncedSimMutation.TransferUnitsInArea(0, 1, 10f, 20f, 300f, 400f),
+            ),
+            ScheduledSimMutation(
+                targetTick = -1,
+                sequence = 4L,
+                mutation = SyncedSimMutation.SetSharedControl(1, true),
+            ),
+            ScheduledSimMutation(
+                targetTick = 150,
+                sequence = 5L,
+                mutation = SyncedSimMutation.SetTeamFrozen(2, true),
+            ),
+        )
+        for (sample in samples) {
+            val encoded = ScheduledSimMutationCodec.encode(sample)
+            val decoded = ScheduledSimMutationCodec.decode(encoded)
+            assertEquals(sample, decoded)
+        }
+
+        // Reject invalid targetTick (< -1), negative credit amounts, or inverted area bounds.
+        assertFailsWith<IllegalArgumentException> {
+            ScheduledSimMutationCodec.decode(
+                ScheduledSimMutationCodec.encode(
+                    ScheduledSimMutation(-2, 1L, SyncedSimMutation.SetSharedControl(0, true)),
+                ),
+            )
+        }
+        assertFailsWith<IllegalArgumentException> {
+            ScheduledSimMutationCodec.decode(
+                ScheduledSimMutationCodec.encode(
+                    ScheduledSimMutation(10, 1L, SyncedSimMutation.TransferCredits(0, 1, -5.0)),
+                ),
+            )
+        }
+        assertFailsWith<IllegalArgumentException> {
+            ScheduledSimMutationCodec.decode(
+                ScheduledSimMutationCodec.encode(
+                    ScheduledSimMutation(10, 1L, SyncedSimMutation.TransferUnitsInArea(0, 1, 50f, 10f, 20f, 30f)),
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun lockstepHostSchedulesAtNextBlockingFrameAndGuestExecutesAtExactTick() {
+        val unsafeField = Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }
+        val unsafe = unsafeField.get(null) as Unsafe
+
+        val hostNet = (unsafe.allocateInstance(NetworkEngine::class.java) as NetworkEngine).apply {
+            networked = true; isServer = true; gameStarted = true; nextBlockingFrame = 120
+        }
+        val hostEngine = (unsafe.allocateInstance(RWGameEngine::class.java) as RWGameEngine).apply {
+            networkEngine = hostNet; simulationTick = 113
+        }
+
+        val broadcasts = ArrayList<ScheduledSimMutation>()
+        val hostApplied = ArrayList<Pair<Int, SyncedSimMutation>>()
+        SyncedSimulationExecutor.onHostBroadcast = { broadcasts += it }
+        SyncedSimulationExecutor.mutationApplierOverride = { eng, mut, _ -> hostApplied += eng.simulationTick to mut }
+
+        val allianceOp = SyncedSimMutation.SetTeamAlliances(
+            listOf(TeamAllianceEntry(0, 0, true), TeamAllianceEntry(1, 0, true)),
+        )
+        val creditOp = SyncedSimMutation.TransferCredits(0, 1, 200.0)
+        SyncedSimulationExecutor.enqueueHost(allianceOp)
+        SyncedSimulationExecutor.enqueueHost(creditOp)
+
+        // Tick 113: host schedules both at nextBlockingFrame=120 and broadcasts without mutating early.
+        SyncedSimulationExecutor.beforeTick(hostEngine)
+        assertEquals(2, broadcasts.size)
+        assertEquals(120, broadcasts[0].targetTick)
+        assertEquals(120, broadcasts[1].targetTick)
+        assertTrue(hostApplied.isEmpty(), "Host must not mutate before targetTick 120")
+
+        // Tick 119: still before targetTick.
+        hostEngine.simulationTick = 119
+        SyncedSimulationExecutor.beforeTick(hostEngine)
+        assertTrue(hostApplied.isEmpty())
+
+        // Tick 120: executes deterministically in exact sequence order.
+        hostEngine.simulationTick = 120
+        SyncedSimulationExecutor.beforeTick(hostEngine)
+        assertEquals(listOf(120 to allianceOp, 120 to creditOp), hostApplied)
+
+        // Now simulate a lockstep guest receiving the exact broadcast messages (plus a duplicate).
+        SyncedSimulationExecutor.clearMatchState()
+        val guestApplied = ArrayList<Pair<Int, SyncedSimMutation>>()
+        SyncedSimulationExecutor.mutationApplierOverride = { eng, mut, _ -> guestApplied += eng.simulationTick to mut }
+        val guestNet = (unsafe.allocateInstance(NetworkEngine::class.java) as NetworkEngine).apply {
+            networked = true; isServer = false; gameStarted = true; nextBlockingFrame = 120; resyncCount = 0
+        }
+        val guestEngine = (unsafe.allocateInstance(RWGameEngine::class.java) as RWGameEngine).apply {
+            networkEngine = guestNet; simulationTick = 115
+        }
+
+        broadcasts.forEach(SyncedSimulationExecutor::receiveRemote)
+        broadcasts.forEach(SyncedSimulationExecutor::receiveRemote) // duplicate delivery must be ignored
+
+        SyncedSimulationExecutor.beforeTick(guestEngine)
+        assertTrue(guestApplied.isEmpty(), "Guest must wait until targetTick 120")
+
+        guestEngine.simulationTick = 120
+        SyncedSimulationExecutor.beforeTick(guestEngine)
+        assertEquals(listOf(120 to allianceOp, 120 to creditOp), guestApplied)
+
+        // Simulate a resync save jumping guest past a stale mutation while keeping a future mutation.
+        val staleOp = SyncedSimMutation.SetSharedControl(1, true)
+        val futureOp = SyncedSimMutation.SetTeamFrozen(1, true)
+        SyncedSimulationExecutor.receiveRemote(ScheduledSimMutation(130, 10L, staleOp))
+        SyncedSimulationExecutor.receiveRemote(ScheduledSimMutation(150, 11L, futureOp))
+        guestNet.resyncCount = 1
+        guestEngine.simulationTick = 140
+        SyncedSimulationExecutor.beforeTick(guestEngine)
+        assertEquals(2, guestApplied.size, "Stale mutation <= resync tick 140 must be discarded")
+
+        guestEngine.simulationTick = 150
+        SyncedSimulationExecutor.beforeTick(guestEngine)
+        assertEquals(3, guestApplied.size)
+        assertEquals(150 to futureOp, guestApplied.last())
     }
 }

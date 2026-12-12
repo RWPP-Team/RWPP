@@ -15,6 +15,7 @@ import coil3.fetch.Fetcher
 import coil3.fetch.SourceFetchResult
 import coil3.key.Keyer
 import coil3.request.Options
+import coil3.size.Dimension
 import com.corrodinggames.rts.appFramework.AppContext
 import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.api.game.map.GameMap
@@ -33,12 +34,27 @@ import java.io.InputStream
 
 /** Preview rendering belongs to the client; API maps keep their platform-independent identity. */
 class MapPreviewFetcherFactory : Fetcher.Factory<GameMap> {
-    override fun create(data: GameMap, options: Options, imageLoader: ImageLoader): Fetcher =
-        MapPreviewFetcher(data, ::openMapPreview, ::generateMapPreview)
+    override fun create(data: GameMap, options: Options, imageLoader: ImageLoader): Fetcher {
+        val maxDimensionPx = requestedPreviewDimensionPx(options)
+        return MapPreviewFetcher(data, ::openMapPreview) { map -> generateMapPreview(map, maxDimensionPx) }
+    }
+}
+
+private fun requestedPreviewDimensionPx(options: Options): Int {
+    val width = (options.size.width as? Dimension.Pixels)?.px
+    val height = (options.size.height as? Dimension.Pixels)?.px
+    val maxSide = when {
+        width != null && height != null -> maxOf(width, height)
+        width != null -> width
+        height != null -> height
+        else -> 512
+    }
+    return maxSide.coerceIn(128, 512)
 }
 
 class MapPreviewKeyer : Keyer<GameMap> {
-    override fun key(data: GameMap, options: Options): String = mapPreviewKey(data)
+    override fun key(data: GameMap, options: Options): String =
+        "${mapPreviewKey(data)}:dim=${requestedPreviewDimensionPx(options)}"
 }
 
 /** Bump the version when preview resolution changes so stale placeholder caches are dropped. */
@@ -75,10 +91,10 @@ class MapPreviewFetcher(
     }
 }
 
-private suspend fun generateMapPreview(map: GameMap): InputStream? {
+private suspend fun generateMapPreview(map: GameMap, maxDimensionPx: Int = 512): InputStream? {
     val service = MapPreviewGenerationService()
     if (!service.supports(map)) return null
-    return service.generate(map).getOrNull()?.openImageInputStream()
+    return service.generate(map, maxDimensionPx).getOrNull()?.openImageInputStream()
 }
 
 /**

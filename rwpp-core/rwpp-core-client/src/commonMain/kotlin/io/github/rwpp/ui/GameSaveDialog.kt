@@ -34,7 +34,7 @@ internal fun validSaveName(value: String): Boolean = value.isNotBlank() && value
         value == value.trim() && value.none { it.isISOControl() || it in "\\/:*?\"<>|." }
 
 @Composable
-internal fun GameSaveDialog(load: Boolean, onDismiss: () -> Unit, onLoaded: () -> Unit) {
+internal fun GameSaveDialog(load: Boolean, onDismiss: () -> Unit, onLoaded: (Long) -> Unit) {
     val game = koinInject<Game>()
     var name by remember { mutableStateOf("RWPP_" + SimpleDateFormat("yyyyMMdd_HHmmss").format(Date())) }
     val saves = remember { mutableStateListOf<GameMap>() }
@@ -43,7 +43,7 @@ internal fun GameSaveDialog(load: Boolean, onDismiss: () -> Unit, onLoaded: () -
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var overwrite by remember { mutableStateOf(false) }
-    var loaded by remember { mutableStateOf(false) }
+    var loadedSessionToken by remember { mutableLongStateOf(0L) }
     LaunchedEffect(savesRefresh) {
         if (savesRefresh > 0) game.invalidateMapCatalog()
         saves.clear()
@@ -69,7 +69,9 @@ internal fun GameSaveDialog(load: Boolean, onDismiss: () -> Unit, onLoaded: () -
         }
     }
     AnimatedDialog(
-        onDismissRequest = { if (loaded) onLoaded() else onDismiss() },
+        onDismissRequest = {
+            if (loadedSessionToken > 0L) onLoaded(loadedSessionToken) else onDismiss()
+        },
         enableDismiss = !busy
     ) { dismiss ->
         AeroPanel(Modifier.widthIn(max = 520.dp).fillMaxWidth().heightIn(max = 580.dp)) {
@@ -106,8 +108,8 @@ internal fun GameSaveDialog(load: Boolean, onDismiss: () -> Unit, onLoaded: () -
                                             false
                                         )
                                     ) { readI18n("rwpp.save.loadFailed") }
+                                    loadedSessionToken = game.gameRoom.claimLocalSession()
                                     game.continueGame()
-                                    loaded = true
                                     dismiss()
                                 }
                             }

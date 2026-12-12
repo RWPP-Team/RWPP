@@ -140,14 +140,15 @@ val verifyExtension: (File, Boolean) -> Unit = { archive, android ->
                 it.name.startsWith("com/corrodinggames/") || it.name.startsWith("io/netty/") || it.name.startsWith("kcp/")
         }) { "Host or server classes leaked into $archive" }
 
-        // Unified runtime contains all APIs, UI APIs, Koin, Compose Scope Tree, SLF4J, Dispatchers.Main, and all 3 Compose resource bundles.
+        // Unified runtime contains all APIs, UI APIs, Koin, SLF4J, Dispatchers.Main, and all 3 Compose resource bundles.
         check(zip.getEntry("io/github/rwpp/api/ApiRuntime.class") != null) { "Missing ApiRuntime in unified client" }
         check(zip.getEntry("io/github/rwpp/api/aoi/accessor/PathAccessor.class") != null) { "Missing AOI PathAccessor" }
         check(zip.getEntry("io/github/rwpp/ui/RwppUiFramework.class") != null) { "Missing RwppUiFramework" }
         check(zip.getEntry("org/koin/core/Koin.class") != null) { "Missing Koin runtime" }
         check(zip.getEntry("org/koin/compose/KoinApplicationKt.class") != null) { "Missing Koin Compose runtime" }
-        check(zip.getEntry("dev/composescopetree/ImplicitScopeTreeHost.class") != null) { "Missing Compose Scope Tree runtime" }
-        check(zip.getEntry("dev/composescopetree/compiler/ScopeTreeCompilerPluginRegistrar.class") == null)
+        check(zip.entries().asSequence().none { it.name.startsWith("dev/composescopetree/") }) {
+            "Unexpected ComposeScopeTree classes bundled in $archive"
+        }
         check(zip.getEntry("META-INF/rwml/class-patches.properties") != null) { "Missing class-patches.properties" }
         check(zip.getEntry("composeResources/io.github.rwpp.generated/drawable/logo.png") != null) { "Missing client composeResources" }
         check(zip.getEntry("composeResources/io.github.rwpp.api.ui.aero.generated/drawable/metal.png") != null) { "Missing aero composeResources" }
@@ -229,8 +230,22 @@ fun isBaseOwnedMetadata(entryName: String): Boolean =
             entryName.startsWith("META-INF/rwml/") ||
             entryName == "META-INF/LICENSE" ||
             entryName == "META-INF/LICENSE.md" ||
-            entryName == "META-INF/LICENSE-RWPP-SHIELD.md" ||
-            entryName == aoiPathAccessor
+            entryName == "META-INF/LICENSE-RWPP-SHIELD.md"
+
+fun partGroupForProject(projName: String): Pair<String, String> {
+    if (projName.startsWith("rwpp-api-")) {
+        val apiVer = moduleVersions.stringPropertyNames()
+            .filter { it.startsWith("rwpp-api-") && it != "rwpp-api-bom" }
+            .mapNotNull { moduleVersions.getProperty(it)?.trim()?.takeIf(String::isNotEmpty) }
+            .maxWithOrNull(compareBy<String>(
+                { it.substringBefore('.').toIntOrNull() ?: 0 },
+                { it.substringAfter('.', "0").substringBefore('.').toIntOrNull() ?: 0 },
+                { it.substringAfterLast('.', "0").substringBefore('-').toIntOrNull() ?: 0 }
+            )) ?: project.version.toString()
+        return "api" to apiVer
+    }
+    return "client-runtime" to project.version.toString()
+}
 
 fun writePartsManifest(outputFile: File, platform: String, configurationName: String, artifactTypes: List<String>, extraModuleEntries: Map<String, List<String>> = emptyMap()) {
     val cfg = configurations.getByName(configurationName)
@@ -258,8 +273,7 @@ fun writePartsManifest(outputFile: File, platform: String, configurationName: St
         for (artifact in view.artifacts.artifacts.sortedBy { it.id.componentIdentifier.displayName }) {
             val projId = artifact.id.componentIdentifier as? ProjectComponentIdentifier ?: continue
             val projName = projId.projectPath.removePrefix(":")
-            val partName = projName.removePrefix("rwpp-")
-            val partVersion = moduleVersions.getProperty(projName) ?: project.version.toString()
+            val (partName, partVersion) = partGroupForProject(projName)
             val file = artifact.file
             if (file.isFile && (file.extension == "jar" || file.extension == "zip")) {
                 ZipFile(file).use { zip ->
@@ -271,8 +285,7 @@ fun writePartsManifest(outputFile: File, platform: String, configurationName: St
         }
     }
     for ((projName, entries) in extraModuleEntries) {
-        val partName = projName.removePrefix("rwpp-")
-        val partVersion = moduleVersions.getProperty(projName) ?: project.version.toString()
+        val (partName, partVersion) = partGroupForProject(projName)
         entries.sorted().forEach { entryName -> recordEntry(partName, partVersion, entryName) }
     }
 
@@ -515,14 +528,9 @@ val rwppAndroidSplitDex = tasks.register("rwppAndroidSplitDex") {
             entryOwner[path]?.let { return it }
             return when {
                 path.startsWith("org/jetbrains/skia/") || path.startsWith("org/jetbrains/skiko/") -> "skia"
-                path.startsWith("androidx/") || path.startsWith("org/jetbrains/compose/") ||
-                        path.startsWith("dev/composescopetree/") -> "compose"
-                path.startsWith("org/ice4j/") || path.startsWith("org/jitsi/") ||
-                        path.startsWith("org/bitlet/") || path.startsWith("org/sbbi/") -> "deps-p2p"
-                path.startsWith("coil3/") || path.startsWith("okhttp3/") || path.startsWith("okio/") ||
-                        path.startsWith("sh/calvin/reorderable/") -> "deps-ui"
-                path.startsWith("io/github/rwpp/") -> "client"
-                else -> "deps-core"
+                path.startsWith("androidx/") || path.startsWith("org/jetbrains/compose/") -> "compose"
+                path.startsWith("io/github/rwpp/") -> "client-runtime"
+                else -> "deps"
             }
         }
 

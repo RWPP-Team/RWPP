@@ -34,6 +34,7 @@ import kotlin.time.Duration.Companion.milliseconds
 /** Match the native unit definitions before enabling any mod unit in the hybrid simulation. */
 internal object AoiUnitCatalog {
     const val DIGEST_BYTES = 32
+    private const val OFFER_RETRY_NANOS = 2_000_000_000L
     private val codec = object : PayloadCodec<ByteArray> {
         override fun encode(value: ByteArray) = value
         override fun decode(payload: ByteArray) = payload
@@ -42,7 +43,7 @@ internal object AoiUnitCatalog {
     private val ack = PayloadKey("rwpp:aoi-mod-catalog-ack", 1, PacketDirection.CLIENT_TO_SERVER, codec, DIGEST_BYTES + 1)
 
     private class Host(val catalog: StockTypes.ModCatalog) {
-        val offered: MutableSet<Connection> = ConcurrentHashMap.newKeySet()
+        val offeredAtNanos = ConcurrentHashMap<Connection, Long>()
         val decisions = ConcurrentHashMap<Connection, Boolean>()
     }
     private data class Guest(val peer: Connection, val catalog: StockTypes.ModCatalog)
@@ -63,22 +64,22 @@ internal object AoiUnitCatalog {
 
     suspend fun prepare(network: NetworkEngine) {
         clearHost()
-        if (!network.modsEnabled) return
+        if (!network.modsEnabled || !aoiEnabled()) return
         val catalog = StockTypes.catalog(StockTypes.currentMods()) ?: return
         host = Host(catalog)
         withTimeout(20_000.milliseconds) {
-            while (!ready(network, null)) {
-                check(network.networked && network.isServer && hybridSync())
+            while (!ready(network, null, failIfUnsupported = true)) {
+                check(network.networked && network.isServer && aoiEnabled())
                 delay(50.milliseconds)
             }
         }
     }
 
-    fun ready(network: NetworkEngine, peer: Connection?): Boolean {
+    fun ready(network: NetworkEngine, peer: Connection?, failIfUnsupported: Boolean = false): Boolean {
         val checking = host ?: return !hasMods(network)
-        return if (peer != null) readyOrOffer(checking, peer)
+        return if (peer != null) readyOrOffer(network, checking, peer, failIfUnsupported)
         else network.connections.filterIsInstance<Connection>().filter { it.connected && it.player != null }
-            .map { readyOrOffer(checking, it) }.all { it }
+            .map { readyOrOffer(network, checking, it, failIfUnsupported) }.all { it }
     }
 
     fun activateHost(network: NetworkEngine) {
@@ -110,17 +111,32 @@ internal object AoiUnitCatalog {
         guest = null
     }
 
-    private fun readyOrOffer(checking: Host, peer: Connection): Boolean {
+    private fun readyOrOffer(
+        network: NetworkEngine,
+        checking: Host,
+        peer: Connection,
+        failIfUnsupported: Boolean,
+    ): Boolean {
         when (checking.decisions[peer]) {
             true -> return true
             false -> error(AoiText.text("veil.nativeRoom.modCatalogRejected", peer.player?.name.orEmpty()))
             null -> Unit
         }
-        if (RwppRoomProtocol.eligiblePeer(GameEngine.getInstance().networkEngine, peer) && net.supportsPayload(peer, offer) && checking.offered.add(peer)) {
+        val supported = RwppRoomProtocol.eligiblePeer(network, peer) && net.supportsPayload(peer, offer)
+        if (!supported) {
+            if (failIfUnsupported) error(AoiText.text("veil.nativeRoom.syncNotReady"))
+            return false
+        }
+        val now = System.nanoTime()
+        val previous = checking.offeredAtNanos[peer]
+        if (previous == null || now - previous >= OFFER_RETRY_NANOS) {
+            checking.offeredAtNanos[peer] = now
             try {
+                // Ensure the guest receives current room options ahead of the catalog digest.
+                runCatching { RwppRoomProtocol.onPeerPayload(peer, force = previous == null) }
                 net.sendPayloadToClient(peer, offer, checking.catalog.digest)
             } catch (failure: Exception) {
-                checking.offered.remove(peer)
+                if (previous == null) checking.offeredAtNanos.remove(peer)
                 throw failure
             }
         }
@@ -131,7 +147,7 @@ internal object AoiUnitCatalog {
         if (peer == null || digest.size != DIGEST_BYTES) return
         GameScope.launch {
             val network = GameEngine.getInstance()?.networkEngine ?: return@launch
-            if (network.isServer || network.clientConnection !== peer || !hybridSync()) return@launch
+            if (network.isServer || network.clientConnection !== peer) return@launch
             val catalog = runCatching {
                 val networkMods = CustomUnitMetadata.pendingNetworkUnits.orEmpty()
                     .filterIsInstance<CustomUnitMetadata>().filter { it.mod != null }
@@ -145,11 +161,11 @@ internal object AoiUnitCatalog {
 
     private fun receiveAck(peer: Connection?, bytes: ByteArray) {
         val checking = host ?: return
-        if (peer == null || bytes.size != DIGEST_BYTES + 1 || bytes.last() !in 0..1 || peer !in checking.offered) return
+        if (peer == null || bytes.size != DIGEST_BYTES + 1 || bytes.last() !in 0..1 || !checking.offeredAtNanos.containsKey(peer)) return
         if (bytes.copyOf(DIGEST_BYTES).contentEquals(checking.catalog.digest)) {
             checking.decisions.putIfAbsent(peer, bytes.last() == 1.toByte())
         }
     }
 
-    private fun hybridSync() = appKoin.get<Game>().gameRoom.rwppOptions.value.hybridSync
+    private fun aoiEnabled() = appKoin.get<Game>().gameRoom.rwppOptions.value.aoiEnabled
 }

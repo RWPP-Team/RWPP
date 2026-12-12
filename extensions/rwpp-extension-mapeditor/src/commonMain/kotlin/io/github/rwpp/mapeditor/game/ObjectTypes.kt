@@ -25,7 +25,34 @@ data class FieldDef(
     val options: List<String> = emptyList(),
     val placeholder: String = "",
     val hasDescription: Boolean = true,
-)
+    val aliases: List<String> = emptyList(),
+) {
+    fun matchesKey(candidate: String): Boolean =
+        candidate.equals(key, ignoreCase = true) || aliases.any { candidate.equals(it, ignoreCase = true) }
+
+    fun findMatchingKey(properties: Map<String, String>): String? {
+        if (key in properties) return key
+        properties.keys.firstOrNull { it.equals(key, ignoreCase = true) }?.let { return it }
+        for (alias in aliases) {
+            if (alias in properties) return alias
+            properties.keys.firstOrNull { it.equals(alias, ignoreCase = true) }?.let { return it }
+        }
+        return null
+    }
+
+    fun readValue(properties: Map<String, String>): String =
+        findMatchingKey(properties)?.let { properties[it] }.orEmpty()
+
+    fun writeValue(properties: MutableMap<String, String>, value: String) {
+        if (value.isEmpty()) {
+            val toRemove = properties.keys.filter(::matchesKey)
+            for (k in toRemove) properties.remove(k)
+        } else {
+            val existing = findMatchingKey(properties)
+            properties[existing ?: key] = value
+        }
+    }
+}
 
 enum class ObjectGroupKind { TRIGGER, ACTION, MARKER, UNIT, MISC }
 
@@ -44,25 +71,35 @@ data class ObjectTypeDef(
 )
 
 object ObjectTypes {
-    /** Common trigger properties applied to every MissionEngine trigger (c.java). */
+    /** Common trigger properties applied to every MissionEngine trigger (TriggerLoader.java / TriggerEngine.java). */
     val COMMON_TRIGGER_FIELDS = listOf(
         FieldDef("id", FieldType.STRING, "triggerId"),
         FieldDef("team", FieldType.TEAM),
+        FieldDef("activatedBy", FieldType.ID_LIST, aliases = listOf("whenActivatedIds")),
+        FieldDef("alsoActivate", FieldType.ID_LIST, aliases = listOf("activateIds")),
+        FieldDef("deactivatedBy", FieldType.ID_LIST),
+        FieldDef("allToActivate", FieldType.BOOL),
         FieldDef("delay", FieldType.TIME),
         FieldDef("warmup", FieldType.TIME),
         FieldDef("repeatDelay", FieldType.TIME),
         FieldDef("repeatCount", FieldType.INT),
         FieldDef("resetActivationAfter", FieldType.TIME),
-        FieldDef("allToActivate", FieldType.BOOL),
-        FieldDef("activatedBy", FieldType.ID_LIST),
-        FieldDef("alsoActivate", FieldType.ID_LIST),
-        FieldDef("deactivatedBy", FieldType.ID_LIST),
         FieldDef("globalMessage", FieldType.TEXT),
         FieldDef("globalMessage_delayPerChar", FieldType.STRING, "messageDelay"),
         FieldDef("globalMessage_textColor", FieldType.COLOR, "messageColor", hasDescription = false),
         FieldDef("debugMessage", FieldType.STRING),
         FieldDef("showOnMap", FieldType.BOOL),
-        FieldDef("comment", FieldType.STRING),
+        FieldDef("comment", FieldType.TEXT),
+    )
+
+    val TRIGGER_ACTIVATION_KEYS = setOf(
+        "id", "team", "activatedBy", "alsoActivate", "deactivatedBy", "allToActivate",
+        "delay", "warmup", "repeatDelay", "repeatCount", "resetActivationAfter",
+    )
+
+    val TRIGGER_MESSAGE_KEYS = setOf(
+        "globalMessage", "globalMessage_delayPerChar", "globalMessage_textColor",
+        "debugMessage", "showOnMap", "comment",
     )
 
     private val UNIT_DETECT_FIELDS = listOf(
@@ -117,6 +154,17 @@ object ObjectTypes {
             defaults = mapOf("team" to "1"),
         ),
         ObjectTypeDef("point", "point", ObjectGroupKind.MARKER, true, point = true),
+        ObjectTypeDef(
+            "camera_start", "camera_start", ObjectGroupKind.MARKER, true,
+            fields = listOf(FieldDef("zoomTo", FieldType.INT, hasDescription = false)),
+            point = true,
+            fixedName = "camera_start",
+        ),
+        ObjectTypeDef(
+            "attack_point", "attack_point", ObjectGroupKind.MARKER, true,
+            point = true,
+            fixedName = "attack_point",
+        ),
         ObjectTypeDef(
             "camera_pan", "camera_pan", ObjectGroupKind.MARKER, true,
             fields = listOf(FieldDef("index", FieldType.INT)), defaults = mapOf("index" to "0"), point = true,
@@ -182,7 +230,7 @@ object ObjectTypes {
         ),
     )
 
-    private val byType = ALL.associateBy { it.type }
+    private val byTypeLower = ALL.associateBy { it.type.lowercase() }
 
     /** These types are MissionEngine triggers and therefore accept [COMMON_TRIGGER_FIELDS]. */
     val MISSION_TRIGGER_TYPES = setOf(
@@ -190,33 +238,50 @@ object ObjectTypes {
         "mapText", "moveCamera", "unitDetect", "teamTagDetect", "basic",
     )
 
+    private val missionTriggerTypesLower = MISSION_TRIGGER_TYPES.mapTo(HashSet()) { it.lowercase() }
+
+    fun isMissionTriggerType(type: String): Boolean = type.trim().lowercase() in missionTriggerTypesLower
+
     fun effectiveType(obj: TmxObject): String = when {
-        obj.type.isEmpty() && obj.name == "map_info" -> "map_info"
+        obj.type.isEmpty() && obj.name.equals("map_info", ignoreCase = true) -> "map_info"
+        obj.type.isEmpty() && obj.name.equals("camera_start", ignoreCase = true) -> "camera_start"
+        obj.type.isEmpty() && obj.name.equals("attack_point", ignoreCase = true) -> "attack_point"
         obj.type.isEmpty() && obj.isUnit -> "unit"
-        else -> obj.type
+        else -> byTypeLower[obj.type.trim().lowercase()]?.type?.takeIf { it.isNotEmpty() } ?: obj.type
     }
 
     fun definitionFor(obj: TmxObject): ObjectTypeDef? = definitionFor(effectiveType(obj), obj.name)
 
     fun definitionFor(type: String, name: String): ObjectTypeDef? {
-        if (type.isEmpty() && name == "map_info") return byType["map_info"]
-        val definition = byType[type]
-        if (definition != null && definition.type.isNotEmpty()) return definition
-        return definition
+        if (type.isEmpty()) {
+            when {
+                name.equals("map_info", ignoreCase = true) -> return byTypeLower["map_info"]
+                name.equals("camera_start", ignoreCase = true) -> return byTypeLower["camera_start"]
+                name.equals("attack_point", ignoreCase = true) -> return byTypeLower["attack_point"]
+            }
+        }
+        return byTypeLower[type.trim().lowercase()]
     }
 
     /** Effective editable fields for a TMX object (treats sandbox-saved and editor-placed units uniformly). */
-    fun fieldsFor(obj: TmxObject): List<FieldDef> = fieldsFor(effectiveType(obj), obj.name)
+    fun fieldsFor(obj: TmxObject): List<FieldDef> = fieldsFor(effectiveType(obj), obj.name, obj.properties)
 
     /** Effective editable fields: the type's own, then the common trigger fields not already listed. */
-    fun fieldsFor(type: String, name: String): List<FieldDef> {
+    fun fieldsFor(type: String, name: String, existingProperties: Map<String, String> = emptyMap()): List<FieldDef> {
         val own = definitionFor(type, name)?.fields.orEmpty()
-        if (type !in MISSION_TRIGGER_TYPES) {
-            // Unit objects still need a team.
-            return if (type.equals("unit", true) && own.none { it.key == "team" }) listOf(FieldDef("team", FieldType.TEAM)) + own else own
+        val hasTriggerProp = existingProperties.isNotEmpty() && COMMON_TRIGGER_FIELDS.any { field ->
+            field.key != "team" && field.key != "id" && field.key != "comment" && field.findMatchingKey(existingProperties) != null
         }
-        val keys = own.mapTo(HashSet()) { it.key }
-        return own + COMMON_TRIGGER_FIELDS.filterNot { it.key in keys }
+        if (!isMissionTriggerType(type) && !hasTriggerProp) {
+            // Unit objects still need a team.
+            return if (type.equals("unit", true) && own.none { it.key.equals("team", true) }) {
+                listOf(FieldDef("team", FieldType.TEAM)) + own
+            } else {
+                own
+            }
+        }
+        val keys = own.mapTo(HashSet()) { it.key.lowercase() }
+        return own + COMMON_TRIGGER_FIELDS.filterNot { it.key.lowercase() in keys }
     }
 
     /** Display color (ARGB) used on the canvas for a TMX object. */
@@ -224,17 +289,17 @@ object ObjectTypes {
 
     /** Display color (ARGB) used on the canvas. */
     fun color(type: String, name: String): Long = when {
-        name == "map_info" -> 0xFFF0C040
-        name == "camera_start" -> 0xFF40C0F0
-        name == "attack_point" -> 0xFFF04040
-        else -> when (type) {
-            "unitDetect", "teamTagDetect", "basic" -> 0xFF40E0A0
-            "unitAdd" -> 0xFFF08040
-            "unitRemove" -> 0xFFE05050
+        name.equals("map_info", ignoreCase = true) -> 0xFFF0C040
+        name.equals("camera_start", ignoreCase = true) -> 0xFF40C0F0
+        name.equals("attack_point", ignoreCase = true) -> 0xFFF04040
+        else -> when (type.trim().lowercase()) {
+            "unitdetect", "teamtagdetect", "basic" -> 0xFF40E0A0
+            "unitadd" -> 0xFFF08040
+            "unitremove" -> 0xFFE05050
             "move" -> 0xFF50A0F0
-            "changeCredits", "teamTags" -> 0xFFD0D040
-            "mapText" -> 0xFFE080E0
-            "moveCamera" -> 0xFF60D0D0
+            "changecredits", "teamtags" -> 0xFFD0D040
+            "maptext" -> 0xFFE080E0
+            "movecamera" -> 0xFF60D0D0
             "objective" -> 0xFFFFD700
             "team_info" -> 0xFFA0A0FF
             "point" -> 0xFFFFFFFF

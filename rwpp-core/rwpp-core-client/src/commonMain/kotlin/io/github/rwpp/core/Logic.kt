@@ -129,6 +129,7 @@ object Logic : Initialization {
                 modDownloadMutex.withLock {
                     val room = game.gameRoom
                     val queue = modQueue ?: return@withLock
+                    val downloadSession = room.sessionToken
                     if (room.isHost || !room.option.canTransferMod) return@withLock
                     runCatching {
                         require(name.isNotBlank() && '/' !in name && '\\' !in name && ':' !in name) { "Invalid mod name" }
@@ -158,12 +159,14 @@ object Logic : Initialization {
                             withContext(Dispatchers.Main) { UI.showDialog(null) }
                         }
                     }.onFailure {
-                        room.disconnect("Mod download failed.")
-                        GameScope.launch(Dispatchers.Main) {
-                            UI.showWarning(
-                                "Mod download failed: ${it.message}",
-                                true
-                            )
+                        if (modQueue === queue) {
+                            room.disconnectIfSession(downloadSession, "Mod download failed.")
+                            GameScope.launch(Dispatchers.Main) {
+                                UI.showWarning(
+                                    "Mod download failed: ${it.message}",
+                                    true
+                                )
+                            }
                         }
                     }
                 }

@@ -14,6 +14,8 @@ import io.github.rwpp.api.apiExtensionContext
 import io.github.rwpp.api.logging.logger
 import io.github.rwpp.api.io.CacheKeyedImageable
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.w3c.dom.Document
 import org.w3c.dom.Element
 import org.w3c.dom.Node
@@ -38,6 +40,7 @@ class GeneratedMapPreview internal constructor(
     private val png: ByteArray,
 ) : CacheKeyedImageable {
     override fun openImageInputStream(): InputStream = ByteArrayInputStream(png)
+    internal val byteSize: Int get() = png.size
 }
 
 /**
@@ -46,6 +49,85 @@ class GeneratedMapPreview internal constructor(
  * external TSX and image-sheet / image-collection tilesets are supported.
  */
 class MapPreviewGenerationService {
+    private data class MapCacheKey(
+        val mapType: GameSetupMapType,
+        val enginePath: String,
+        val previewIdentity: String?,
+    )
+
+    private data class PreviewCacheKey(
+        val map: MapCacheKey,
+        val maxDimensionPx: Int,
+    )
+
+    companion object {
+        // Bound concurrent TMX DOM parses + software rasterization so opening a map grid with
+        // dozens of custom maps does not saturate CPU cores and starve the UI/render loop.
+        private val renderSemaphore = Semaphore(permits = 2)
+        private val spawnSemaphore = Semaphore(permits = 2)
+        private val cacheLock = Any()
+        private const val MAX_PREVIEW_CACHE_ENTRIES = 48
+        private const val MAX_PREVIEW_CACHE_BYTES = 16 * 1024 * 1024
+        private const val MAX_SPAWN_CACHE_ENTRIES = 128
+        private var cacheEpoch = 0L
+        private val previewCache = LinkedHashMap<PreviewCacheKey, GeneratedMapPreview>(32, 0.75f, true)
+        private var previewCacheBytes = 0
+        private val spawnCache = LinkedHashMap<MapCacheKey, List<MapSpawnPosition>>(64, 0.75f, true)
+
+        fun clearCaches() {
+            synchronized(cacheLock) {
+                cacheEpoch++
+                previewCache.clear()
+                previewCacheBytes = 0
+                spawnCache.clear()
+            }
+        }
+
+        private fun currentCacheEpoch(): Long = synchronized(cacheLock) { cacheEpoch }
+
+        private fun cacheKey(map: GameMap): MapCacheKey = MapCacheKey(
+            mapType = map.mapType,
+            enginePath = map.enginePath,
+            previewIdentity = (map as? PreviewIdentityMap)?.previewIdentity,
+        )
+
+        private fun getCachedPreview(key: PreviewCacheKey): GeneratedMapPreview? =
+            synchronized(cacheLock) { previewCache[key] }
+
+        private fun putCachedPreview(epoch: Long, key: PreviewCacheKey, preview: GeneratedMapPreview) {
+            val size = preview.byteSize
+            if (size <= 0 || size > MAX_PREVIEW_CACHE_BYTES / 2) return
+            synchronized(cacheLock) {
+                if (epoch != cacheEpoch) return
+                val existing = previewCache[key]
+                if (existing != null) previewCacheBytes -= existing.byteSize
+                previewCache[key] = preview
+                previewCacheBytes += size
+                val iterator = previewCache.entries.iterator()
+                while (iterator.hasNext() && (previewCache.size > MAX_PREVIEW_CACHE_ENTRIES || previewCacheBytes > MAX_PREVIEW_CACHE_BYTES)) {
+                    val evicted = iterator.next()
+                    if (evicted.key == key) continue
+                    previewCacheBytes -= evicted.value.byteSize
+                    iterator.remove()
+                }
+            }
+        }
+
+        private fun getCachedSpawns(key: MapCacheKey): List<MapSpawnPosition>? =
+            synchronized(cacheLock) { spawnCache[key] }
+
+        private fun putCachedSpawns(epoch: Long, key: MapCacheKey, positions: List<MapSpawnPosition>) {
+            synchronized(cacheLock) {
+                if (epoch != cacheEpoch) return
+                spawnCache[key] = positions
+                if (spawnCache.size > MAX_SPAWN_CACHE_ENTRIES) {
+                    val oldest = spawnCache.entries.iterator().next().key
+                    spawnCache.remove(oldest)
+                }
+            }
+        }
+    }
+
     /** Network maps carry a local TMX stream too; generation gives them a preview when no PNG exists. */
     fun supports(map: GameMap): Boolean = map.mapType != GameSetupMapType.savedGame &&
             map.enginePath.endsWith(".tmx", ignoreCase = true)
@@ -53,20 +135,35 @@ class MapPreviewGenerationService {
     /** Reads the native starting positions from a TMX map. */
     suspend fun spawnPositions(map: GameMap): List<MapSpawnPosition> {
         if (!supports(map)) return emptyList()
+        val key = cacheKey(map)
+        val cacheable = map !is NetworkMap
+        if (cacheable) {
+            getCachedSpawns(key)?.let { return it }
+        }
+        val epoch = currentCacheEpoch()
         return withContext(Dispatchers.IO) {
-            try {
-                val context = currentCoroutineContext()
-                val tmx = map.openInputStream().use { it.readBounded(MAX_TMX_BYTES) { context.ensureActive() } }
-                readMapSpawnPositions(tmx, map.enginePath) { path ->
-                    openPreviewResource(path)?.use {
-                        it.readBounded(MAX_TSX_BYTES) { context.ensureActive() }
-                    }
+            spawnSemaphore.withPermit {
+                if (cacheable && epoch == currentCacheEpoch()) {
+                    getCachedSpawns(key)?.let { return@withPermit it }
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                // A sidecar preview can still be displayed when the TMX is missing or unsupported.
-                emptyList()
+                try {
+                    val context = currentCoroutineContext()
+                    context.ensureActive()
+                    val tmx = map.openInputStream().use { it.readBounded(MAX_TMX_BYTES) { context.ensureActive() } }
+                    val parsed = readMapSpawnPositions(tmx, map.enginePath) { path ->
+                        openPreviewResource(path)?.use {
+                            it.readBounded(MAX_TSX_BYTES) { context.ensureActive() }
+                        }
+                    }
+                    context.ensureActive()
+                    if (cacheable) putCachedSpawns(epoch, key, parsed)
+                    parsed
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // A sidecar preview can still be displayed when the TMX is missing or unsupported.
+                    emptyList()
+                }
             }
         }
     }
@@ -77,38 +174,52 @@ class MapPreviewGenerationService {
             require(maxDimensionPx in MIN_PREVIEW_DIMENSION..MAX_PREVIEW_DIMENSION) {
                 "Preview size must be between $MIN_PREVIEW_DIMENSION and $MAX_PREVIEW_DIMENSION pixels"
             }
+            val key = PreviewCacheKey(cacheKey(map), maxDimensionPx)
+            val cacheable = map !is NetworkMap
+            if (cacheable) {
+                getCachedPreview(key)?.let { return Result.success(it) }
+            }
+            val epoch = currentCacheEpoch()
             Result.success(withContext(Dispatchers.IO) {
-                val context = currentCoroutineContext()
-                context.ensureActive()
-                val tmx = map.openInputStream().use { it.readBounded(MAX_TMX_BYTES) { context.ensureActive() } }
-                val resourceBytes = HashMap<String, ByteArray>()
-                val pixels = renderMapPreview(
-                    tmxBytes = tmx,
-                    mapPath = map.enginePath,
-                    maxDimensionPx = maxDimensionPx,
-                    readResource = { path ->
-                        context.ensureActive()
-                        resourceBytes[path] ?: try {
-                            openPreviewResource(path)?.use {
-                                it.readBounded(MAX_ASSET_BYTES) { context.ensureActive() }
-                            }?.also { resourceBytes[path] = it }
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (_: Exception) {
-                            null
-                        }
-                    },
-                    decodeImage = ::decodeMapPreviewImage,
-                )
-                context.ensureActive()
-                val png = encodeMapPreviewPng(pixels)
-                context.ensureActive()
-                val hash = MessageDigest.getInstance("SHA-256").digest(png)
-                    .joinToString("") { "%02x".format(it.toInt() and 0xff) }
-                GeneratedMapPreview(
-                    imageCacheKey = "generated-map-preview:${map.mapType}:${map.enginePath}:$hash",
-                    png = png,
-                )
+                renderSemaphore.withPermit {
+                    if (cacheable && epoch == currentCacheEpoch()) {
+                        getCachedPreview(key)?.let { return@withPermit it }
+                    }
+                    val context = currentCoroutineContext()
+                    context.ensureActive()
+                    val tmx = map.openInputStream().use { it.readBounded(MAX_TMX_BYTES) { context.ensureActive() } }
+                    val resourceBytes = HashMap<String, ByteArray>()
+                    val pixels = renderMapPreview(
+                        tmxBytes = tmx,
+                        mapPath = map.enginePath,
+                        maxDimensionPx = maxDimensionPx,
+                        readResource = { path ->
+                            context.ensureActive()
+                            resourceBytes[path] ?: try {
+                                openPreviewResource(path)?.use {
+                                    it.readBounded(MAX_ASSET_BYTES) { context.ensureActive() }
+                                }?.also { resourceBytes[path] = it }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                null
+                            }
+                        },
+                        decodeImage = ::decodeMapPreviewImage,
+                    )
+                    context.ensureActive()
+                    val png = encodeMapPreviewPng(pixels)
+                    context.ensureActive()
+                    val hash = MessageDigest.getInstance("SHA-256").digest(png)
+                        .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                    context.ensureActive()
+                    GeneratedMapPreview(
+                        imageCacheKey = "generated-map-preview:${map.mapType}:${map.enginePath}:$hash",
+                        png = png,
+                    ).also { generated ->
+                        if (cacheable) putCachedPreview(epoch, key, generated)
+                    }
+                }
             })
         } catch (cancelled: CancellationException) {
             throw cancelled

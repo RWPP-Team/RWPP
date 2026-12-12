@@ -98,6 +98,26 @@ sealed class TmxLayerItem {
     abstract val extraAttrs: TmxProperties
 }
 
+data class TmxPoint(val x: Double, val y: Double)
+
+data class TmxText(
+    var text: String = "",
+    var fontFamily: String? = null,
+    var pixelSize: Int? = null,
+    var wrap: Boolean = false,
+    var color: String? = null,
+    var bold: Boolean = false,
+    var italic: Boolean = false,
+    var underline: Boolean = false,
+    var strikeout: Boolean = false,
+    var kerning: Boolean = true,
+    var halign: String? = null,
+    var valign: String? = null,
+    val extraAttrs: TmxProperties = TmxProperties(),
+) {
+    fun copyDeep(): TmxText = copy(extraAttrs = TmxProperties(extraAttrs))
+}
+
 class TmxTileLayer(
     override var name: String,
     var width: Int,
@@ -128,10 +148,20 @@ class TmxObject(
     val properties: TmxProperties = TmxProperties(),
     var point: Boolean = false,
     var ellipse: Boolean = false,
+    var polygon: MutableList<TmxPoint>? = null,
+    var polyline: MutableList<TmxPoint>? = null,
+    var text: TmxText? = null,
+    var template: String? = null,
+    var imageSource: String? = null,
     val extraAttrs: TmxProperties = TmxProperties(),
 ) {
     fun copy(id: Int = this.id): TmxObject = TmxObject(
         id, name, type, x, y, width, height, rotation, gid, visible, TmxProperties(properties), point, ellipse,
+        polygon?.mapTo(ArrayList(polygon!!.size)) { it.copy() },
+        polyline?.mapTo(ArrayList(polyline!!.size)) { it.copy() },
+        text?.copyDeep(),
+        template,
+        imageSource,
         TmxProperties(extraAttrs),
     )
 
@@ -139,9 +169,28 @@ class TmxObject(
         name = other.name; type = other.type; x = other.x; y = other.y
         width = other.width; height = other.height; rotation = other.rotation; gid = other.gid
         visible = other.visible; point = other.point; ellipse = other.ellipse
+        polygon = other.polygon?.mapTo(ArrayList(other.polygon!!.size)) { it.copy() }
+        polyline = other.polyline?.mapTo(ArrayList(other.polyline!!.size)) { it.copy() }
+        text = other.text?.copyDeep()
+        template = other.template
+        imageSource = other.imageSource
         properties.clear(); properties.putAll(other.properties)
         extraAttrs.clear(); extraAttrs.putAll(other.extraAttrs)
     }
+
+    fun clearShapes() {
+        point = false
+        ellipse = false
+        polygon = null
+        polyline = null
+        text = null
+    }
+
+    val isPolygon: Boolean get() = polygon != null
+    val isPolyline: Boolean get() = polyline != null
+    val isText: Boolean get() = text != null
+    val hasVertices: Boolean get() = polygon != null || polyline != null
+    fun vertices(): MutableList<TmxPoint>? = polygon ?: polyline
 
     val isUnit: Boolean get() = "unit" in properties || "customUnit" in properties || type.equals("unit", true)
 }
@@ -155,6 +204,82 @@ class TmxObjectGroup(
     override val properties: TmxProperties = TmxProperties(),
     override val extraAttrs: TmxProperties = TmxProperties(),
 ) : TmxLayerItem()
+
+class TmxImageLayer(
+    override var name: String,
+    override var visible: Boolean = true,
+    override var opacity: Float = 1f,
+    var offsetX: Double = 0.0,
+    var offsetY: Double = 0.0,
+    var parallaxX: Double = 1.0,
+    var parallaxY: Double = 1.0,
+    var repeatX: Boolean = false,
+    var repeatY: Boolean = false,
+    var tintColor: String? = null,
+    var imageSource: String = "",
+    var imageFormat: String? = null,
+    var imageTrans: String? = null,
+    var imageTransPresent: Boolean = false,
+    var imageWidth: Int = 0,
+    var imageHeight: Int = 0,
+    val imageExtraAttrs: TmxProperties = TmxProperties(),
+    var imageDataEncoding: String? = null,
+    var imageDataText: String? = null,
+    override val properties: TmxProperties = TmxProperties(),
+    override val extraAttrs: TmxProperties = TmxProperties(),
+) : TmxLayerItem() {
+    /** Runtime only: image could not be resolved. */
+    var missing: Boolean = false
+
+    val embeddedPng: String? get() = properties[TmxTileset.EMBEDDED_PNG]?.takeIf { it.isNotBlank() }
+
+    fun copyShallow(): TmxImageLayer = TmxImageLayer(
+        name = name,
+        visible = visible,
+        opacity = opacity,
+        offsetX = offsetX,
+        offsetY = offsetY,
+        parallaxX = parallaxX,
+        parallaxY = parallaxY,
+        repeatX = repeatX,
+        repeatY = repeatY,
+        tintColor = tintColor,
+        imageSource = imageSource,
+        imageFormat = imageFormat,
+        imageTrans = imageTrans,
+        imageTransPresent = imageTransPresent,
+        imageWidth = imageWidth,
+        imageHeight = imageHeight,
+        imageExtraAttrs = TmxProperties(imageExtraAttrs),
+        imageDataEncoding = imageDataEncoding,
+        imageDataText = imageDataText,
+        properties = TmxProperties(properties),
+        extraAttrs = TmxProperties(extraAttrs),
+    ).also { it.missing = missing }
+}
+
+class TmxGroupLayer(
+    override var name: String,
+    val layers: MutableList<TmxLayerItem> = ArrayList(),
+    override var visible: Boolean = true,
+    override var opacity: Float = 1f,
+    var offsetX: Double = 0.0,
+    var offsetY: Double = 0.0,
+    var parallaxX: Double = 1.0,
+    var parallaxY: Double = 1.0,
+    var tintColor: String? = null,
+    override val properties: TmxProperties = TmxProperties(),
+    override val extraAttrs: TmxProperties = TmxProperties(),
+) : TmxLayerItem()
+
+data class ResolvedLayer(
+    val item: TmxLayerItem,
+    val topLevelIndex: Int,
+    val visible: Boolean,
+    val opacity: Float,
+    val offsetX: Double,
+    val offsetY: Double,
+)
 
 class TmxMap(
     var version: String = "1.2",
@@ -187,14 +312,56 @@ class TmxMap(
 
     fun allocateObjectId(): Int = nextObjectId++
 
+    fun allLeafLayers(): List<TmxLayerItem> {
+        val out = ArrayList<TmxLayerItem>(layers.size)
+        fun collect(items: List<TmxLayerItem>) {
+            for (item in items) {
+                if (item is TmxGroupLayer) collect(item.layers) else out += item
+            }
+        }
+        collect(layers)
+        return out
+    }
+
+    fun resolvedLayers(): List<ResolvedLayer> {
+        val out = ArrayList<ResolvedLayer>(layers.size)
+        fun walk(
+            items: List<TmxLayerItem>,
+            topIndex: Int,
+            visible: Boolean,
+            opacity: Float,
+            offsetX: Double,
+            offsetY: Double,
+        ) {
+            for ((idx, item) in items.withIndex()) {
+                val rootIdx = if (topIndex >= 0) topIndex else idx
+                val itemVisible = visible && item.visible
+                val itemOpacity = (opacity * item.opacity).coerceIn(0f, 1f)
+                when (item) {
+                    is TmxGroupLayer -> walk(
+                        item.layers, rootIdx, itemVisible, itemOpacity,
+                        offsetX + item.offsetX, offsetY + item.offsetY,
+                    )
+                    is TmxImageLayer -> out += ResolvedLayer(
+                        item, rootIdx, itemVisible, itemOpacity,
+                        offsetX + item.offsetX, offsetY + item.offsetY,
+                    )
+                    else -> out += ResolvedLayer(item, rootIdx, itemVisible, itemOpacity, offsetX, offsetY)
+                }
+            }
+        }
+        walk(layers, -1, true, 1f, 0.0, 0.0)
+        return out
+    }
+
     fun tileLayer(name: String): TmxTileLayer? =
-        layers.firstOrNull { it is TmxTileLayer && it.name.equals(name, true) } as TmxTileLayer?
+        allLeafLayers().firstOrNull { it is TmxTileLayer && it.name.equals(name, true) } as TmxTileLayer?
 
     fun objectGroup(name: String): TmxObjectGroup? =
-        layers.firstOrNull { it is TmxObjectGroup && it.name.equals(name, true) } as TmxObjectGroup?
+        allLeafLayers().firstOrNull { it is TmxObjectGroup && it.name.equals(name, true) } as TmxObjectGroup?
 
     fun fixNextObjectId() {
-        val allObjects = layers.filterIsInstance<TmxObjectGroup>().flatMap { it.objects }
+        val allObjects = allLeafLayers().filterIsInstance<TmxObjectGroup>().flatMap { it.objects }
         val maxId = allObjects.maxOfOrNull { it.id } ?: 0
         if (nextObjectId <= maxId) nextObjectId = maxId + 1
         // Native/sandbox TMX exports can omit object id attributes (parsed as 0) or duplicate them.

@@ -16,9 +16,14 @@ DEX = re.compile(r"classes\d*\.dex$")
 BASE_METADATA_PREFIXES = ("META-INF/services/", "META-INF/rwml/")
 BASE_METADATA_EXACT = {
     "META-INF/extension.properties",
+    "META-INF/LICENSE",
     "META-INF/LICENSE.md",
-    "io/github/rwpp/api/aoi/accessor/PathAccessor.class",
+    "META-INF/LICENSE-RWPP-SHIELD.md",
 }
+REQUIRED_RUNTIME_CLASSES = (
+    "io/github/rwpp/RwppExtension.class",
+    "io/github/rwpp/api/event/hooks/UnitOverlayClassPatch.class",
+)
 
 
 def sha(path: Path) -> str:
@@ -33,7 +38,7 @@ def is_base_metadata(name: str) -> bool:
 def classify_entry(name: str, entry_owner: dict[str, tuple[str, str]], compose: str, skiko: str, client_ver: str) -> tuple[str, str, str]:
     """Return (part_name, part_version, target)."""
     if is_base_metadata(name):
-        return "client", client_ver, ""
+        return "base", client_ver, ""
     native = NATIVE.fullmatch(name)
     if native:
         return "skiko", skiko, "-".join(native.groups())
@@ -42,15 +47,11 @@ def classify_entry(name: str, entry_owner: dict[str, tuple[str, str]], compose: 
         return part_name, part_ver, ""
     if name.startswith(("org/jetbrains/skia/", "org/jetbrains/skiko/")):
         return "skia", f"{compose}-{skiko}", ""
-    if name.startswith(("androidx/", "org/jetbrains/compose/", "dev/composescopetree/")):
+    if name.startswith(("androidx/", "org/jetbrains/compose/")):
         return "compose", compose, ""
-    if name.startswith(("org/ice4j/", "org/jitsi/", "org/bitlet/", "org/sbbi/")):
-        return "deps-p2p", client_ver, ""
-    if name.startswith(("coil3/", "okhttp3/", "okio/", "sh/calvin/reorderable/")):
-        return "deps-ui", client_ver, ""
     if name.startswith(("io/github/rwpp/", "composeResources/io.github.rwpp.generated/", "i18n/")):
-        return "client", client_ver, ""
-    return "deps-core", client_ver, ""
+        return "client-runtime", client_ver, ""
+    return "deps", "1.0.0", ""
 
 
 def write_entries(target: Path, zip_source: zipfile.ZipFile, members: list[str], dex_directory: Path | None = None):
@@ -99,8 +100,19 @@ def split_client(
             key = classify_entry(entry.filename, entry_owner, compose, skiko, version)
             groups.setdefault(key, []).append(entry.filename)
 
-        if ("compose", compose, "") not in groups or ("client", version, "") not in groups:
-            raise ValueError(f"Cannot split {source}: missing Compose or client base classes")
+        if (
+            ("compose", compose, "") not in groups
+            or ("base", version, "") not in groups
+            or ("client-runtime", version, "") not in groups
+        ):
+            raise ValueError(f"Cannot split {source}: missing base metadata, client-runtime, or Compose classes")
+        base_members = groups[("base", version, "")]
+        if any(m.endswith(".class") or DEX.fullmatch(m) for m in base_members):
+            raise ValueError(f"Thin base archive for {source} must be fail-closed metadata only: {base_members}")
+        runtime_members = set(groups[("client-runtime", version, "")])
+        missing_runtime = [cls for cls in REQUIRED_RUNTIME_CLASSES if cls not in runtime_members]
+        if missing_runtime:
+            raise ValueError(f"Missing required runtime classes in client-runtime part for {source}: {missing_runtime}")
         if platform == "jvm":
             native_targets = {target for kind, _, target in groups if kind == "skiko"}
             expected = {f"{os_name}-{arch}" for os_name in ("windows", "linux", "macos") for arch in ("x64", "arm64")}
@@ -109,13 +121,13 @@ def split_client(
 
         parts = []
         for (kind, part_version, target), members in groups.items():
+            if kind == "base":
+                write_entries(output / source.name, archive, members, None)
+                continue
             dex = dex_root / kind if platform == "android" else None
             if dex is not None and any(m.endswith(".class") for m in members):
                 if not dex.is_dir() or not tuple(dex.glob("classes*.dex")):
                     raise ValueError(f"Missing Android DEX output for part '{kind}' in {dex}")
-            if kind == "client":
-                write_entries(output / source.name, archive, members, dex)
-                continue
             provisional = output / f"{platform}-{kind}-{target}.zip.tmp"
             write_entries(provisional, archive, members, dex)
             digest = sha(provisional)

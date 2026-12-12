@@ -452,6 +452,11 @@ private fun HudEditorSettingsDialog(
                             ) {
                                 HudSettingToggle("rwpp.hud.editor.settings.chatTeam", settings.hudChatShowTeam) {
                                     settings.hudChatShowTeam = it
+                                    io.github.rwpp.ui.UI.refreshChatMessages()
+                                }
+                                HudSettingToggle("rwpp.hud.editor.settings.chatSpawn", settings.hudChatShowSpawn) {
+                                    settings.hudChatShowSpawn = it
+                                    io.github.rwpp.ui.UI.refreshChatMessages()
                                 }
                                 HudSettingToggle(
                                     "rwpp.hud.editor.settings.chatTimestamp",

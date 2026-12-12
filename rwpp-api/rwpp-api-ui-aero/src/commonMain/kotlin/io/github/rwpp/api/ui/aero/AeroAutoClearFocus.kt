@@ -142,14 +142,16 @@ fun AeroAutoClearFocusHost(
  * Registers a text-input container with the nearest [AeroAutoClearFocusHost] while focused.
  */
 @Composable
-internal fun rememberAeroFocusRegistration(isFocused: Boolean): Modifier {
-    val tracker = LocalAeroFocusTracker.current ?: return Modifier
-    val token = remember { Any() }
-    var lastBounds by remember { mutableStateOf<Rect?>(null) }
-
+internal fun AeroFocusRegistrationEffect(
+    tracker: AeroFocusTracker?,
+    token: Any,
+    isFocused: Boolean,
+    lastBounds: () -> Rect?,
+) {
+    if (tracker == null) return
     DisposableEffect(tracker, token, isFocused) {
         if (isFocused) {
-            tracker.onFocused(token, lastBounds)
+            tracker.onFocused(token, lastBounds())
         } else {
             tracker.onBlurred(token)
         }
@@ -157,11 +159,18 @@ internal fun rememberAeroFocusRegistration(isFocused: Boolean): Modifier {
             tracker.onBlurred(token)
         }
     }
+}
 
-    return Modifier.onGloballyPositioned { coords ->
+internal fun Modifier.aeroFocusBoundsReporter(
+    tracker: AeroFocusTracker?,
+    token: Any,
+    onBoundsChanged: (Rect) -> Unit,
+): Modifier {
+    if (tracker == null) return this
+    return this.onGloballyPositioned { coords ->
         if (coords.isAttached) {
             val rect = coords.boundsInRoot()
-            lastBounds = rect
+            onBoundsChanged(rect)
             tracker.updateBounds(token, rect)
         }
     }

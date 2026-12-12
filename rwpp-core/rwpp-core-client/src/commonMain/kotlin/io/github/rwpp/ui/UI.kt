@@ -27,6 +27,7 @@ import io.github.rwpp.appKoin
 import io.github.rwpp.config.Settings
 import io.github.rwpp.game.chat.ChatTranscriptGeneration
 import io.github.rwpp.game.configuredPlayerNameColor
+import io.github.rwpp.game.teamAlias
 import io.github.rwpp.api.ui.navigation.ScreenNavigator
 import io.github.rwpp.api.ui.color.playerNameColor
 
@@ -53,6 +54,22 @@ object UI : Initialization, IUserInterface {
         liveNavigator = navigator
     }
 
+    /**
+     * Remembers an active extension page (such as the Map Editor) across Android's launcher
+     * composition teardown while the native game Activity is open, so closing the playtest
+     * restores that extension page instead of dropping back to the main menu.
+     */
+    private val suspendedExtensionPageId = java.util.concurrent.atomic.AtomicReference<String?>(null)
+
+    internal fun captureSuspendedExtensionPage(navigator: ScreenNavigator?) {
+        val pageId = (navigator?.backStack?.lastOrNull { it is ExtensionPageScreen } as? ExtensionPageScreen)?.page?.id
+        suspendedExtensionPageId.set(pageId)
+    }
+
+    internal fun hasSuspendedExtensionPage(): Boolean = suspendedExtensionPageId.get() != null
+
+    internal fun consumeSuspendedExtensionPageId(): String? = suspendedExtensionPageId.getAndSet(null)
+
     var question by mutableStateOf<Question?>(null)
         internal set
     var warning by mutableStateOf<Warning?>(null)
@@ -72,13 +89,27 @@ object UI : Initialization, IUserInterface {
     /** Generation captured before dispatching a chat line so queued messages cannot cross a clear. */
     private val chatTranscriptGeneration = ChatTranscriptGeneration()
 
+    private val chatEntries = ArrayDeque<RoomChatEntry>()
+
     internal val currentChatTranscriptGeneration: Long
         get() = synchronized(UI) { chatTranscriptGeneration.snapshot() }
 
     internal fun clearChatMessages() {
         synchronized(UI) {
             chatTranscriptGeneration.clear()
+            chatEntries.clear()
             chatMessages = AnnotatedString("")
+        }
+    }
+
+    internal fun refreshChatMessages() {
+        synchronized(UI) {
+            val settings = runCatching { appKoin.get<Settings>() }.getOrNull()
+            chatMessages = formatRoomChatTranscript(
+                entries = chatEntries,
+                showSpawn = settings?.hudChatShowSpawn == true,
+                showTeam = settings?.hudChatShowTeam == true,
+            )
         }
     }
 
@@ -142,38 +173,61 @@ object UI : Initialization, IUserInterface {
         synchronized(UI) {
             if (!chatTranscriptGeneration.accepts(expectedGeneration)) return false
             val configIO = appKoin.get<ConfigIO>()
-            chatMessages =
-                buildAnnotatedString {
-                    if (sender == "RELAY_CN-ADMIN") {
-                        val result = relayRegex.find(message)?.value
+            if (sender == "RELAY_CN-ADMIN") {
+                val result = relayRegex.find(message)?.value
 
-                        if (!result.isNullOrBlank()) {
-                            configIO.setGameConfig("lastNetworkIP", result)
-                        }
-                    }
-
-                    if (sender.isNotBlank()) {
-                        val player = if (color in 0 until Team.totalTeamSlots) Team.getTeam(color) else null
-                        val nameColor = playerNameColor(player?.configuredPlayerNameColor, Color.Black, Color.White)
-                        withStyle(
-                            style = SpanStyle(
-                                color = nameColor,
-                                fontWeight = FontWeight.Bold
-                            )
-                        ) {
-                            append("$sender: ")
-                        }
-                    }
-
-                    withStyle(style = SpanStyle(color = Color.White)) {
-                        append(message)
-                    }
-
-                    append("\n")
-                } + chatMessages
+                if (!result.isNullOrBlank()) {
+                    configIO.setGameConfig("lastNetworkIP", result)
+                }
+            }
+            val player = resolveChatPlayer(sender, color)
+            val spectator = player != null && (player.isSpectator || player.allyTeam == -3)
+            val entry = RoomChatEntry(
+                sender = sender,
+                message = message,
+                configuredNameColor = player?.configuredPlayerNameColor,
+                spawnLabel = when {
+                    player == null -> null
+                    spectator -> "S"
+                    player.teamId >= 0 -> (player.teamId + 1).toString()
+                    else -> null
+                },
+                spawnSlot = when {
+                    player == null -> null
+                    spectator -> -3
+                    player.teamId >= 0 -> player.teamId
+                    else -> null
+                },
+                teamLetter = player?.teamAlias(),
+                teamSlot = player?.allyTeam,
+            )
+            chatEntries.addFirst(entry)
+            while (chatEntries.size > MAX_ROOM_CHAT_ENTRIES) {
+                chatEntries.removeLast()
+            }
+            val settings = runCatching { appKoin.get<Settings>() }.getOrNull()
+            chatMessages = formatRoomChatTranscript(
+                entries = chatEntries,
+                showSpawn = settings?.hudChatShowSpawn == true,
+                showTeam = settings?.hudChatShowTeam == true,
+            )
         }
         return true
     }
+
+    private fun resolveChatPlayer(sender: String, color: Int): Team? {
+        if (sender.isBlank()) return null
+        if (color in 0 until Team.totalTeamSlots) {
+            Team.getTeam(color)?.let { return it }
+        }
+        for (slot in 0 until Team.totalTeamSlots) {
+            val candidate = Team.getTeam(slot)
+            if (candidate?.name == sender) return candidate
+        }
+        return null
+    }
+
+    private const val MAX_ROOM_CHAT_ENTRIES = 500
 
     /**
      * @see [showQuestion]
@@ -196,5 +250,47 @@ object UI : Initialization, IUserInterface {
     class Warning(val reason: String, val isKicked: Boolean = false, val nativeMessage: String? = null)
 
     override fun init() {
+    }
+}
+
+internal data class RoomChatEntry(
+    val sender: String,
+    val message: String,
+    val configuredNameColor: Int? = null,
+    val spawnLabel: String? = null,
+    val spawnSlot: Int? = null,
+    val teamLetter: String? = null,
+    val teamSlot: Int? = null,
+)
+
+internal fun formatRoomChatTranscript(
+    entries: Iterable<RoomChatEntry>,
+    showSpawn: Boolean,
+    showTeam: Boolean,
+): AnnotatedString = buildAnnotatedString {
+    for (entry in entries) {
+        if (entry.sender.isNotBlank()) {
+            appendChatIdentityTag(
+                spawnLabel = entry.spawnLabel,
+                teamLetter = entry.teamLetter,
+                showSpawn = showSpawn,
+                showTeam = showTeam,
+                spawnSlot = entry.spawnSlot,
+                teamSlot = entry.teamSlot,
+            )
+            val nameColor = playerNameColor(entry.configuredNameColor, Color.Black, Color.White)
+            withStyle(
+                style = SpanStyle(
+                    color = nameColor,
+                    fontWeight = FontWeight.Bold,
+                )
+            ) {
+                append("${entry.sender}: ")
+            }
+        }
+        withStyle(style = SpanStyle(color = Color.White)) {
+            append(entry.message)
+        }
+        append("\n")
     }
 }

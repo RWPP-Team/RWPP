@@ -11,6 +11,7 @@ import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.api.net.formatServerEndpoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -24,7 +25,13 @@ suspend fun readRoomNetworkAddresses(publishedEndpoint: String?): RoomNetworkAdd
     if (network.isServer && !network.usingRelayServer) {
         val port = network.networkPort
         return withContext(Dispatchers.IO) {
-            roomNetworkAddresses(true, localRoomAddresses(), port, publishedEndpoint)
+            roomNetworkAddresses(
+                local = true,
+                addresses = localRoomAddresses(),
+                port = port,
+                publishedEndpoint = publishedEndpoint,
+                preferredRoutedIpv6 = probeDefaultRouteIpv6(),
+            )
         }
     }
     val socket = network.lastConnectedSocket ?: return null
@@ -33,7 +40,9 @@ suspend fun readRoomNetworkAddresses(publishedEndpoint: String?): RoomNetworkAdd
 }
 
 private fun localRoomAddresses(): List<InetAddress> = try {
-    NetworkInterface.getNetworkInterfaces()?.asSequence()?.filter { it.isUp && !it.isLoopback }
+    NetworkInterface.getNetworkInterfaces()?.asSequence()
+        ?.filter { it.isUp && !it.isLoopback }
+        ?.sortedBy { interfacePriority(it) }
         ?.flatMap { it.inetAddresses.asSequence() }
         ?.filter { !it.isLoopbackAddress && !it.isAnyLocalAddress && !it.isMulticastAddress }
         ?.toList().orEmpty()
@@ -43,20 +52,57 @@ private fun localRoomAddresses(): List<InetAddress> = try {
     emptyList()
 }
 
+private fun interfacePriority(iface: NetworkInterface): Int {
+    val name = "${iface.name.orEmpty()} ${iface.displayName.orEmpty()}".lowercase()
+    val virtualOrTunnel = iface.isVirtual || iface.isPointToPoint ||
+        name.contains("virtual") || name.contains("vmware") || name.contains("vbox") ||
+        name.contains("hyper-v") || name.contains("wsl") || name.contains("docker") ||
+        name.contains("veth") || name.contains("loopback") || name.contains("teredo") ||
+        name.contains("isatap") || name.contains("tailscale") || name.contains("zerotier") ||
+        name.contains("wireguard") || name.contains("clash") || name.contains("mihomo") ||
+        name.contains("sing-box") || name.contains("v2ray") || name.contains("tun") ||
+        name.contains("tap") || name.contains("wg") || name.contains("utun")
+    if (virtualOrTunnel) return 2
+    val physical = name.contains("wi-fi") || name.contains("wifi") || name.contains("wlan") ||
+        name.contains("ethernet") || name.contains("eth") || name.contains("en") ||
+        name.contains("rmnet") || name.contains("ccmni") || name.contains("cellular")
+    return if (physical) 0 else 1
+}
+
+private fun probeDefaultRouteIpv6(): Inet6Address? {
+    val targets = arrayOf("2400:3200::1", "2001:4860:4860::8888")
+    for (host in targets) {
+        val local = runCatching {
+            val remote = InetAddress.getByName(host) as? Inet6Address ?: return@runCatching null
+            DatagramSocket().use { socket ->
+                socket.connect(remote, 53)
+                socket.localAddress as? Inet6Address
+            }
+        }.getOrNull()
+        if (local != null && local.isPublicRoomAddress()) return local
+    }
+    return null
+}
+
 fun roomNetworkAddresses(
     local: Boolean,
     addresses: List<InetAddress>,
     port: Int,
     publishedEndpoint: String? = null,
+    preferredRoutedIpv6: Inet6Address? = null,
 ): RoomNetworkAddresses {
     val ipv4 = addresses.filterIsInstance<Inet4Address>().mapNotNull { it.hostAddress }
     val ipv6 = addresses.filterIsInstance<Inet6Address>().filter(Inet6Address::isPublicRoomAddress)
         .mapNotNull { it.hostAddress?.substringBefore('%') }.distinct().map { formatServerEndpoint(it, port) }
     val preferred = if (local) publishedEndpoint?.let { normalizePublishedIpv6Endpoint(it, port) } else null
-    val orderedIpv6 = if (publishedEndpoint != null && preferred != null && preferred in ipv6) {
-        listOf(publishedEndpoint) + ipv6.filterNot { it == preferred }
-    } else {
-        ipv6
+    val routed = if (local) preferredRoutedIpv6?.takeIf(Inet6Address::isPublicRoomAddress)
+        ?.hostAddress?.substringBefore('%')?.let { formatServerEndpoint(it, port) } else null
+    val orderedIpv6 = when {
+        publishedEndpoint != null && preferred != null && preferred in ipv6 ->
+            listOf(publishedEndpoint) + ipv6.filterNot { it == preferred }
+        routed != null && routed in ipv6 ->
+            listOf(routed) + ipv6.filterNot { it == routed }
+        else -> ipv6
     }
     return RoomNetworkAddresses(local, ipv4.distinct().map { formatServerEndpoint(it, port) },
         orderedIpv6)

@@ -37,6 +37,12 @@ object AoiProtectedSessionBridge : ProtectedSessionBridge {
 
     override fun hasMods(network: NetworkEngine): Boolean = AoiUnitCatalog.hasMods(network)
 
+    override fun peersNegotiated(network: NetworkEngine, restricted: Boolean): Boolean =
+        ProtectedNativeRuntime.peersNegotiated(network, restricted)
+
+    override suspend fun preparePeerSync(network: NetworkEngine, restricted: Boolean) =
+        ProtectedNativeRuntime.preparePeerSync(network, restricted)
+
     override suspend fun prepareUnitCatalog(network: NetworkEngine) = AoiUnitCatalog.prepare(network)
 
     override suspend fun prepareRoomMap(network: NetworkEngine, originalPath: String, openStream: () -> InputStream) =

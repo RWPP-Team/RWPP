@@ -81,7 +81,18 @@ public final class ExtensionPackCheck {
             require(c.getEntry("io/github/rwpp/api/ApiRuntime.class") != null, "Missing ApiRuntime");
             require(c.getEntry("io/github/rwpp/ui/RwppUiFramework.class") != null, "Missing RwppUiFramework");
             require(c.getEntry("io/github/rwpp/api/aoi/accessor/PathAccessor.class") != null, "Missing AOI PathAccessor");
-            require(c.getEntry("META-INF/rwml/class-patches.properties") != null, "Missing class-patches.properties");
+            var classPatches = new java.util.Properties();
+            var patchEntry = c.getEntry("META-INF/rwml/class-patches.properties");
+            require(patchEntry != null, "Missing class-patches.properties");
+            try (var in = c.getInputStream(patchEntry)) {
+                classPatches.load(in);
+            }
+            require(!classPatches.isEmpty(), "class-patches.properties must declare at least one patch");
+            for (String patchClass : classPatches.stringPropertyNames().stream()
+                    .map(classPatches::getProperty).map(String::trim).toList()) {
+                require(c.getEntry(patchClass.replace('.', '/') + ".class") != null,
+                        "Missing declared class patch in archive: " + patchClass);
+            }
             require(c.getEntry("composeResources/io.github.rwpp.generated/drawable/logo.png") != null, "Missing client composeResources");
             require(c.getEntry("composeResources/io.github.rwpp.api.ui.aero.generated/drawable/metal.png") != null, "Missing aero composeResources");
             require(c.getEntry("composeResources/io.github.rwpp.api.ui.theme.generated/font/Valorax-lg25V.otf") != null, "Missing theme composeResources");
@@ -91,6 +102,11 @@ public final class ExtensionPackCheck {
                 require(dex.contains("Lio/github/rwpp/api/ApiRuntime;"), "ApiRuntime missing from DEX");
                 require(dex.contains("Lio/github/rwpp/ui/RwppUiFramework;"), "RwppUiFramework missing from DEX");
                 require(dex.contains("Lio/github/rwpp/RwppExtension;"), "RwppExtension missing from DEX");
+                for (String patchClass : classPatches.stringPropertyNames().stream()
+                        .map(classPatches::getProperty).map(String::trim).toList()) {
+                    String dexName = "L" + patchClass.replace('.', '/') + ";";
+                    require(dex.contains(dexName), "Declared class patch missing from DEX: " + dexName);
+                }
             }
         }
         if (!android) {
@@ -98,6 +114,7 @@ public final class ExtensionPackCheck {
             try (var clientLoader = new URLClassLoader(new URL[]{client.toUri().toURL()}, host)) {
                 for (String name : List.of(
                         "io.github.rwpp.api.ApiRuntime",
+                        "io.github.rwpp.api.event.hooks.UnitOverlayClassPatch",
                         "io.github.rwpp.api.ui.aero.AeroSciFiTheme",
                         "org.koin.core.Koin",
                         "org.slf4j.LoggerFactory"
@@ -156,6 +173,13 @@ public final class ExtensionPackCheck {
                 .map(Path::of)
                 .toList();
         require(!parts.isEmpty(), "Expected at least one split part for " + platform);
+        try (ZipFile base = new ZipFile(baseArchive.toFile())) {
+            require(base.getEntry("META-INF/extension.properties") != null, "Thin base archive missing descriptor");
+            require(base.getEntry("io/github/rwpp/RwppExtension.class") == null,
+                    "Thin base archive must be fail-closed and omit mainClass RwppExtension.class");
+            require(base.stream().noneMatch(e -> !e.isDirectory() && e.getName().matches("classes\\d*\\.dex")),
+                    "Thin base archive must be fail-closed and omit classes*.dex");
+        }
         Path joined = workDir.resolve("joined-" + platform + ".jar");
         Files.deleteIfExists(joined);
         // Exercise RWML 1.0.5's real SplitExtensionArchive.join (fails on any duplicate entry or broken DEX renumbering).

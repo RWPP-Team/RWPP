@@ -395,6 +395,34 @@ object ClientNetworkEngineMixin {
 
     @JvmStatic
     @AsmInject(
+        method = "sendStartGame(Lcom/corrodinggames/rts/gameFramework/network/Connection;Z)Z",
+        target = InjectionPoint.TAIL,
+        require = 1,
+    )
+    fun rollbackFailedProtectedStart(
+        callback: CallbackInfo,
+        engine: Any,
+        connection: Connection?,
+        requested: Boolean,
+    ) {
+        if (callback.getReturnValue<Boolean>() != true) {
+            ProtectedNativeRuntime.onNativeStartFailed(engine as NetworkEngine)
+        }
+    }
+
+    @JvmStatic
+    @AsmInject(
+        method = "onStartGameFailed()V",
+        target = InjectionPoint.TAIL,
+        require = 1,
+        allow = 1,
+    )
+    fun rollbackFailedNetworkStart(engine: Any) {
+        ProtectedNativeRuntime.onNativeStartFailed(engine as NetworkEngine)
+    }
+
+    @JvmStatic
+    @AsmInject(
         method = "updateChecksums(F)V",
         cancellable = true,
         require = 1,

@@ -403,6 +403,7 @@ object AutoTileEngine {
         var minX = Int.MAX_VALUE; var minY = Int.MAX_VALUE
         var maxX = Int.MIN_VALUE; var maxY = Int.MIN_VALUE
         val neighboringTerrains = LinkedHashSet<String>()
+        val existingReverseTilesets = LinkedHashMap<String, TmxTileset>()
         for ((cx, cy) in cells) {
             if (!layer.inBounds(cx, cy)) continue
             minX = min(minX, cx); minY = min(minY, cy)
@@ -410,8 +411,21 @@ object AutoTileEngine {
             for (dy in -2..2) for (dx in -2..2) {
                 val nx = cx + dx; val ny = cy + dy
                 if (!layer.inBounds(nx, ny)) continue
-                val t = cellTerrainId(map, layer[nx, ny])
-                if (t != null && t != target.id) neighboringTerrains += t
+                val raw = rawGid(layer[nx, ny])
+                if (raw == 0) continue
+                val ts = map.tilesetFor(raw) ?: continue
+                val (outer, inner) = classifyTileset(ts) ?: continue
+                val local = raw - ts.firstGid
+                val cols = max(1, ts.columns)
+                if (inner == null) {
+                    if (outer != target.id) neighboringTerrains += outer
+                } else {
+                    if (outer != target.id) neighboringTerrains += outer
+                    if (inner != target.id) neighboringTerrains += inner
+                    if (outer == target.id && inner != target.id && local != SOLID_CENTER.localId(cols)) {
+                        existingReverseTilesets.putIfAbsent(inner, ts)
+                    }
+                }
             }
         }
         if (minX > maxX) return
@@ -437,20 +451,61 @@ object AutoTileEngine {
             paintedCore += pack(x, y)
             enqueueNeighbors(layer, x, y, coreFrontier)
         }
+        coreFrontier.removeAll(paintedCore)
 
-        // Apply transitions against each neighboring terrain encountered around the stroke.
+        // Clean up or refresh any existing (target -> other) reverse border tiles in the immediate frontier
+        // whose `other` cells may have just been overwritten by painting `target`.
+        for (key in coreFrontier) {
+            val x = unpackX(key)
+            val y = unpackY(key)
+            val raw = rawGid(layer[x, y])
+            if (raw == 0) continue
+            val ts = map.tilesetFor(raw) ?: continue
+            val (outer, inner) = classifyTileset(ts) ?: continue
+            val cols = max(1, ts.columns)
+            if (outer == target.id && inner != null && inner != target.id && (raw - ts.firstGid) != SOLID_CENTER.localId(cols)) {
+                val mask = computeMask(x, y) { nx, ny -> isSolidTerrain(map, layer, nx, ny, inner) }
+                if (mask == 0) {
+                    writeTile(x, y, baseGid)
+                } else {
+                    val slot = tableFor(ts)[mask]
+                    if (slot != null && !slot.isSolidCenter) {
+                        val local = slot.localId(cols)
+                        if (local in 0 until ts.tileCount) writeTile(x, y, ts.firstGid + local)
+                    }
+                }
+            }
+        }
+
+        // Resolve per-neighbor-terrain transition direction WITHOUT letting one terrain's transition
+        // overwrite neighbors belonging to a different terrain (prevents e.g. mountain edges from
+        // spilling across longgrass when painting a third terrain between them).
+        val forwardByOuter = LinkedHashMap<String, TmxTileset>()
+        val reverseByInner = LinkedHashMap<String, TmxTileset>()
         for (other in neighboringTerrains) {
+            val existingReverse = existingReverseTilesets[other]
+            if (existingReverse != null) {
+                reverseByInner[other] = existingReverse
+                continue
+            }
             val forwardTs = findTransition(builtins, outer = other, inner = target.id, preferredStyle = edgeStyle)
                 ?.let(ensureTransitionTileset)
             if (forwardTs != null) {
-                applyForwardTransition(map, layer, target.id, baseGid, forwardTs, coreFrontier, writeTile)
+                forwardByOuter[other] = forwardTs
                 continue
             }
             val reverseTs = findTransition(builtins, outer = target.id, inner = other, preferredStyle = edgeStyle)
                 ?.let(ensureTransitionTileset)
             if (reverseTs != null) {
-                applyReverseTransition(map, layer, target.id, other, baseGid, reverseTs, paintedCore, minX, minY, maxX, maxY, writeTile)
+                reverseByInner[other] = reverseTs
             }
+        }
+
+        if (forwardByOuter.isNotEmpty()) {
+            applyUnifiedForwardTransitions(map, layer, target.id, baseGid, forwardByOuter, coreFrontier, writeTile)
+        }
+        for ((other, reverseTs) in reverseByInner) {
+            applyReverseTransition(map, layer, target.id, other, baseGid, reverseTs, paintedCore, minX, minY, maxX, maxY, writeTile)
         }
     }
 
@@ -583,17 +638,85 @@ object AutoTileEngine {
         }
     }
 
-    private fun applyForwardTransition(
+    private fun terrainOrderRank(terrainId: String): Int {
+        val idx = WHOLE_MAP_LAYER_ORDER.indexOf(terrainId)
+        return if (idx >= 0) idx else 100
+    }
+
+    /**
+     * Resolves the true exterior terrain owning cell `(x, y)` relative to [targetId].
+     * - Pure solid cells always keep their own terrain.
+     * - Existing `(A -> targetId)` border cells keep `A`.
+     * - Existing `(targetId -> B)` reverse borders return `null` (handled by reverse pass, not forward).
+     * - Existing `(A -> B)` junction borders between two unrelated terrains vote by adjacent solid
+     *   neighbors so cliff/mountain borders never leak onto adjacent flat ground.
+     */
+    private fun resolveExteriorTerrain(
+        map: TmxMap,
+        layer: TmxTileLayer,
+        x: Int,
+        y: Int,
+        targetId: String,
+        ownerCache: Map<Long, String>,
+    ): String? {
+        ownerCache[pack(x, y)]?.let { return it }
+        if (!layer.inBounds(x, y)) return null
+        val raw = rawGid(layer[x, y])
+        if (raw == 0) return null
+        val ts = map.tilesetFor(raw) ?: return null
+        val (outer, inner) = classifyTileset(ts) ?: return null
+        val cols = max(1, ts.columns)
+        val local = raw - ts.firstGid
+        if (inner == null) {
+            return outer.takeIf { it != targetId }
+        }
+        if (inner == targetId) {
+            return if (local == SOLID_CENTER.localId(cols)) null else outer.takeIf { it != targetId }
+        }
+        if (outer == targetId) {
+            return null
+        }
+        if (local == SOLID_CENTER.localId(cols)) {
+            return inner
+        }
+        // Cell is an existing transition between two unrelated terrains (outer <-> inner).
+        var cardOuter = 0
+        var cardInner = 0
+        for ((dx, dy) in CARDINALS) {
+            if (isSolidTerrain(map, layer, x + dx, y + dy, outer)) cardOuter++
+            if (isSolidTerrain(map, layer, x + dx, y + dy, inner)) cardInner++
+        }
+        if (cardOuter != cardInner) return if (cardOuter > cardInner) outer else inner
+        var allOuter = 0
+        var allInner = 0
+        for (dy in -1..1) for (dx in -1..1) {
+            if (dx == 0 && dy == 0) continue
+            if (isSolidTerrain(map, layer, x + dx, y + dy, outer)) allOuter++
+            if (isSolidTerrain(map, layer, x + dx, y + dy, inner)) allInner++
+        }
+        if (allOuter != allInner) return if (allOuter > allInner) outer else inner
+        return if (terrainOrderRank(outer) <= terrainOrderRank(inner)) outer else inner
+    }
+
+    private fun applyUnifiedForwardTransitions(
         map: TmxMap,
         layer: TmxTileLayer,
         targetId: String,
         targetBaseGid: Int,
-        transTs: TmxTileset,
+        forwardByOuter: Map<String, TmxTileset>,
         initialFrontier: Set<Long>,
         writeTile: (x: Int, y: Int, gid: Int) -> Unit,
     ) {
-        val cols = max(1, transTs.columns)
-        val table = tableFor(transTs)
+        // Snapshot exterior ownership for the initial frontier before writing any border tiles so
+        // 3-way junction voting does not depend on iteration order across neighboring frontier cells.
+        val ownerCache = HashMap<Long, String>(initialFrontier.size * 2)
+        for (key in initialFrontier) {
+            val x = unpackX(key)
+            val y = unpackY(key)
+            if (!isSolidTerrain(map, layer, x, y, targetId)) {
+                resolveExteriorTerrain(map, layer, x, y, targetId, ownerCache)?.let { ownerCache[key] = it }
+            }
+        }
         var frontier = LinkedHashSet(initialFrontier)
         repeat(4) {
             if (frontier.isEmpty()) return@repeat
@@ -602,15 +725,31 @@ object AutoTileEngine {
                 val x = unpackX(key)
                 val y = unpackY(key)
                 if (isSolidTerrain(map, layer, x, y, targetId)) continue
+                val owner = resolveExteriorTerrain(map, layer, x, y, targetId, ownerCache) ?: continue
+                val transTs = forwardByOuter[owner] ?: continue
+                val cols = max(1, transTs.columns)
+                val table = tableFor(transTs)
                 val mask = computeMask(x, y) { nx, ny -> isSolidTerrain(map, layer, nx, ny, targetId) }
                 val slot = table[mask] ?: continue
                 if (slot.isSolidCenter) {
                     writeTile(x, y, targetBaseGid)
+                    ownerCache.remove(key)
                     enqueueNeighbors(layer, x, y, nextFrontier)
                 } else {
                     val local = slot.localId(cols)
                     if (local in 0 until transTs.tileCount) {
                         writeTile(x, y, transTs.firstGid + local)
+                        ownerCache[key] = owner
+                    }
+                }
+            }
+            // Snapshot owners for any newly enqueued pass-2+ neighbors before mutating them.
+            for (key in nextFrontier) {
+                if (key !in ownerCache) {
+                    val nx = unpackX(key)
+                    val ny = unpackY(key)
+                    if (!isSolidTerrain(map, layer, nx, ny, targetId)) {
+                        resolveExteriorTerrain(map, layer, nx, ny, targetId, ownerCache)?.let { ownerCache[key] = it }
                     }
                 }
             }
@@ -651,38 +790,50 @@ object AutoTileEngine {
             }
         }
 
-        val minX = max(0, coreMinX - 3)
-        val maxX = min(layer.width - 1, coreMaxX + 3)
-        val minY = max(0, coreMinY - 3)
-        val maxY = min(layer.height - 1, coreMaxY + 3)
+        val minX = max(0, coreMinX - 2)
+        val maxX = min(layer.width - 1, coreMaxX + 2)
+        val minY = max(0, coreMinY - 2)
+        val maxY = min(layer.height - 1, coreMaxY + 2)
 
-        fun isTargetOrTrans(x: Int, y: Int): Boolean {
+        // Strictly match ONLY solid target cells or border tiles belonging to THIS reverse tileset,
+        // never clobbering borders owned by a third terrain transition.
+        fun isSolidTargetOrThisTrans(x: Int, y: Int): Boolean {
             if (!layer.inBounds(x, y)) return false
             val raw = rawGid(layer[x, y])
             if (raw == 0) return false
             val ts = map.tilesetFor(raw) ?: return false
             if (ts === transTs) return (raw - ts.firstGid) != SOLID_CENTER.localId(cols)
-            return cellTerrainId(map, raw) == targetId
+            return isSolidTerrain(map, layer, x, y, targetId)
         }
 
-        repeat(3) {
+        fun isThisTransBorder(x: Int, y: Int): Boolean {
+            if (!layer.inBounds(x, y)) return false
+            val raw = rawGid(layer[x, y])
+            if (raw == 0) return false
+            val ts = map.tilesetFor(raw) ?: return false
+            return ts === transTs && (raw - ts.firstGid) != SOLID_CENTER.localId(cols)
+        }
+
+        repeat(2) {
             var expanded = false
             for (y in minY..maxY) for (x in minX..maxX) {
-                if (!isTargetOrTrans(x, y)) continue
+                if (!isSolidTargetOrThisTrans(x, y)) continue
                 val mask = computeMask(x, y) { nx, ny -> isSolidTerrain(map, layer, nx, ny, otherId) }
                 if (mask == 0) {
-                    if (rawGid(layer[x, y]) != targetBaseGid) writeTile(x, y, targetBaseGid)
+                    if (isThisTransBorder(x, y)) writeTile(x, y, targetBaseGid)
                     continue
                 }
                 val slot = table[mask] ?: continue
                 if (slot.isSolidCenter) {
                     var widened = false
-                    for ((dx, dy) in CARDINALS) {
-                        val nx = x + dx
-                        val ny = y + dy
-                        if (layer.inBounds(nx, ny) && isSolidTerrain(map, layer, nx, ny, otherId)) {
-                            writeTile(nx, ny, targetBaseGid)
-                            widened = true
+                    if (pack(x, y) in paintedCore || (x in (coreMinX - 1)..(coreMaxX + 1) && y in (coreMinY - 1)..(coreMaxY + 1))) {
+                        for ((dx, dy) in CARDINALS) {
+                            val nx = x + dx
+                            val ny = y + dy
+                            if (layer.inBounds(nx, ny) && isSolidTerrain(map, layer, nx, ny, otherId)) {
+                                writeTile(nx, ny, targetBaseGid)
+                                widened = true
+                            }
                         }
                     }
                     if (widened) expanded = true

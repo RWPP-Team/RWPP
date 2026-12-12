@@ -80,7 +80,8 @@ object TmxParser {
                 }
                 "layer" -> map.layers += parseLayer(child)
                 "objectgroup" -> map.layers += parseObjectGroup(child)
-                "group", "imagelayer" -> throw TmxFormatException("mapeditor.error.unsupportedLayer", child.tagName, child.attr("name"))
+                "imagelayer" -> map.layers += parseImageLayer(child)
+                "group" -> map.layers += parseGroupLayer(child)
             }
         }
         map.fixNextObjectId()
@@ -100,15 +101,38 @@ object TmxParser {
      * that strict JAXP parsers reject.
      */
     private fun stripXmlDeclaration(bytes: ByteArray): ByteArray {
-        val text = runCatching { bytes.decodeToString(throwOnInvalidSequence = true) }.getOrNull() ?: return bytes
-        val cleaned = text.removePrefix("\uFEFF").trimStart()
-        val stripped = if (cleaned.startsWith("<?xml", ignoreCase = true)) {
-            val end = cleaned.indexOf("?>")
-            if (end >= 0) cleaned.substring(end + 2).trimStart() else cleaned
-        } else {
-            cleaned
+        var start = 0
+        // Skip UTF-8 BOM (EF BB BF)
+        if (bytes.size >= 3 &&
+            (bytes[0].toInt() and 0xFF) == 0xEF &&
+            (bytes[1].toInt() and 0xFF) == 0xBB &&
+            (bytes[2].toInt() and 0xFF) == 0xBF
+        ) {
+            start = 3
         }
-        return stripped.toByteArray(Charsets.UTF_8)
+        while (start < bytes.size && bytes[start].toInt().let { it == ' '.code || it == '\t'.code || it == '\r'.code || it == '\n'.code }) {
+            start++
+        }
+        if (start + 5 <= bytes.size &&
+            bytes[start] == '<'.code.toByte() &&
+            bytes[start + 1] == '?'.code.toByte() &&
+            (bytes[start + 2] == 'x'.code.toByte() || bytes[start + 2] == 'X'.code.toByte()) &&
+            (bytes[start + 3] == 'm'.code.toByte() || bytes[start + 3] == 'M'.code.toByte()) &&
+            (bytes[start + 4] == 'l'.code.toByte() || bytes[start + 4] == 'L'.code.toByte())
+        ) {
+            var end = start + 5
+            while (end + 1 < bytes.size) {
+                if (bytes[end] == '?'.code.toByte() && bytes[end + 1] == '>'.code.toByte()) {
+                    start = end + 2
+                    while (start < bytes.size && bytes[start].toInt().let { it == ' '.code || it == '\t'.code || it == '\r'.code || it == '\n'.code }) {
+                        start++
+                    }
+                    return bytes.copyOfRange(start, bytes.size)
+                }
+                end++
+            }
+        }
+        return if (start == 0) bytes else bytes.copyOfRange(start, bytes.size)
     }
 
     fun parseTilesetElement(element: Element, firstGid: Int): TmxTileset {
@@ -193,11 +217,7 @@ object TmxParser {
             if (actual != expected) throw TmxFormatException("mapeditor.error.count", expected, actual)
         }
         return when (encoding) {
-            "csv" -> {
-                val values = data.textContent.orEmpty().trim().removeSuffix(",").split(',')
-                check(values.size)
-                IntArray(values.size) { parseGid(values[it]) }
-            }
+            "csv" -> decodeCsvLayerData(data.textContent.orEmpty(), expected)
             "base64" -> {
                 val compressed = try {
                     Base64.getMimeDecoder().decode(data.textContent.orEmpty().trim())
@@ -248,6 +268,50 @@ object TmxParser {
         output.toByteArray()
     }
 
+    private fun decodeCsvLayerData(text: String, expected: Int): IntArray {
+        val result = IntArray(expected)
+        val len = text.length
+        var pos = 0
+        var count = 0
+        while (pos < len) {
+            while (pos < len && text[pos] <= ' ') pos++
+            if (pos >= len) break
+            val start = pos
+            var value = 0L
+            while (pos < len && text[pos] != ',' && text[pos] > ' ') {
+                val c = text[pos]
+                if (c < '0' || c > '9') {
+                    val tokenEnd = text.indexOf(',', start).let { if (it < 0) len else it }
+                    throw TmxFormatException("mapeditor.error.gid", text.substring(start, tokenEnd).trim())
+                }
+                value = value * 10L + (c - '0')
+                if (value > 0xFFFF_FFFFL) {
+                    val tokenEnd = text.indexOf(',', start).let { if (it < 0) len else it }
+                    throw TmxFormatException("mapeditor.error.gid", text.substring(start, tokenEnd).trim())
+                }
+                pos++
+            }
+            if (pos == start) {
+                throw TmxFormatException("mapeditor.error.gid", "")
+            }
+            if (count >= expected) {
+                throw TmxFormatException("mapeditor.error.count", expected, count + 1)
+            }
+            result[count++] = value.toInt()
+            while (pos < len && text[pos] <= ' ') pos++
+            if (pos < len) {
+                if (text[pos] == ',') {
+                    pos++
+                } else {
+                    val tokenEnd = text.indexOf(',', start).let { if (it < 0) len else it }
+                    throw TmxFormatException("mapeditor.error.gid", text.substring(start, tokenEnd).trim())
+                }
+            }
+        }
+        if (count != expected) throw TmxFormatException("mapeditor.error.count", expected, count)
+        return result
+    }
+
     private fun parseGid(text: String): Int {
         val trimmed = text.trim()
         val value = trimmed.toLongOrNull()
@@ -259,10 +323,6 @@ object TmxParser {
 
     private fun parseObject(element: Element): TmxObject {
         val label = element.attr("name").ifBlank { element.attr("id") }
-        val unsupported = element.childElements().firstOrNull { it.tagName in setOf("polygon", "polyline", "text") }
-        if (unsupported != null || element.hasAttribute("template")) {
-            throw TmxFormatException("mapeditor.error.objectShape", label, unsupported?.tagName ?: "template")
-        }
         fun geometry(name: String): Double {
             if (!element.hasAttribute(name)) return 0.0
             val raw = element.getAttribute(name)
@@ -273,6 +333,13 @@ object TmxParser {
             return value
         }
         val children = element.childElements()
+        val polygonEl = children.firstOrNull { it.tagName == "polygon" }
+        val polylineEl = children.firstOrNull { it.tagName == "polyline" }
+        val textEl = children.firstOrNull { it.tagName == "text" }
+        val imageEl = children.firstOrNull { it.tagName == "image" }
+        val polygon = polygonEl?.let { parsePoints(it.attr("points"), label, "polygon") }
+        val polyline = polylineEl?.let { parsePoints(it.attr("points"), label, "polyline") }
+        val textObj = textEl?.let { parseTextElement(it) }
         return TmxObject(
             id = element.intAttr("id", 0),
             name = element.attr("name"),
@@ -287,7 +354,113 @@ object TmxParser {
             properties = parseProperties(element),
             point = children.any { it.tagName == "point" },
             ellipse = children.any { it.tagName == "ellipse" },
-            extraAttrs = element.extraAttrs("id", "name", "type", "class", "x", "y", "width", "height", "rotation", "visible", "gid"),
+            polygon = polygon,
+            polyline = polyline,
+            text = textObj,
+            template = element.getAttribute("template").takeIf { element.hasAttribute("template") && it.isNotBlank() },
+            imageSource = imageEl?.attr("source")?.takeIf { it.isNotBlank() },
+            extraAttrs = element.extraAttrs(
+                "id", "name", "type", "class", "x", "y", "width", "height", "rotation", "visible", "gid", "template",
+            ),
+        )
+    }
+
+    private fun parsePoints(raw: String, label: String, shape: String): MutableList<TmxPoint> {
+        val tokens = raw.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return ArrayList()
+        val result = ArrayList<TmxPoint>(tokens.size)
+        for (token in tokens) {
+            val comma = token.indexOf(',')
+            if (comma <= 0 || comma == token.lastIndex) {
+                throw TmxFormatException("mapeditor.error.objectGeometry", label, shape, token)
+            }
+            val px = token.substring(0, comma).toDoubleOrNull()
+            val py = token.substring(comma + 1).toDoubleOrNull()
+            if (px == null || py == null || !px.isFinite() || !py.isFinite()) {
+                throw TmxFormatException("mapeditor.error.objectGeometry", label, shape, token)
+            }
+            result += TmxPoint(px, py)
+        }
+        return result
+    }
+
+    private fun parseTextElement(element: Element): TmxText = TmxText(
+        text = element.textContent.orEmpty(),
+        fontFamily = element.getAttribute("fontfamily").takeIf { element.hasAttribute("fontfamily") && it.isNotEmpty() },
+        pixelSize = if (element.hasAttribute("pixelsize")) element.intAttr("pixelsize", 16) else null,
+        wrap = element.attr("wrap", "0") == "1",
+        color = element.getAttribute("color").takeIf { element.hasAttribute("color") && it.isNotEmpty() },
+        bold = element.attr("bold", "0") == "1",
+        italic = element.attr("italic", "0") == "1",
+        underline = element.attr("underline", "0") == "1",
+        strikeout = element.attr("strikeout", "0") == "1",
+        kerning = element.attr("kerning", "1") != "0",
+        halign = element.getAttribute("halign").takeIf { element.hasAttribute("halign") && it.isNotEmpty() },
+        valign = element.getAttribute("valign").takeIf { element.hasAttribute("valign") && it.isNotEmpty() },
+        extraAttrs = element.extraAttrs(
+            "fontfamily", "pixelsize", "wrap", "color", "bold", "italic",
+            "underline", "strikeout", "kerning", "halign", "valign",
+        ),
+    )
+
+    private fun parseImageLayer(element: Element): TmxImageLayer {
+        val imageEl = element.childElements().firstOrNull { it.tagName == "image" }
+        val dataEl = imageEl?.childElements()?.firstOrNull { it.tagName == "data" }
+        val offsetX = if (element.hasAttribute("offsetx")) element.doubleAttr("offsetx", 0.0) else element.doubleAttr("x", 0.0)
+        val offsetY = if (element.hasAttribute("offsety")) element.doubleAttr("offsety", 0.0) else element.doubleAttr("y", 0.0)
+        return TmxImageLayer(
+            name = element.attr("name"),
+            visible = element.attr("visible", "1") != "0",
+            opacity = element.floatAttr("opacity", 1f),
+            offsetX = offsetX,
+            offsetY = offsetY,
+            parallaxX = element.doubleAttr("parallaxx", 1.0),
+            parallaxY = element.doubleAttr("parallaxy", 1.0),
+            repeatX = element.attr("repeatx", "0") == "1",
+            repeatY = element.attr("repeaty", "0") == "1",
+            tintColor = element.getAttribute("tintcolor").takeIf { element.hasAttribute("tintcolor") && it.isNotEmpty() },
+            imageSource = imageEl?.attr("source")?.trim().orEmpty(),
+            imageFormat = imageEl?.getAttribute("format")?.takeIf { imageEl.hasAttribute("format") && it.isNotEmpty() },
+            imageTrans = imageEl?.getAttribute("trans")?.takeIf { imageEl.hasAttribute("trans") && it.isNotEmpty() },
+            imageTransPresent = imageEl?.hasAttribute("trans") == true,
+            imageWidth = imageEl?.intAttr("width", 0) ?: 0,
+            imageHeight = imageEl?.intAttr("height", 0) ?: 0,
+            imageExtraAttrs = imageEl?.extraAttrs("source", "format", "trans", "width", "height") ?: TmxProperties(),
+            imageDataEncoding = dataEl?.getAttribute("encoding")?.takeIf { dataEl.hasAttribute("encoding") && it.isNotEmpty() },
+            imageDataText = dataEl?.textContent?.trim()?.takeIf { it.isNotEmpty() },
+            properties = parseProperties(element),
+            extraAttrs = element.extraAttrs(
+                "name", "visible", "opacity", "offsetx", "offsety", "x", "y",
+                "parallaxx", "parallaxy", "repeatx", "repeaty", "tintcolor",
+            ),
+        )
+    }
+
+    private fun parseGroupLayer(element: Element): TmxGroupLayer {
+        val children = ArrayList<TmxLayerItem>()
+        for (child in element.childElements()) {
+            when (child.tagName) {
+                "layer" -> children += parseLayer(child)
+                "objectgroup" -> children += parseObjectGroup(child)
+                "imagelayer" -> children += parseImageLayer(child)
+                "group" -> children += parseGroupLayer(child)
+            }
+        }
+        return TmxGroupLayer(
+            name = element.attr("name"),
+            layers = children,
+            visible = element.attr("visible", "1") != "0",
+            opacity = element.floatAttr("opacity", 1f),
+            offsetX = element.doubleAttr("offsetx", 0.0),
+            offsetY = element.doubleAttr("offsety", 0.0),
+            parallaxX = element.doubleAttr("parallaxx", 1.0),
+            parallaxY = element.doubleAttr("parallaxy", 1.0),
+            tintColor = element.getAttribute("tintcolor").takeIf { element.hasAttribute("tintcolor") && it.isNotEmpty() },
+            properties = parseProperties(element),
+            extraAttrs = element.extraAttrs(
+                "name", "visible", "opacity", "offsetx", "offsety",
+                "parallaxx", "parallaxy", "tintcolor",
+            ),
         )
     }
 
@@ -320,6 +493,10 @@ private fun Element.intAttr(name: String, default: Int): Int =
 
 private fun Element.floatAttr(name: String, default: Float): Float =
     getAttribute(name).trim().takeIf { hasAttribute(name) && it.isNotEmpty() }?.toFloatOrNull()
+        ?.takeIf { it.isFinite() } ?: default
+
+private fun Element.doubleAttr(name: String, default: Double): Double =
+    getAttribute(name).trim().takeIf { hasAttribute(name) && it.isNotEmpty() }?.toDoubleOrNull()
         ?.takeIf { it.isFinite() } ?: default
 
 private fun Element.dimension(name: String, default: Int = 0): Int {

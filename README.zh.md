@@ -49,7 +49,7 @@ RWPP 为《铁锈战争》提供桌面和 Android 上的 Aero 客户端。自 **
 
 ## 扩展开发
 
-配置 RWPP Maven 仓库（`https://maven.rwpp-team.top`），将 `rwml-core`（`1.0.5`）与 `game-lib`（`1.0.3`）声明为 `compileOnly`，通过 `platform("io.github.rwpp-team:rwpp-api-bom:2.1.0")` 按需引入模块化 `rwpp-api-*` 依赖（如 `rwpp-api-game`、`rwpp-api-event`、`rwpp-api-ui-aero`、`rwpp-api-ui-navigation`），并在 `META-INF/extension.properties` 中声明 `dependsOn=io.github.rwpp>=2.1.0`。[模块结构](docs/PROJECT-STRUCTURE.md) · [ComposeScopeTree 界面示例](docs/UI-CUSTOMIZATION.zh.md)
+配置 RWPP Maven 仓库（`https://maven.rwpp-team.top`），将 `rwml-core`（`1.0.5`）与 `game-lib`（`1.0.3`）声明为 `compileOnly`，通过 `platform("io.github.rwpp-team:rwpp-api-bom:2.1.1")` 按需引入模块化 `rwpp-api-*` 依赖（如 `rwpp-api-game`、`rwpp-api-event`、`rwpp-api-ui-aero`、`rwpp-api-ui-navigation`），并在 `META-INF/extension.properties` 中声明 `dependsOn=io.github.rwpp>=2.1.1`。[模块结构](docs/PROJECT-STRUCTURE.md)
 
 ## 致谢
 

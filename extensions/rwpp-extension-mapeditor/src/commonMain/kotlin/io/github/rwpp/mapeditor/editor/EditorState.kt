@@ -32,26 +32,38 @@ import io.github.rwpp.mapeditor.game.TileRaster
 import io.github.rwpp.mapeditor.game.TilesetImageLoader
 import io.github.rwpp.mapeditor.game.TransitionTilesetInfo
 import io.github.rwpp.mapeditor.game.ValidationIssue
+import io.github.rwpp.mapeditor.platform.DecodedImageLayer
+import io.github.rwpp.mapeditor.platform.decodeImageLayerBitmap
 import io.github.rwpp.mapeditor.platform.imageBitmapFromArgb
 import io.github.rwpp.mapeditor.tmx.TmxFormatException
+import io.github.rwpp.mapeditor.tmx.TmxGroupLayer
+import io.github.rwpp.mapeditor.tmx.TmxImageLayer
 import io.github.rwpp.mapeditor.tmx.TmxLayerItem
 import io.github.rwpp.mapeditor.tmx.TmxMap
 import io.github.rwpp.mapeditor.tmx.TmxObject
 import io.github.rwpp.mapeditor.tmx.TmxObjectGroup
 import io.github.rwpp.mapeditor.tmx.TmxOptimizer
 import io.github.rwpp.mapeditor.tmx.TmxParser
+import io.github.rwpp.mapeditor.tmx.TmxPoint
 import io.github.rwpp.mapeditor.tmx.TmxSerializer
+import io.github.rwpp.mapeditor.tmx.TmxText
 import io.github.rwpp.mapeditor.tmx.TmxTileLayer
 import io.github.rwpp.mapeditor.tmx.TmxTileset
+import io.github.rwpp.mapeditor.tmx.basename
 import io.github.rwpp.mapeditor.tmx.rawGid
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -60,7 +72,13 @@ import kotlinx.coroutines.withContext
 class TilesetImage(val raster: TileRaster, val bitmap: ImageBitmap, val averageColors: IntArray)
 
 /** A map prepared off the UI thread, ready to become the current document. */
-class LoadedDocument(val map: TmxMap, val file: File?, val name: String, val images: Map<TmxTileset, TilesetImage>)
+class LoadedDocument(
+    val map: TmxMap,
+    val file: File?,
+    val name: String,
+    val images: Map<TmxTileset, TilesetImage>,
+    val layerImages: Map<TmxImageLayer, DecodedImageLayer> = emptyMap(),
+)
 
 /**
  * The editor's mutable session. All mutating calls run on the UI thread; loading and saving
@@ -93,6 +111,10 @@ class EditorState(val services: EditorServices) {
     var symmetryMode by mutableStateOf(SymmetryMode.NONE)
     var randomTileMode by mutableStateOf(false)
     var snapObjectsToGrid by mutableStateOf(services.tilesetMemory.snapObjectsToGrid)
+    var alwaysShowSelectedObjectName by mutableStateOf(services.tilesetMemory.alwaysShowSelectedObjectName)
+        private set
+    var objectLabelFontSize by mutableFloatStateOf(services.tilesetMemory.objectLabelFontSize)
+        private set
     var activeMacroId by mutableStateOf<String?>(null)
     var macroRevision by mutableIntStateOf(0)
         private set
@@ -104,9 +126,12 @@ class EditorState(val services: EditorServices) {
     var hoverTileY by mutableIntStateOf(-1)
     var activeLayerIndex by mutableIntStateOf(-1)
     var activeObjectGroupIndex by mutableIntStateOf(-1)
+    var activePanelLayerIndex by mutableIntStateOf(-1)
     var stamp by mutableStateOf<Stamp?>(null)
     var activeTilesetIndex by mutableIntStateOf(0)
     var selectedObjectId by mutableIntStateOf(-1)
+    /** Candidates `(groupIndex, objectId)` overlapping the last clicked canvas point for stacked-tile switching. */
+    var lastPickedCandidates by mutableStateOf<List<Pair<Int, Int>>>(emptyList())
     var unitPreset by mutableStateOf<UnitPreset?>(null)
     var placeTeam by mutableStateOf("0")
     var createObjectType by mutableStateOf<String?>(null)
@@ -130,6 +155,8 @@ class EditorState(val services: EditorServices) {
     var pendingFit by mutableStateOf(true)
 
     private val imageMap = HashMap<TmxTileset, TilesetImage>()
+    private val layerImageMap = HashMap<TmxImageLayer, DecodedImageLayer>()
+    private val builtinTilesetImageCache = ConcurrentHashMap<String, TilesetImage>()
     private val history = ArrayList<HistoryEntry>()
     private var historyIndex = -1
     var historyRevision by mutableIntStateOf(0)
@@ -147,6 +174,7 @@ class EditorState(val services: EditorServices) {
     val redoLabel: String? get() { historyRevision; return history.getOrNull(historyIndex + 1)?.labelKey }
 
     fun image(tileset: TmxTileset): TilesetImage? = imageMap[tileset]
+    fun layerImage(layer: TmxImageLayer): DecodedImageLayer? = layerImageMap[layer]
 
     fun setStatus(key: String, vararg args: Any?, error: Boolean = false) {
         status = StatusMessage(key, args.toList(), error)
@@ -156,6 +184,21 @@ class EditorState(val services: EditorServices) {
         snapObjectsToGrid = enabled
         services.tilesetMemory.snapObjectsToGrid = enabled
         services.tilesetMemory.save()
+    }
+
+    fun updateAlwaysShowSelectedObjectName(enabled: Boolean) {
+        alwaysShowSelectedObjectName = enabled
+        services.tilesetMemory.alwaysShowSelectedObjectName = enabled
+        services.tilesetMemory.save()
+        bumpStructure()
+    }
+
+    fun updateObjectLabelFontSize(sizeSp: Float) {
+        val clamped = sizeSp.coerceIn(8f, 28f)
+        objectLabelFontSize = clamped
+        services.tilesetMemory.objectLabelFontSize = clamped
+        services.tilesetMemory.save()
+        bumpStructure()
     }
 
     fun activeMacroPreset(): MacroBrushPreset? {
@@ -194,6 +237,8 @@ class EditorState(val services: EditorServices) {
     fun loadDocument(document: LoadedDocument) {
         imageMap.clear()
         imageMap.putAll(document.images)
+        layerImageMap.clear()
+        layerImageMap.putAll(document.layerImages)
         map = document.map
         file = document.file
         fileName = document.name
@@ -203,6 +248,7 @@ class EditorState(val services: EditorServices) {
         historyRevision++
         strokePatches.clear()
         selectedObjectId = -1
+        lastPickedCandidates = emptyList()
         val rememberedKey = services.tilesetMemory.lastActiveTilesetKey
         activeTilesetIndex = rememberedKey?.let { key ->
             document.map.tilesets.indexOfFirst { services.tilesetMemory.tilesetKey(it) == key }.takeIf { it >= 0 }
@@ -217,6 +263,7 @@ class EditorState(val services: EditorServices) {
 
     fun closeDocument() {
         imageMap.clear()
+        layerImageMap.clear()
         map = null
         file = null
         fileName = "untitled.tmx"
@@ -225,27 +272,29 @@ class EditorState(val services: EditorServices) {
         historyIndex = -1
         historyRevision++
         issues = emptyList()
+        selectedObjectId = -1
+        lastPickedCandidates = emptyList()
         bumpStructure()
         invalidateAllTiles()
     }
 
     suspend fun prepareNewMap(options: NewMapOptions): LoadedDocument = withContext(Dispatchers.IO) {
         val map = MapFactory.create(options, services.builtins)
-        LoadedDocument(map, null, "untitled.tmx", loadImages(map, null))
+        LoadedDocument(map, null, "untitled.tmx", loadImages(map, null), loadLayerImages(map, null))
     }
 
     suspend fun prepareOpen(file: File): LoadedDocument = withContext(Dispatchers.IO) {
         val bytes = file.readBytes()
         val directory = file.absoluteFile.parentFile
         val map = TmxParser.parse(bytes, services.imageLoader.resolver(directory))
-        LoadedDocument(map, file, file.name, loadImages(map, directory))
+        LoadedDocument(map, file, file.name, loadImages(map, directory), loadLayerImages(map, directory))
     }
 
     /** Opens map bytes that do not belong to a writable file (built-in maps, drafts). */
     suspend fun prepareOpenBytes(bytes: ByteArray, name: String, directory: File?, file: File? = null): LoadedDocument =
         withContext(Dispatchers.IO) {
             val map = TmxParser.parse(bytes, services.imageLoader.resolver(directory))
-            LoadedDocument(map, file, name, loadImages(map, directory))
+            LoadedDocument(map, file, name, loadImages(map, directory), loadLayerImages(map, directory))
         }
 
     private fun loadImages(map: TmxMap, directory: File?): Map<TmxTileset, TilesetImage> {
@@ -255,8 +304,65 @@ class EditorState(val services: EditorServices) {
     }
 
     private fun loadImage(tileset: TmxTileset, directory: File?): TilesetImage? {
+        val isBuiltinCandidate = tileset.embeddedPng == null &&
+            tileset.image.isNotEmpty() &&
+            services.builtins.isBuiltinImage(tileset.image)
+        val cacheKey = if (isBuiltinCandidate) {
+            "${basename(tileset.image).lowercase()}|${tileset.tileWidth}x${tileset.tileHeight}|${tileset.spacing}|${tileset.margin}|${tileset.imageTrans.orEmpty().lowercase()}"
+        } else null
+        if (cacheKey != null) {
+            builtinTilesetImageCache[cacheKey]?.let { cached ->
+                tileset.builtin = true
+                tileset.missing = false
+                tileset.syncGeometry(cached.raster.width, cached.raster.height)
+                return cached
+            }
+        }
         val raster = services.imageLoader.load(tileset, directory) ?: return null
-        return TilesetImage(raster, imageBitmapFromArgb(raster.width, raster.height, raster.pixels), averageColors(tileset, raster))
+        val loaded = TilesetImage(raster, imageBitmapFromArgb(raster.width, raster.height, raster.pixels), averageColors(tileset, raster))
+        if (cacheKey != null && tileset.builtin) {
+            builtinTilesetImageCache[cacheKey] = loaded
+        }
+        return loaded
+    }
+
+    private fun loadLayerImages(map: TmxMap, directory: File?): Map<TmxImageLayer, DecodedImageLayer> {
+        val result = HashMap<TmxImageLayer, DecodedImageLayer>()
+        for (leaf in map.allLeafLayers()) {
+            if (leaf is TmxImageLayer) {
+                loadImageLayer(leaf, directory)?.let { result[leaf] = it }
+            }
+        }
+        return result
+    }
+
+    private fun loadImageLayer(layer: TmxImageLayer, directory: File?): DecodedImageLayer? {
+        val bytes: ByteArray? = layer.embeddedPng?.let { embedded ->
+            runCatching { Base64.getMimeDecoder().decode(embedded.replace(Regex("\\s+"), "")) }.getOrNull()
+        } ?: layer.imageDataText?.takeIf { layer.imageDataEncoding.equals("base64", ignoreCase = true) }?.let { data ->
+            runCatching { Base64.getMimeDecoder().decode(data.replace(Regex("\\s+"), "")) }.getOrNull()
+        } ?: run {
+            val src = layer.imageSource.trim()
+            if (src.isEmpty()) return@run null
+            val normalized = src.replace('\\', '/')
+            val name = basename(normalized)
+            val candidates = buildList {
+                directory?.let { add(File(it, normalized)); add(File(it, name)) }
+                add(File(services.gameRoot, normalized))
+                add(File(services.gameRoot, "assets/$normalized"))
+            }
+            candidates.firstOrNull { it.isFile }?.let { f -> runCatching { f.readBytes() }.getOrNull() }
+                ?: services.assets.read(normalized)
+        }
+        val decoded = bytes?.let { decodeImageLayerBitmap(it, maxDimension = 2048, transHex = layer.imageTrans) }
+        if (decoded != null) {
+            layer.missing = false
+            if (layer.imageWidth <= 0) layer.imageWidth = decoded.sourceWidth
+            if (layer.imageHeight <= 0) layer.imageHeight = decoded.sourceHeight
+        } else if (layer.imageSource.isNotBlank() || layer.embeddedPng != null || layer.imageDataText != null) {
+            layer.missing = true
+        }
+        return decoded
     }
 
     fun serialize(optimizeEmbedded: Boolean = false): String {
@@ -405,6 +511,9 @@ class EditorState(val services: EditorServices) {
         if (activeObjectGroupIndex !in current.layers.indices || current.layers[activeObjectGroupIndex] !is TmxObjectGroup) {
             activeObjectGroupIndex = current.layers.indexOfFirst { it is TmxObjectGroup }
         }
+        if (activePanelLayerIndex !in current.layers.indices) {
+            activePanelLayerIndex = activeLayerIndex.takeIf { it >= 0 } ?: activeObjectGroupIndex
+        }
         if (activeTilesetIndex >= current.tilesets.size) activeTilesetIndex = max(0, current.tilesets.size - 1)
         if (selectedObject() == null) selectedObjectId = -1
     }
@@ -438,7 +547,16 @@ class EditorState(val services: EditorServices) {
     val activeLayer: TmxTileLayer? get() { structureRevision; return map?.layers?.getOrNull(activeLayerIndex) as? TmxTileLayer }
     val activeObjectGroup: TmxObjectGroup? get() { structureRevision; return map?.layers?.getOrNull(activeObjectGroupIndex) as? TmxObjectGroup }
 
-    fun selectedObject(): TmxObject? = activeObjectGroup?.objects?.firstOrNull { it.id == selectedObjectId }
+    fun selectedObject(): TmxObject? {
+        activeObjectGroup?.objects?.firstOrNull { it.id == selectedObjectId }?.let { return it }
+        val current = map ?: return null
+        for (leaf in current.allLeafLayers()) {
+            if (leaf is TmxObjectGroup) {
+                leaf.objects.firstOrNull { it.id == selectedObjectId }?.let { return it }
+            }
+        }
+        return null
+    }
 
     // ------------------------------------------------------------------ tiles
 
@@ -820,7 +938,12 @@ class EditorState(val services: EditorServices) {
     private fun insertLayer(item: TmxLayerItem, labelKey: String, position: Int) {
         val current = map ?: return
         current.layers.add(position, item)
-        if (item is TmxTileLayer) activeLayerIndex = position else activeObjectGroupIndex = position
+        activePanelLayerIndex = position
+        when (item) {
+            is TmxTileLayer -> activeLayerIndex = position
+            is TmxObjectGroup -> activeObjectGroupIndex = position
+            else -> Unit
+        }
         pushHistory(HistoryEntry(labelKey, undo = {
             current.layers.remove(item)
         }, redo = {
@@ -843,6 +966,96 @@ class EditorState(val services: EditorServices) {
         insertLayer(TmxObjectGroup(name.ifBlank { "Objects" }), "mapeditor.history.addGroup", current.layers.size)
     }
 
+    fun addImageLayer(name: String, sourcePath: String = "", bytes: ByteArray? = null) {
+        val current = map ?: return
+        val layer = TmxImageLayer(
+            name = name.ifBlank { "Image" },
+            imageSource = sourcePath,
+        )
+        if (bytes != null) {
+            val decoded = decodeImageLayerBitmap(bytes, maxDimension = 2048, transHex = layer.imageTrans)
+            if (decoded != null) {
+                layer.imageWidth = decoded.sourceWidth
+                layer.imageHeight = decoded.sourceHeight
+                layer.missing = false
+                layerImageMap[layer] = decoded
+            } else {
+                layer.missing = true
+            }
+        }
+        val position = current.layers.indexOfLast { it is TmxTileLayer || it is TmxImageLayer } + 1
+        insertLayer(layer, "mapeditor.history.addImageLayer", position)
+    }
+
+    fun attachImageLayerImage(index: Int, sourcePath: String, bytes: ByteArray) {
+        val current = map ?: return
+        val layer = current.layers.getOrNull(index) as? TmxImageLayer ?: return
+        val decoded = decodeImageLayerBitmap(bytes, maxDimension = 2048, transHex = layer.imageTrans)
+        if (decoded == null) {
+            setStatus("mapeditor.status.imageInvalid", error = true)
+            return
+        }
+        val beforeSource = layer.imageSource
+        val beforeW = layer.imageWidth
+        val beforeH = layer.imageHeight
+        val beforeMissing = layer.missing
+        val beforeImg = layerImageMap[layer]
+        fun applyState(src: String, w: Int, h: Int, missing: Boolean, img: DecodedImageLayer?) {
+            layer.imageSource = src
+            layer.imageWidth = w
+            layer.imageHeight = h
+            layer.missing = missing
+            if (img == null) layerImageMap.remove(layer) else layerImageMap[layer] = img
+        }
+        applyState(sourcePath, decoded.sourceWidth, decoded.sourceHeight, false, decoded)
+        pushHistory(
+            HistoryEntry(
+                labelKey = "mapeditor.history.attachImage",
+                undo = { applyState(beforeSource, beforeW, beforeH, beforeMissing, beforeImg) },
+                redo = { applyState(sourcePath, decoded.sourceWidth, decoded.sourceHeight, false, decoded) },
+            ),
+        )
+        bumpStructure()
+        invalidateAllTiles()
+    }
+
+    fun setImageLayerOffset(index: Int, offsetX: Double, offsetY: Double) {
+        val layer = map?.layers?.getOrNull(index) as? TmxImageLayer ?: return
+        val beforeX = layer.offsetX
+        val beforeY = layer.offsetY
+        if (beforeX == offsetX && beforeY == offsetY) return
+        layer.offsetX = offsetX
+        layer.offsetY = offsetY
+        pushHistory(
+            HistoryEntry(
+                labelKey = "mapeditor.history.editImageLayer",
+                undo = { layer.offsetX = beforeX; layer.offsetY = beforeY },
+                redo = { layer.offsetX = offsetX; layer.offsetY = offsetY },
+                mergeKey = "img-offset-${System.identityHashCode(layer)}",
+            ),
+        )
+        bumpStructure()
+        invalidateAllTiles()
+    }
+
+    fun setImageLayerRepeat(index: Int, repeatX: Boolean, repeatY: Boolean) {
+        val layer = map?.layers?.getOrNull(index) as? TmxImageLayer ?: return
+        val beforeX = layer.repeatX
+        val beforeY = layer.repeatY
+        if (beforeX == repeatX && beforeY == repeatY) return
+        layer.repeatX = repeatX
+        layer.repeatY = repeatY
+        pushHistory(
+            HistoryEntry(
+                labelKey = "mapeditor.history.editImageLayer",
+                undo = { layer.repeatX = beforeX; layer.repeatY = beforeY },
+                redo = { layer.repeatX = repeatX; layer.repeatY = repeatY },
+            ),
+        )
+        bumpStructure()
+        invalidateAllTiles()
+    }
+
     fun removeLayer(index: Int) {
         val current = map ?: return
         val item = current.layers.getOrNull(index) ?: return
@@ -862,12 +1075,14 @@ class EditorState(val services: EditorServices) {
         if (index !in current.layers.indices || target !in current.layers.indices) return
         val activeTile = current.layers.getOrNull(activeLayerIndex)
         val activeGroup = current.layers.getOrNull(activeObjectGroupIndex)
+        val activePanel = current.layers.getOrNull(activePanelLayerIndex)
         fun swap() {
             java.util.Collections.swap(current.layers, index, target)
         }
         swap()
         activeLayerIndex = current.layers.indexOf(activeTile)
         activeObjectGroupIndex = current.layers.indexOf(activeGroup)
+        activePanelLayerIndex = current.layers.indexOf(activePanel)
         pushHistory(HistoryEntry("mapeditor.history.moveLayer", undo = { swap() }, redo = { swap() }))
         clampSelection()
         bumpStructure()
@@ -944,10 +1159,13 @@ class EditorState(val services: EditorServices) {
         revalidate()
     }
 
-    /** Records an interactive move/resize that already changed [obj] live. */
+    /** Records an interactive move/resize/vertex edit that already changed [obj] live. */
     fun commitObjectDrag(obj: TmxObject, before: TmxObject, labelKey: String) {
         val after = obj.copy()
-        if (before.x == after.x && before.y == after.y && before.width == after.width && before.height == after.height) return
+        if (before.x == after.x && before.y == after.y &&
+            before.width == after.width && before.height == after.height &&
+            before.polygon == after.polygon && before.polyline == after.polyline
+        ) return
         pushHistory(HistoryEntry(labelKey, { obj.assign(before) }, { obj.assign(after) }))
         bumpStructure()
         revalidate()
@@ -957,36 +1175,244 @@ class EditorState(val services: EditorServices) {
         bumpStructure()
     }
 
-    /** Hit-tests visible object groups from the top; returns group index and object. */
-    fun objectAt(worldX: Double, worldY: Double, tolerance: Double): Pair<Int, TmxObject>? {
-        val current = map ?: return null
-        if (!showObjects) return null
-        for (index in current.layers.indices.reversed()) {
-            val group = current.layers[index] as? TmxObjectGroup ?: continue
-            if (!group.visible || group.opacity <= 0f) continue
-            for (obj in group.objects.asReversed()) {
+    private data class ObjectHitCandidate(
+        val groupIndex: Int,
+        val obj: TmxObject,
+        val exactHit: Boolean,
+        val area: Double,
+        val zOrder: Int,
+    )
+
+    /**
+     * Returns ALL visible objects hitting `(worldX, worldY)` sorted by exact interior hit first,
+     * smallest area (innermost nested object) first, then top-most z-order.
+     */
+    fun objectsAt(
+        worldX: Double,
+        worldY: Double,
+        tolerance: Double,
+    ): List<Pair<Int, TmxObject>> {
+        val current = map ?: return emptyList()
+        if (!showObjects) return emptyList()
+        val candidates = ArrayList<ObjectHitCandidate>()
+        var zOrder = 0
+        for (resolved in current.resolvedLayers()) {
+            val group = resolved.item as? TmxObjectGroup ?: continue
+            if (!resolved.visible || resolved.opacity <= 0f) continue
+            val gx = resolved.offsetX
+            val gy = resolved.offsetY
+            for (obj in group.objects) {
+                val order = zOrder++
                 if (!obj.visible) continue
-                val (x, y, w, h) = objectBounds(obj)
-                val pad = if (w <= 0.0 || h <= 0.0) tolerance * 2 else tolerance
-                if (worldX >= x - pad && worldX <= x + max(w, 0.0) + pad && worldY >= y - pad && worldY <= y + max(h, 0.0) + pad) {
-                    return index to obj
-                }
+                val hit = hitTestObject(obj, worldX - gx, worldY - gy, tolerance) ?: continue
+                candidates += ObjectHitCandidate(
+                    groupIndex = resolved.topLevelIndex,
+                    obj = obj,
+                    exactHit = hit.first,
+                    area = hit.second,
+                    zOrder = order,
+                )
             }
         }
-        return null
+        if (candidates.isEmpty()) return emptyList()
+        candidates.sortWith(
+            compareByDescending<ObjectHitCandidate> { it.exactHit }
+                .thenBy { it.area }
+                .thenByDescending { it.zOrder },
+        )
+        return candidates.map { it.groupIndex to it.obj }
     }
 
-    /** Object bounds in world pixels; gid objects (tile objects) anchor at their bottom-left. */
+    /**
+     * Hit-tests all visible object groups (including inside `<group>` layers).
+     * Prefers exact interior hits and smallest area (innermost nested object) over enclosing areas,
+     * breaking ties by top-most z-order. When [cycleFromSelected] is true and multiple objects
+     * overlap at the point, advances to the next candidate beneath the current selection.
+     */
+    fun objectAt(
+        worldX: Double,
+        worldY: Double,
+        tolerance: Double,
+        cycleFromSelected: Boolean = false,
+    ): Pair<Int, TmxObject>? {
+        val candidates = objectsAt(worldX, worldY, tolerance)
+        if (candidates.isEmpty()) return null
+        if (cycleFromSelected && candidates.size > 1 && selectedObjectId >= 0) {
+            val currentIdx = candidates.indexOfFirst { it.second.id == selectedObjectId }
+            if (currentIdx >= 0) {
+                return candidates[(currentIdx + 1) % candidates.size]
+            }
+        }
+        return candidates.first()
+    }
+
+    /**
+     * Returns all objects overlapping the current selection (using the clicked stack if the selected
+     * object belongs to it, otherwise probing the selected object's center) so users can switch
+     * easily between multiple objects stacked on the same tile.
+     */
+    fun overlappingObjectsForSelection(): List<Pair<Int, TmxObject>> {
+        val current = map ?: return emptyList()
+        val selected = selectedObject() ?: return emptyList()
+        val byId = HashMap<Int, Pair<Int, TmxObject>>()
+        for (resolved in current.resolvedLayers()) {
+            val group = resolved.item as? TmxObjectGroup ?: continue
+            if (!resolved.visible || resolved.opacity <= 0f) continue
+            for (obj in group.objects) {
+                if (obj.visible) byId[obj.id] = resolved.topLevelIndex to obj
+            }
+        }
+        val fromClick = lastPickedCandidates.mapNotNull { (_, id) -> byId[id] }
+        if (fromClick.size > 1 && fromClick.any { it.second.id == selected.id }) {
+            return fromClick
+        }
+        val bounds = objectBounds(selected)
+        val cx = bounds[0] + bounds[2] * 0.5
+        val cy = bounds[1] + bounds[3] * 0.5
+        val probed = objectsAt(cx, cy, 2.0)
+        if (probed.size > 1) return probed
+        return listOf(activeObjectGroupIndex to selected)
+    }
+
+    /** Returns `(exactHit, area)` if `(worldX, worldY)` hits [obj], or `null` otherwise. */
+    private fun hitTestObject(obj: TmxObject, worldX: Double, worldY: Double, tolerance: Double): Pair<Boolean, Double>? {
+        val dx = worldX - obj.x
+        val dy = worldY - obj.y
+        val rot = obj.rotation ?: 0.0
+        val lx: Double
+        val ly: Double
+        if (abs(rot) > 1e-6) {
+            val rad = -Math.toRadians(rot)
+            val c = cos(rad)
+            val s = sin(rad)
+            lx = dx * c - dy * s
+            ly = dx * s + dy * c
+        } else {
+            lx = dx
+            ly = dy
+        }
+        val poly = obj.polygon
+        if (poly != null && poly.isNotEmpty()) {
+            val inside = poly.size >= 3 && pointInPolygon(lx, ly, poly)
+            val nearEdge = !inside && distanceToPath(lx, ly, poly, closed = true) <= tolerance * 1.6
+            if (!inside && !nearEdge) return null
+            val area = polygonArea(poly).takeIf { it > 1.0 } ?: bboxArea(poly)
+            return inside to area
+        }
+        val line = obj.polyline
+        if (line != null && line.isNotEmpty()) {
+            val dist = distanceToPath(lx, ly, line, closed = false)
+            if (dist > tolerance * 2.0) return null
+            return (dist <= tolerance) to 0.0
+        }
+        val current = map
+        if (obj.gid != null) {
+            val w = if (obj.width > 0.0) obj.width else (current?.tileWidth?.toDouble() ?: 20.0)
+            val h = if (obj.height > 0.0) obj.height else (current?.tileHeight?.toDouble() ?: 20.0)
+            val inside = lx >= 0.0 && lx <= w && ly >= -h && ly <= 0.0
+            val padded = lx >= -tolerance && lx <= w + tolerance && ly >= -h - tolerance && ly <= tolerance
+            return if (padded) inside to (w * h) else null
+        }
+        if (obj.point || (obj.width <= 0.0 && obj.height <= 0.0)) {
+            val dist = hypot(lx, ly)
+            val maxDist = max(tolerance * 2.5, 4.0)
+            return if (dist <= maxDist) (dist <= max(tolerance * 1.5, 2.5)) to 0.0 else null
+        }
+        val w = obj.width
+        val h = obj.height
+        if (obj.ellipse) {
+            val rx = w / 2.0
+            val ry = h / 2.0
+            val cx = lx - rx
+            val cy = ly - ry
+            val normInside = if (rx > 0.0 && ry > 0.0) (cx * cx) / (rx * rx) + (cy * cy) / (ry * ry) else Double.POSITIVE_INFINITY
+            val prx = rx + tolerance
+            val pry = ry + tolerance
+            val normPad = (cx * cx) / (prx * prx) + (cy * cy) / (pry * pry)
+            if (normPad > 1.0) return null
+            return (normInside <= 1.0) to (PI * rx * ry)
+        }
+        val inside = lx >= 0.0 && lx <= w && ly >= 0.0 && ly <= h
+        val padded = lx >= -tolerance && lx <= w + tolerance && ly >= -tolerance && ly <= h + tolerance
+        return if (padded) inside to (w * h) else null
+    }
+
+    /** Object axis-aligned world bounds `[x, y, width, height]`; handles polygons, polylines, gid, and rotation. */
     fun objectBounds(obj: TmxObject): DoubleArray {
+        val rot = obj.rotation ?: 0.0
+        val verts = obj.vertices()
+        if (verts != null && verts.isNotEmpty()) {
+            var minX = Double.POSITIVE_INFINITY
+            var minY = Double.POSITIVE_INFINITY
+            var maxX = Double.NEGATIVE_INFINITY
+            var maxY = Double.NEGATIVE_INFINITY
+            val rad = Math.toRadians(rot)
+            val c = cos(rad)
+            val s = sin(rad)
+            for (pt in verts) {
+                val rx = if (abs(rot) > 1e-6) pt.x * c - pt.y * s else pt.x
+                val ry = if (abs(rot) > 1e-6) pt.x * s + pt.y * c else pt.y
+                if (rx < minX) minX = rx
+                if (ry < minY) minY = ry
+                if (rx > maxX) maxX = rx
+                if (ry > maxY) maxY = ry
+            }
+            return doubleArrayOf(obj.x + minX, obj.y + minY, max(0.0, maxX - minX), max(0.0, maxY - minY))
+        }
         val current = map
         var width = obj.width
         var height = obj.height
+        val localTop: Double
         if (obj.gid != null && current != null) {
             if (width == 0.0) width = current.tileWidth.toDouble()
             if (height == 0.0) height = current.tileHeight.toDouble()
-            return doubleArrayOf(obj.x, obj.y - height, width, height)
+            localTop = -height
+        } else {
+            localTop = 0.0
         }
-        return doubleArrayOf(obj.x, obj.y, width, height)
+        if (abs(rot) <= 1e-6 || (width <= 0.0 && height <= 0.0)) {
+            return doubleArrayOf(obj.x, obj.y + localTop, width, height)
+        }
+        val rad = Math.toRadians(rot)
+        val c = cos(rad)
+        val s = sin(rad)
+        val cornersX = doubleArrayOf(0.0, width, width, 0.0)
+        val cornersY = doubleArrayOf(localTop, localTop, localTop + height, localTop + height)
+        var minX = Double.POSITIVE_INFINITY
+        var minY = Double.POSITIVE_INFINITY
+        var maxX = Double.NEGATIVE_INFINITY
+        var maxY = Double.NEGATIVE_INFINITY
+        for (i in 0..3) {
+            val rx = cornersX[i] * c - cornersY[i] * s
+            val ry = cornersX[i] * s + cornersY[i] * c
+            if (rx < minX) minX = rx
+            if (ry < minY) minY = ry
+            if (rx > maxX) maxX = rx
+            if (ry > maxY) maxY = ry
+        }
+        return doubleArrayOf(obj.x + minX, obj.y + minY, max(0.0, maxX - minX), max(0.0, maxY - minY))
+    }
+
+    /** Returns the vertex index of the selected polygon/polyline near `(worldX, worldY)`, or -1. */
+    fun polygonVertexAt(obj: TmxObject, worldX: Double, worldY: Double, tolerance: Double): Int {
+        val verts = obj.vertices() ?: return -1
+        val rot = obj.rotation ?: 0.0
+        val rad = Math.toRadians(rot)
+        val c = cos(rad)
+        val s = sin(rad)
+        var bestIdx = -1
+        var bestDist = tolerance
+        for (i in verts.indices) {
+            val pt = verts[i]
+            val wx = obj.x + if (abs(rot) > 1e-6) pt.x * c - pt.y * s else pt.x
+            val wy = obj.y + if (abs(rot) > 1e-6) pt.x * s + pt.y * c else pt.y
+            val d = hypot(worldX - wx, worldY - wy)
+            if (d <= bestDist) {
+                bestDist = d
+                bestIdx = i
+            }
+        }
+        return bestIdx
     }
 
     fun select(groupIndex: Int, id: Int) {
@@ -1138,6 +1564,16 @@ class EditorState(val services: EditorServices) {
         services.tilesetMemory.recordActiveTileset(current.tilesets[clamped])
     }
 
+    /** Steps the active tileset forward or backward with wrap-around when multiple tilesets exist. */
+    fun stepTileset(delta: Int) {
+        val current = map ?: return
+        val count = current.tilesets.size
+        if (count <= 1 || delta == 0) return
+        val currentIdx = activeTilesetIndex.coerceIn(0, count - 1)
+        val nextIdx = ((currentIdx + delta) % count + count) % count
+        selectTileset(nextIdx)
+    }
+
     /** Returns an existing built-in tileset matching [path], or adds & loads it into the current map. */
     fun ensureBuiltinTileset(path: String): TmxTileset? {
         val current = map ?: return null
@@ -1221,6 +1657,7 @@ class EditorState(val services: EditorServices) {
         current.tilesets += tileset
         activeTilesetIndex = current.tilesets.size - 1
         services.tilesetMemory.recordActiveTileset(tileset)
+        if (tsxFile.isFile) services.tilesetMemory.recordRecentTsx(tsxFile)
         pushHistory(HistoryEntry("mapeditor.history.importTileset", { current.tilesets.remove(tileset) }, {
             if (tileset !in current.tilesets) current.tilesets += tileset
         }))
@@ -1338,6 +1775,188 @@ class EditorState(val services: EditorServices) {
         revalidate()
     }
 
+    /** Imports an existing `.tsx` tileset file (from library, mods, or disk) into the current map. */
+    fun importTsxTileset(tsxFile: File, embedIntoMap: Boolean = true): Boolean {
+        val current = map ?: return false
+        val parsed = services.tilesetLibrary.loadTsxFile(tsxFile)
+        if (parsed == null) {
+            setStatus("mapeditor.status.tsxInvalid", tsxFile.name, error = true)
+            return false
+        }
+        val mapDir = file?.absoluteFile?.parentFile
+        val tileset = parsed.copyDefinition(firstGid = current.nextFreeFirstGid(), source = null)
+        val loaded = loadImage(tileset, mapDir)
+        if (loaded == null) {
+            setStatus("mapeditor.status.imageInvalid", error = true)
+            return false
+        }
+        if (!tileset.builtin) {
+            if (embedIntoMap) {
+                val pngBytes = services.tilesetLibrary.extractPngBytes(tileset, loaded.raster, mapDir)
+                if (pngBytes != null) {
+                    tileset.properties[TmxTileset.EMBEDDED_PNG] = Base64.getEncoder().encodeToString(pngBytes)
+                }
+                tileset.source = null
+            } else if (mapDir != null) {
+                val rel = runCatching { tsxFile.absoluteFile.relativeTo(mapDir).invariantSeparatorsPath }.getOrNull()
+                tileset.source = rel ?: tsxFile.name
+            }
+        }
+        imageMap[tileset] = loaded
+        current.tilesets += tileset
+        activeTilesetIndex = current.tilesets.size - 1
+        services.tilesetMemory.recordActiveTileset(tileset)
+        services.tilesetMemory.recordRecentTsx(tsxFile)
+        pushHistory(HistoryEntry("mapeditor.history.importTileset", { current.tilesets.remove(tileset) }, {
+            if (tileset !in current.tilesets) current.tilesets += tileset
+        }))
+        bumpStructure()
+        invalidateAllTiles()
+        revalidate()
+        setStatus("mapeditor.status.tilesetImported", tileset.name, tileset.tileCount)
+        return true
+    }
+
+    /** Converts an external `.tsx` tileset into a self-contained inline/embedded tileset. */
+    fun embedTileset(index: Int): Boolean {
+        val current = map ?: return false
+        val tileset = current.tilesets.getOrNull(index) ?: return false
+        val before = tileset.copyDefinition()
+        val raster = imageMap[tileset]?.raster
+        val mapDir = file?.absoluteFile?.parentFile
+        if (!tileset.builtin && tileset.embeddedPng == null) {
+            val png = services.tilesetLibrary.extractPngBytes(tileset, raster, mapDir)
+            if (png != null) {
+                tileset.properties[TmxTileset.EMBEDDED_PNG] = Base64.getEncoder().encodeToString(png)
+            }
+        }
+        tileset.source = null
+        val after = tileset.copyDefinition()
+        fun restore(snap: TmxTileset) {
+            tileset.source = snap.source
+            tileset.properties.clear(); tileset.properties.putAll(snap.properties)
+        }
+        pushHistory(HistoryEntry("mapeditor.history.embedTileset", { restore(before) }, { restore(after) }))
+        bumpStructure()
+        revalidate()
+        setStatus("mapeditor.status.tilesetEmbedded", tileset.name)
+        return true
+    }
+
+    /** Updates a tileset's editable metadata (name, tile size, spacing, margin, transparent color key). */
+    fun updateTilesetMetadata(
+        index: Int,
+        name: String,
+        tileWidth: Int,
+        tileHeight: Int,
+        spacing: Int,
+        margin: Int,
+        imageTrans: String?,
+    ) {
+        val current = map ?: return
+        val tileset = current.tilesets.getOrNull(index) ?: return
+        val cleanName = name.trim().ifBlank { tileset.name }
+        val tw = tileWidth.coerceIn(1, 512)
+        val th = tileHeight.coerceIn(1, 512)
+        val sp = spacing.coerceIn(0, 64)
+        val mg = margin.coerceIn(0, 64)
+        val trans = imageTrans?.trim()?.removePrefix("#")?.takeIf { it.length == 6 }
+        val before = tileset.copyDefinition()
+        val beforeImg = imageMap[tileset]
+        val changedMeta = cleanName != before.name || tw != before.tileWidth || th != before.tileHeight ||
+            sp != before.spacing || mg != before.margin || trans != before.imageTrans
+        if (!changedMeta) return
+        tileset.name = cleanName
+        tileset.tileWidth = tw
+        tileset.tileHeight = th
+        tileset.spacing = sp
+        tileset.margin = mg
+        tileset.imageTrans = trans
+        if (tileset.source != null) tileset.source = null
+        val mapDir = file?.absoluteFile?.parentFile
+        val reloaded = loadImage(tileset, mapDir) ?: beforeImg?.also {
+            tileset.syncGeometry(it.raster.width, it.raster.height)
+        }?.let { TilesetImage(it.raster, it.bitmap, averageColors(tileset, it.raster)) }
+        if (reloaded != null) imageMap[tileset] = reloaded
+        val after = tileset.copyDefinition()
+        val afterImg = imageMap[tileset]
+        fun applySnap(snap: TmxTileset, img: TilesetImage?) {
+            tileset.name = snap.name; tileset.source = snap.source
+            tileset.tileWidth = snap.tileWidth; tileset.tileHeight = snap.tileHeight
+            tileset.spacing = snap.spacing; tileset.margin = snap.margin
+            tileset.imageTrans = snap.imageTrans
+            tileset.columns = snap.columns; tileset.tileCount = snap.tileCount
+            tileset.imageWidth = snap.imageWidth; tileset.imageHeight = snap.imageHeight
+            if (img != null) imageMap[tileset] = img
+        }
+        pushHistory(HistoryEntry("mapeditor.history.editTileset", { applySnap(before, beforeImg) }, { applySnap(after, afterImg) }))
+        bumpStructure()
+        invalidateAllTiles()
+        revalidate()
+    }
+
+    /** Saves any tileset (including inline/embedded tilesets) to the personal quick-open library. */
+    fun saveTilesetToLibrary(index: Int, preferredName: String? = null): File? {
+        val current = map ?: return null
+        val tileset = current.tilesets.getOrNull(index) ?: return null
+        val mapDir = file?.absoluteFile?.parentFile
+        val saved = runCatching {
+            services.tilesetLibrary.saveToLibrary(tileset, imageMap[tileset]?.raster, mapDir, preferredName)
+        }.getOrNull() ?: return null
+        services.tilesetMemory.recordRecentTsx(saved)
+        setStatus("mapeditor.status.tilesetSavedLibrary", saved.nameWithoutExtension)
+        return saved
+    }
+
+    /** Exports any tileset (including inline/embedded tilesets) as a `.tsx` file (and companion `.png`). */
+    fun exportTilesetTsx(index: Int, targetFile: File, includeEmbeddedPng: Boolean = false): Pair<File, File?>? {
+        val current = map ?: return null
+        val tileset = current.tilesets.getOrNull(index) ?: return null
+        val mapDir = file?.absoluteFile?.parentFile
+        val exported = runCatching {
+            services.tilesetLibrary.exportTsxPackage(
+                tileset = tileset,
+                targetTsxFile = targetFile,
+                raster = imageMap[tileset]?.raster,
+                mapDirectory = mapDir,
+                includeEmbeddedPng = includeEmbeddedPng,
+            )
+        }.getOrNull() ?: return null
+        services.tilesetMemory.recordRecentTsx(exported.first)
+        setStatus("mapeditor.status.tilesetExported", exported.first.name)
+        return exported
+    }
+
+    fun extractTilesetPngBytes(index: Int): ByteArray? {
+        val current = map ?: return null
+        val tileset = current.tilesets.getOrNull(index) ?: return null
+        return services.tilesetLibrary.extractPngBytes(tileset, imageMap[tileset]?.raster, file?.absoluteFile?.parentFile)
+    }
+
+    /** Removes all tilesets that have zero references across all layers and objects. */
+    fun removeUnusedTilesets(): Int {
+        val current = map ?: return 0
+        val usage = TmxOptimizer.analyzeUsage(current)
+        val unused = usage.filter { it.referencedGids == 0 }.map { current.tilesets[it.tilesetIndex] }
+        if (unused.isEmpty() || unused.size == current.tilesets.size) return 0
+        val snapshot = ArrayList(current.tilesets)
+        current.tilesets.removeAll(unused.toSet())
+        val after = ArrayList(current.tilesets)
+        clampSelection()
+        pushHistory(
+            HistoryEntry(
+                labelKey = "mapeditor.history.removeTileset",
+                undo = { current.tilesets.clear(); current.tilesets.addAll(snapshot) },
+                redo = { current.tilesets.clear(); current.tilesets.addAll(after) },
+            ),
+        )
+        bumpStructure()
+        invalidateAllTiles()
+        revalidate()
+        setStatus("mapeditor.status.unusedTilesetsRemoved", unused.size)
+        return unused.size
+    }
+
     fun removeTileset(index: Int) {
         val current = map ?: return
         val tileset = current.tilesets.getOrNull(index) ?: return
@@ -1358,9 +1977,10 @@ class EditorState(val services: EditorServices) {
     private fun isTilesetUsed(map: TmxMap, tileset: TmxTileset): Boolean {
         val last = map.tilesets.filter { it.firstGid > tileset.firstGid }.minOfOrNull { it.firstGid } ?: Int.MAX_VALUE
         fun inRange(gid: Int): Boolean { val raw = rawGid(gid); return raw >= tileset.firstGid && raw < last }
-        for (item in map.layers) when (item) {
+        for (item in map.allLeafLayers()) when (item) {
             is TmxTileLayer -> if (item.data.any(::inRange)) return true
             is TmxObjectGroup -> if (item.objects.any { it.gid?.let(::inRange) == true }) return true
+            is TmxImageLayer, is TmxGroupLayer -> Unit
         }
         return false
     }
@@ -1374,7 +1994,7 @@ class EditorState(val services: EditorServices) {
         val oldWidth = current.width
         val oldHeight = current.height
         if (width == oldWidth && height == oldHeight) return
-        val snapshots = current.layers.filterIsInstance<TmxTileLayer>().map { it to it.data }
+        val snapshots = current.allLeafLayers().filterIsInstance<TmxTileLayer>().map { it to it.data }
         fun apply(w: Int, h: Int, resize: Boolean) {
             current.width = w
             current.height = h
@@ -1412,11 +2032,11 @@ class EditorState(val services: EditorServices) {
 
     private fun runWholeMapTransform(labelKey: String, transform: (TmxMap) -> Unit) {
         val current = map ?: return
-        val beforeLayers = current.layers.filterIsInstance<TmxTileLayer>().map { it to it.data.copyOf() }
-        val beforeObjects = current.layers.filterIsInstance<TmxObjectGroup>().map { grp -> grp to grp.objects.map { it.copy() } }
+        val beforeLayers = current.allLeafLayers().filterIsInstance<TmxTileLayer>().map { it to it.data.copyOf() }
+        val beforeObjects = current.allLeafLayers().filterIsInstance<TmxObjectGroup>().map { grp -> grp to grp.objects.map { it.copy() } }
         transform(current)
-        val afterLayers = current.layers.filterIsInstance<TmxTileLayer>().map { it to it.data.copyOf() }
-        val afterObjects = current.layers.filterIsInstance<TmxObjectGroup>().map { grp -> grp to grp.objects.map { it.copy() } }
+        val afterLayers = current.allLeafLayers().filterIsInstance<TmxTileLayer>().map { it to it.data.copyOf() }
+        val afterObjects = current.allLeafLayers().filterIsInstance<TmxObjectGroup>().map { grp -> grp to grp.objects.map { it.copy() } }
         fun restore(
             layers: List<Pair<TmxTileLayer, IntArray>>,
             objects: List<Pair<TmxObjectGroup, List<TmxObject>>>,
@@ -1444,9 +2064,16 @@ class EditorState(val services: EditorServices) {
                 }
             }
             val mapPxW = current.pixelWidth.toDouble()
-            for (grp in current.layers.filterIsInstance<TmxObjectGroup>()) {
+            for (grp in current.allLeafLayers().filterIsInstance<TmxObjectGroup>()) {
                 for (obj in grp.objects) {
-                    obj.x = (mapPxW - obj.width - obj.x).coerceIn(0.0, max(0.0, mapPxW - obj.width))
+                    val verts = obj.vertices()
+                    if (verts != null) {
+                        obj.x = mapPxW - obj.x
+                        for (i in verts.indices) verts[i] = TmxPoint(-verts[i].x, verts[i].y)
+                    } else {
+                        obj.x = (mapPxW - obj.width - obj.x).coerceIn(0.0, max(0.0, mapPxW - obj.width))
+                    }
+                    obj.rotation?.let { obj.rotation = -it }
                 }
             }
         }
@@ -1464,9 +2091,19 @@ class EditorState(val services: EditorServices) {
                 }
             }
             val mapPxH = current.pixelHeight.toDouble()
-            for (grp in current.layers.filterIsInstance<TmxObjectGroup>()) {
+            for (grp in current.allLeafLayers().filterIsInstance<TmxObjectGroup>()) {
                 for (obj in grp.objects) {
-                    obj.y = (mapPxH - obj.height - obj.y).coerceIn(0.0, max(0.0, mapPxH - obj.height))
+                    val verts = obj.vertices()
+                    if (verts != null) {
+                        obj.y = mapPxH - obj.y
+                        for (i in verts.indices) verts[i] = TmxPoint(verts[i].x, -verts[i].y)
+                    } else if (obj.gid != null) {
+                        val h = if (obj.height > 0.0) obj.height else current.tileHeight.toDouble()
+                        obj.y = (mapPxH - obj.y + h).coerceIn(h, mapPxH)
+                    } else {
+                        obj.y = (mapPxH - obj.height - obj.y).coerceIn(0.0, max(0.0, mapPxH - obj.height))
+                    }
+                    obj.rotation?.let { obj.rotation = 180.0 - it }
                 }
             }
         }
@@ -1485,10 +2122,22 @@ class EditorState(val services: EditorServices) {
             }
             val mapPxW = current.pixelWidth.toDouble()
             val mapPxH = current.pixelHeight.toDouble()
-            for (grp in current.layers.filterIsInstance<TmxObjectGroup>()) {
+            for (grp in current.allLeafLayers().filterIsInstance<TmxObjectGroup>()) {
                 for (obj in grp.objects) {
-                    obj.x = (mapPxW - obj.width - obj.x).coerceIn(0.0, max(0.0, mapPxW - obj.width))
-                    obj.y = (mapPxH - obj.height - obj.y).coerceIn(0.0, max(0.0, mapPxH - obj.height))
+                    val verts = obj.vertices()
+                    if (verts != null) {
+                        obj.x = mapPxW - obj.x
+                        obj.y = mapPxH - obj.y
+                        for (i in verts.indices) verts[i] = TmxPoint(-verts[i].x, -verts[i].y)
+                    } else if (obj.gid != null) {
+                        val h = if (obj.height > 0.0) obj.height else current.tileHeight.toDouble()
+                        obj.x = (mapPxW - obj.width - obj.x).coerceIn(0.0, max(0.0, mapPxW - obj.width))
+                        obj.y = (mapPxH - obj.y + h).coerceIn(h, mapPxH)
+                    } else {
+                        obj.x = (mapPxW - obj.width - obj.x).coerceIn(0.0, max(0.0, mapPxW - obj.width))
+                        obj.y = (mapPxH - obj.height - obj.y).coerceIn(0.0, max(0.0, mapPxH - obj.height))
+                    }
+                    obj.rotation?.let { obj.rotation = (it + 180.0) % 360.0 }
                 }
             }
         }
@@ -1656,10 +2305,11 @@ class EditorState(val services: EditorServices) {
     fun focusIssue(issue: ValidationIssue) {
         val current = map ?: return
         issue.layerIndex?.let { index ->
+            activePanelLayerIndex = index
             when (current.layers.getOrNull(index)) {
                 is TmxTileLayer -> activeLayerIndex = index
                 is TmxObjectGroup -> activeObjectGroupIndex = index
-                null -> Unit
+                is TmxImageLayer, is TmxGroupLayer, null -> Unit
             }
         }
         issue.objectId?.let { id ->
@@ -1707,6 +2357,69 @@ class EditorState(val services: EditorServices) {
         }
 
         private fun sanitizeFileName(text: String): String = text.replace(Regex("[^A-Za-z0-9_.-]+"), "_").trim('_').ifBlank { "custom" }
+
+        private fun pointInPolygon(px: Double, py: Double, points: List<TmxPoint>): Boolean {
+            var inside = false
+            var j = points.lastIndex
+            for (i in points.indices) {
+                val xi = points[i].x
+                val yi = points[i].y
+                val xj = points[j].x
+                val yj = points[j].y
+                val intersects = ((yi > py) != (yj > py)) &&
+                    (px < (xj - xi) * (py - yi) / ((yj - yi).takeIf { abs(it) > 1e-12 } ?: 1e-12) + xi)
+                if (intersects) inside = !inside
+                j = i
+            }
+            return inside
+        }
+
+        private fun distanceToPath(px: Double, py: Double, points: List<TmxPoint>, closed: Boolean): Double {
+            if (points.size == 1) return hypot(px - points[0].x, py - points[0].y)
+            var minDist = Double.POSITIVE_INFINITY
+            val count = if (closed) points.size else points.size - 1
+            for (i in 0 until count) {
+                val a = points[i]
+                val b = points[(i + 1) % points.size]
+                val d = distanceToSegment(px, py, a.x, a.y, b.x, b.y)
+                if (d < minDist) minDist = d
+            }
+            return minDist
+        }
+
+        private fun distanceToSegment(px: Double, py: Double, ax: Double, ay: Double, bx: Double, by: Double): Double {
+            val dx = bx - ax
+            val dy = by - ay
+            val lenSq = dx * dx + dy * dy
+            if (lenSq <= 1e-12) return hypot(px - ax, py - ay)
+            val t = (((px - ax) * dx + (py - ay) * dy) / lenSq).coerceIn(0.0, 1.0)
+            return hypot(px - (ax + t * dx), py - (ay + t * dy))
+        }
+
+        private fun polygonArea(points: List<TmxPoint>): Double {
+            if (points.size < 3) return 0.0
+            var sum = 0.0
+            var j = points.lastIndex
+            for (i in points.indices) {
+                sum += (points[j].x + points[i].x) * (points[j].y - points[i].y)
+                j = i
+            }
+            return abs(sum) * 0.5
+        }
+
+        private fun bboxArea(points: List<TmxPoint>): Double {
+            var minX = Double.POSITIVE_INFINITY
+            var minY = Double.POSITIVE_INFINITY
+            var maxX = Double.NEGATIVE_INFINITY
+            var maxY = Double.NEGATIVE_INFINITY
+            for (pt in points) {
+                if (pt.x < minX) minX = pt.x
+                if (pt.y < minY) minY = pt.y
+                if (pt.x > maxX) maxX = pt.x
+                if (pt.y > maxY) maxY = pt.y
+            }
+            return max(0.0, maxX - minX) * max(0.0, maxY - minY)
+        }
 
         fun describeError(failure: Throwable): Pair<String, List<Any?>> = when (failure) {
             is TmxFormatException -> failure.key to failure.args.toList()

@@ -36,11 +36,13 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -50,6 +52,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isAltPressed as isPointerAltPressed
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.isShiftPressed as isPointerShiftPressed
@@ -58,7 +61,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -75,16 +81,23 @@ import io.github.rwpp.mapeditor.game.ShapeKind
 import io.github.rwpp.mapeditor.game.SymmetryMode
 import io.github.rwpp.mapeditor.game.SymmetryOps
 import io.github.rwpp.mapeditor.platform.imageBitmapFromArgb
+import io.github.rwpp.mapeditor.tmx.FLIP_D
+import io.github.rwpp.mapeditor.tmx.FLIP_H
+import io.github.rwpp.mapeditor.tmx.FLIP_V
 import io.github.rwpp.mapeditor.tmx.TmxObject
 import io.github.rwpp.mapeditor.tmx.TmxObjectGroup
+import io.github.rwpp.mapeditor.tmx.TmxPoint
 import io.github.rwpp.mapeditor.tmx.rawGid
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.sin
 
-private enum class DragMode { NONE, PAN, PINCH, PAINT, AUTOTILE, ERASE, RECT, PICK_RECT, OBJECT_MOVE, OBJECT_RESIZE, OBJECT_CREATE }
+private enum class DragMode { NONE, PAN, PINCH, PAINT, AUTOTILE, ERASE, RECT, PICK_RECT, OBJECT_MOVE, OBJECT_RESIZE, OBJECT_VERTEX, OBJECT_CREATE }
 
 private class CanvasInteraction {
     var mode = DragMode.NONE
@@ -99,6 +112,7 @@ private class CanvasInteraction {
     var lastTileY = Int.MIN_VALUE
     var target: TmxObject? = null
     var targetBefore: TmxObject? = null
+    var vertexIndex = -1
     var spaceDown = false
 }
 
@@ -114,16 +128,25 @@ fun MapCanvas(state: EditorState, actions: EditorActions, modifier: Modifier = M
     val overview = remember(state) { MapOverview(state) }
     val interaction = remember { CanvasInteraction() }
     val focusRequester = remember { FocusRequester() }
-    val textMeasurer = rememberTextMeasurer(64)
+    val textMeasurer = rememberTextMeasurer(512)
     var hoverX by remember { mutableStateOf(Float.NaN) }
     var hoverY by remember { mutableStateOf(Float.NaN) }
     var dragPreview by remember { mutableIntStateOf(0) }
     var frameTick by remember { mutableIntStateOf(0) }
-    val unitBitmaps = remember(state) { HashMap<String, ImageBitmap?>() }
+    val unitIconCache = remember(state) { UnitIconCache() }
+    val objectRenderCache = remember(state) { ObjectRenderCache() }
+    val labelLayoutCache = remember(state) { LabelLayoutCache() }
 
     LaunchedEffect(renderer) {
+        var wasZooming = false
         while (true) {
-            withFrameMillis { if (renderer.pending) frameTick++ }
+            withFrameMillis {
+                val zoomingNow = renderer.isActivelyZooming
+                if (renderer.pending || (wasZooming && !zoomingNow)) {
+                    frameTick++
+                }
+                wasZooming = zoomingNow
+            }
         }
     }
     LaunchedEffect(Unit) { runCatching { focusRequester.requestFocus() } }
@@ -231,25 +254,47 @@ fun MapCanvas(state: EditorState, actions: EditorActions, modifier: Modifier = M
             Tool.OBJECT -> {
                 val (wx, wy) = worldOf(x, y)
                 val selected = state.selectedObject()
-                if (selected != null) {
-                    val (ox, oy, ow, oh) = state.objectBounds(selected)
-                    val handle = 8.0 / state.zoom
-                    if (selected.gid == null && !selected.point && abs(wx - (ox + ow)) <= handle && abs(wy - (oy + oh)) <= handle) {
-                        interaction.mode = DragMode.OBJECT_RESIZE
-                        interaction.target = selected
-                        interaction.targetBefore = selected.copy()
-                        return
+                if (selected != null && state.createObjectType == null) {
+                    val handle = 9.0 / state.zoom
+                    if (selected.hasVertices) {
+                        val vIdx = state.polygonVertexAt(selected, wx, wy, handle)
+                        if (vIdx >= 0) {
+                            interaction.mode = DragMode.OBJECT_VERTEX
+                            interaction.target = selected
+                            interaction.targetBefore = selected.copy()
+                            interaction.vertexIndex = vIdx
+                            return
+                        }
+                    } else if (selected.gid == null && !selected.point) {
+                        val (ox, oy, ow, oh) = state.objectBounds(selected)
+                        if (abs(wx - (ox + ow)) <= handle && abs(wy - (oy + oh)) <= handle) {
+                            interaction.mode = DragMode.OBJECT_RESIZE
+                            interaction.target = selected
+                            interaction.targetBefore = selected.copy()
+                            return
+                        }
                     }
                 }
-                val hit = state.objectAt(wx, wy, 3.0 / state.zoom)
+                val hits = state.objectsAt(wx, wy, 3.0 / state.zoom)
+                val hit = if (hits.isEmpty()) {
+                    null
+                } else if (altHeld && hits.size > 1 && state.selectedObjectId >= 0) {
+                    val idx = hits.indexOfFirst { it.second.id == state.selectedObjectId }
+                    if (idx >= 0) hits[(idx + 1) % hits.size] else hits.first()
+                } else {
+                    hits.first()
+                }
                 if (hit != null && state.createObjectType == null) {
+                    state.lastPickedCandidates = hits.map { it.first to it.second.id }
                     state.select(hit.first, hit.second.id)
                     interaction.mode = DragMode.OBJECT_MOVE
                     interaction.target = hit.second
                     interaction.targetBefore = hit.second.copy()
                 } else if (state.createObjectType != null) {
+                    state.lastPickedCandidates = emptyList()
                     interaction.mode = DragMode.OBJECT_CREATE
                 } else {
+                    state.lastPickedCandidates = emptyList()
                     state.select(state.activeObjectGroupIndex, -1)
                 }
             }
@@ -309,6 +354,33 @@ fun MapCanvas(state: EditorState, actions: EditorActions, modifier: Modifier = M
                 obj.height = max(stepY.toDouble(), snap(before.height + (y - interaction.startY) / state.zoom, stepY))
                 state.touchObjects()
             }
+            DragMode.OBJECT_VERTEX -> interaction.target?.let { obj ->
+                val verts = obj.vertices() ?: return@let
+                val idx = interaction.vertexIndex
+                if (idx !in verts.indices) return@let
+                val (wx, wy) = worldOf(x, y)
+                val stepX = if (interaction.spaceDown || !snapOn) 1 else map.tileWidth
+                val stepY = if (interaction.spaceDown || !snapOn) 1 else map.tileHeight
+                val snappedWx = snap(wx, stepX)
+                val snappedWy = snap(wy, stepY)
+                val dx = snappedWx - obj.x
+                val dy = snappedWy - obj.y
+                val rot = obj.rotation ?: 0.0
+                val lx: Double
+                val ly: Double
+                if (abs(rot) > 1e-6) {
+                    val rad = -Math.toRadians(rot)
+                    val c = cos(rad)
+                    val s = sin(rad)
+                    lx = dx * c - dy * s
+                    ly = dx * s + dy * c
+                } else {
+                    lx = dx
+                    ly = dy
+                }
+                verts[idx] = TmxPoint(lx, ly)
+                state.touchObjects()
+            }
             else -> Unit
         }
         interaction.lastX = x; interaction.lastY = y
@@ -352,6 +424,11 @@ fun MapCanvas(state: EditorState, actions: EditorActions, modifier: Modifier = M
             DragMode.OBJECT_RESIZE -> {
                 val obj = interaction.target; val before = interaction.targetBefore
                 if (obj != null && before != null) state.commitObjectDrag(obj, before, "mapeditor.history.resizeObject")
+            }
+            DragMode.OBJECT_VERTEX -> {
+                val obj = interaction.target; val before = interaction.targetBefore
+                if (obj != null && before != null) state.commitObjectDrag(obj, before, "mapeditor.history.editObject")
+                interaction.vertexIndex = -1
             }
             DragMode.OBJECT_CREATE -> {
                 val type = state.createObjectType
@@ -437,6 +514,7 @@ fun MapCanvas(state: EditorState, actions: EditorActions, modifier: Modifier = M
                         val change = event.changes.firstOrNull() ?: continue
                         val position = change.position
                         shiftHeld = event.keyboardModifiers.isPointerShiftPressed
+                        altHeld = event.keyboardModifiers.isPointerAltPressed
                         val anyButtonDown = event.buttons.isPrimaryPressed || event.buttons.isSecondaryPressed || event.buttons.isTertiaryPressed
                         when (event.type) {
                             PointerEventType.Press -> {
@@ -491,11 +569,21 @@ fun MapCanvas(state: EditorState, actions: EditorActions, modifier: Modifier = M
             val oy = state.offsetY
             clipRect {
                 drawRect(Color(0xFF1A1F26), Offset(ox, oy), Size(map.pixelWidth * zoom, map.pixelHeight * zoom))
-                with(renderer) { drawTiles(zoom, ox, oy) }
+                val overviewBitmap = overview.update()
+                with(renderer) { drawTiles(zoom, ox, oy, overviewBitmap) }
                 drawGrid(state)
                 drawSymmetryGuides(state)
                 drawRect(Color(0x99FFFFFF), Offset(ox, oy), Size(map.pixelWidth * zoom, map.pixelHeight * zoom), style = Stroke(1f))
-                if (state.showObjects) drawObjects(state, textMeasurer, unitBitmaps)
+                if (state.showObjects) {
+                    drawObjects(
+                        state = state,
+                        textMeasurer = textMeasurer,
+                        unitIconCache = unitIconCache,
+                        objectCache = objectRenderCache,
+                        labelCache = labelLayoutCache,
+                        activelyZooming = renderer.isActivelyZooming,
+                    )
+                }
                 drawToolPreview(state, interaction, hoverX, hoverY)
             }
         }
@@ -506,6 +594,7 @@ fun MapCanvas(state: EditorState, actions: EditorActions, modifier: Modifier = M
 }
 
 private var shiftHeld = false
+private var altHeld = false
 
 private fun snap(value: Double, step: Int): Double = if (step <= 1) Math.round(value).toDouble() else Math.round(value / step) * step.toDouble()
 
@@ -592,50 +681,427 @@ private fun DrawScope.drawGrid(state: EditorState) {
     }
 }
 
-private fun DrawScope.drawObjects(state: EditorState, textMeasurer: androidx.compose.ui.text.TextMeasurer, unitBitmaps: HashMap<String, ImageBitmap?>) {
-    val map = state.map ?: return
-    val zoom = state.zoom
-    var labels = 0
-    val selectedGroup = state.activeObjectGroupIndex
-    val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 4f))
-    for ((index, item) in map.layers.withIndex()) {
-        val group = item as? TmxObjectGroup ?: continue
-        if (!group.visible || group.opacity <= 0f) continue
-        for (obj in group.objects) {
-            if (!obj.visible) continue
-            val bounds = state.objectBounds(obj)
-            val (offset, size) = worldRect(state, bounds[0], bounds[1], bounds[2], bounds[3])
-            if (offset.x > this.size.width + 40 || offset.y > this.size.height + 40 || offset.x + size.width < -40 || offset.y + size.height < -40) continue
-            val color = Color.fromArgb(ObjectTypes.color(obj)).copy(alpha = group.opacity)
-            val selected = index == selectedGroup && obj.id == state.selectedObjectId
-            val drewIcon = drawObjectImage(state, obj, offset, size, unitBitmaps)
-            if (obj.point || (bounds[2] <= 0.0 && bounds[3] <= 0.0)) {
-                drawCircle(color, radius = 5f, center = offset)
-                drawCircle(Color.Black, radius = 5f, center = offset, style = Stroke(1f))
-            } else if (!drewIcon || selected) {
-                drawRect(color.copy(alpha = 0.14f * group.opacity), offset, size)
-                drawRect(color, offset, size, style = Stroke(if (selected) 2f else 1f, pathEffect = if (obj.ellipse) dash else null))
-            }
-            if (selected) {
-                drawRect(Color.White, offset - Offset(2f, 2f), Size(size.width + 4f, size.height + 4f), style = Stroke(1f, pathEffect = dash))
-                if (obj.gid == null && !obj.point) {
-                    drawRect(Color.White, offset + Offset(size.width - 4f, size.height - 4f), Size(8f, 8f))
+private class UnitIconCache {
+    val atlasBitmaps = HashMap<String, ImageBitmap?>()
+    val liveUnitIcons = HashMap<String, ImageBitmap?>()
+    val unitPreviews = HashMap<String, io.github.rwpp.mapeditor.game.UnitPreviewTile?>()
+}
+
+private class ObjectRenderEntry(
+    val obj: TmxObject,
+    val groupOpacity: Float,
+    val gx: Double,
+    val gy: Double,
+    val bx: Double,
+    val by: Double,
+    val bw: Double,
+    val bh: Double,
+    val area: Double,
+    val colorArgb: Long,
+    val label: String,
+    val isPointLike: Boolean,
+)
+
+/** Caches pre-sorted object render data keyed on (map, structureRevision) for 0-alloc zoom/pan. */
+private class ObjectRenderCache {
+    private var cachedMap: io.github.rwpp.mapeditor.tmx.TmxMap? = null
+    private var cachedStructRev = -1
+    var entries: List<ObjectRenderEntry> = emptyList()
+        private set
+
+    fun update(state: EditorState): List<ObjectRenderEntry> {
+        val map = state.map ?: return emptyList<ObjectRenderEntry>().also { entries = it; cachedMap = null }
+        if (cachedMap === map && cachedStructRev == state.structureRevision) return entries
+        cachedMap = map
+        cachedStructRev = state.structureRevision
+        val list = ArrayList<ObjectRenderEntry>()
+        for (resolved in map.resolvedLayers()) {
+            val group = resolved.item as? TmxObjectGroup ?: continue
+            if (!resolved.visible || resolved.opacity <= 0f) continue
+            val opacity = resolved.opacity
+            val gx = resolved.offsetX
+            val gy = resolved.offsetY
+            for (obj in group.objects) {
+                if (!obj.visible) continue
+                val bounds = state.objectBounds(obj)
+                val bw = bounds[2]
+                val bh = bounds[3]
+                val isPointLike = obj.point || (bw <= 0.0 && bh <= 0.0) || obj.isPolyline
+                // Points/polylines/units get area 0 so they ALWAYS draw on top of enclosing zones.
+                val area = when {
+                    isPointLike -> 0.0
+                    obj.isUnit -> min(bw * bh, 400.0)
+                    else -> max(0.0, bw * bh)
                 }
-            }
-            val label = obj.name.ifBlank { ObjectTypes.effectiveType(obj) }
-            if (label.isNotEmpty() && labels < 400 && (size.width >= 28f || selected) && zoom >= 0.35f && !drewIcon) {
-                labels++
-                drawText(
-                    textMeasurer, label.take(40), topLeft = offset + Offset(2f, 1f),
-                    style = TextStyle(color = color, fontSize = 10.sp, shadow = androidx.compose.ui.graphics.Shadow(Color.Black, Offset(1f, 1f), 1f)),
+                val effectiveType = ObjectTypes.effectiveType(obj)
+                val propId = obj.properties["id"]?.takeIf { it.isNotBlank() }
+                val label = when {
+                    obj.name.isNotBlank() -> obj.name
+                    propId != null && effectiveType.isNotBlank() -> "$effectiveType#$propId"
+                    propId != null -> "#$propId"
+                    else -> effectiveType
+                }
+                list += ObjectRenderEntry(
+                    obj = obj,
+                    groupOpacity = opacity,
+                    gx = gx,
+                    gy = gy,
+                    bx = bounds[0] + gx,
+                    by = bounds[1] + gy,
+                    bw = bw,
+                    bh = bh,
+                    area = area,
+                    colorArgb = ObjectTypes.color(effectiveType, obj.name),
+                    label = label.take(48),
+                    isPointLike = isPointLike,
                 )
             }
+        }
+        // Largest enclosing zones draw FIRST (bottom); smallest nested objects & points draw LAST (top).
+        list.sortByDescending { it.area }
+        entries = list
+        return list
+    }
+}
+
+private data class LabelCacheKey(val text: String, val colorArgb: Int, val bold: Boolean)
+
+private class LabelLayoutCache {
+    private var cachedFontSize = -1f
+    private val map = LinkedHashMap<LabelCacheKey, androidx.compose.ui.text.TextLayoutResult>(256, 0.75f, true)
+
+    fun measure(
+        textMeasurer: androidx.compose.ui.text.TextMeasurer,
+        text: String,
+        color: Color,
+        fontSizeSp: Float,
+        bold: Boolean,
+    ): androidx.compose.ui.text.TextLayoutResult {
+        if (cachedFontSize != fontSizeSp) {
+            cachedFontSize = fontSizeSp
+            map.clear()
+        }
+        val key = LabelCacheKey(text, color.hashCode(), bold)
+        map[key]?.let { return it }
+        val result = textMeasurer.measure(
+            text = text,
+            style = TextStyle(
+                color = color,
+                fontSize = fontSizeSp.sp,
+                fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Medium,
+                shadow = androidx.compose.ui.graphics.Shadow(Color.Black, Offset(1f, 1f), 2f),
+            ),
+        )
+        if (map.size >= 1024) {
+            val iter = map.entries.iterator()
+            repeat(256) { if (iter.hasNext()) { iter.next(); iter.remove() } }
+        }
+        map[key] = result
+        return result
+    }
+}
+
+private data class PendingLabelDraw(
+    val text: String,
+    val objLeft: Float,
+    val objTop: Float,
+    val objWidth: Float,
+    val objHeight: Float,
+    val isPointOrSmall: Boolean,
+    val color: Color,
+    val area: Double,
+)
+
+private fun DrawScope.drawObjects(
+    state: EditorState,
+    textMeasurer: androidx.compose.ui.text.TextMeasurer,
+    unitIconCache: UnitIconCache,
+    objectCache: ObjectRenderCache,
+    labelCache: LabelLayoutCache,
+    activelyZooming: Boolean,
+) {
+    val map = state.map ?: return
+    val zoom = state.zoom
+    val ox = state.offsetX
+    val oy = state.offsetY
+    val viewW = this.size.width
+    val viewH = this.size.height
+    val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 4f))
+    val fontSizeSp = state.objectLabelFontSize.coerceIn(8f, 28f)
+    val entries = objectCache.update(state)
+    if (entries.isEmpty()) return
+
+    val selectedId = state.selectedObjectId
+    var selectedEntry: ObjectRenderEntry? = null
+    var selectedDrewIcon = false
+    val pendingLabels = ArrayList<PendingLabelDraw>(64)
+
+    fun drawSingleObject(entry: ObjectRenderEntry, selected: Boolean): Boolean {
+        val obj = entry.obj
+        val offset = Offset((ox + entry.bx * zoom).toFloat(), (oy + entry.by * zoom).toFloat())
+        val size = Size((entry.bw * zoom).toFloat(), (entry.bh * zoom).toFloat())
+        if (!selected && (offset.x > viewW + 60f || offset.y > viewH + 60f || offset.x + size.width < -60f || offset.y + size.height < -60f)) {
+            return false
+        }
+        val groupOpacity = entry.groupOpacity
+        val color = Color.fromArgb(entry.colorArgb).copy(alpha = groupOpacity)
+        val pivot = Offset((ox + (obj.x + entry.gx) * zoom).toFloat(), (oy + (obj.y + entry.gy) * zoom).toFloat())
+        val rot = obj.rotation?.toFloat() ?: 0f
+        val drewIcon = drawObjectImage(state, obj, offset, size, pivot, rot, unitIconCache)
+        // Larger enclosing zones use a lighter fill so stacking many outer zones never washes out small inner objects.
+        val screenArea = size.width * size.height
+        val fillAlpha = when {
+            selected -> 0.22f * groupOpacity
+            screenArea > 16_000f -> 0.06f * groupOpacity
+            screenArea > 3_600f -> 0.10f * groupOpacity
+            else -> 0.17f * groupOpacity
+        }
+
+        val poly = obj.polygon
+        val line = obj.polyline
+        val textObj = obj.text
+        when {
+            poly != null && poly.isNotEmpty() -> {
+                val path = Path().apply {
+                    poly.forEachIndexed { idx, pt ->
+                        val sx = pivot.x + (pt.x * zoom).toFloat()
+                        val sy = pivot.y + (pt.y * zoom).toFloat()
+                        if (idx == 0) moveTo(sx, sy) else lineTo(sx, sy)
+                    }
+                    if (poly.size >= 3) close()
+                }
+                withTransform({ if (abs(rot) > 1e-4f) rotate(rot, pivot) }) {
+                    if (poly.size >= 3) drawPath(path, color.copy(alpha = fillAlpha))
+                    drawPath(path, color, style = Stroke(if (selected) 2.4f else 1.25f))
+                    if (selected) {
+                        drawPath(path, Color.White.copy(alpha = 0.9f), style = Stroke(1.1f, pathEffect = dash))
+                        for (pt in poly) {
+                            val vx = pivot.x + (pt.x * zoom).toFloat()
+                            val vy = pivot.y + (pt.y * zoom).toFloat()
+                            drawRect(Color.White, Offset(vx - 4f, vy - 4f), Size(8f, 8f))
+                            drawRect(Color.Black, Offset(vx - 4f, vy - 4f), Size(8f, 8f), style = Stroke(1f))
+                        }
+                    }
+                }
+            }
+            line != null && line.isNotEmpty() -> {
+                val path = Path().apply {
+                    line.forEachIndexed { idx, pt ->
+                        val sx = pivot.x + (pt.x * zoom).toFloat()
+                        val sy = pivot.y + (pt.y * zoom).toFloat()
+                        if (idx == 0) moveTo(sx, sy) else lineTo(sx, sy)
+                    }
+                }
+                withTransform({ if (abs(rot) > 1e-4f) rotate(rot, pivot) }) {
+                    drawPath(path, color, style = Stroke(if (selected) 2.8f else 1.7f))
+                    if (selected) {
+                        for (pt in line) {
+                            val vx = pivot.x + (pt.x * zoom).toFloat()
+                            val vy = pivot.y + (pt.y * zoom).toFloat()
+                            drawRect(Color.White, Offset(vx - 4f, vy - 4f), Size(8f, 8f))
+                            drawRect(Color.Black, Offset(vx - 4f, vy - 4f), Size(8f, 8f), style = Stroke(1f))
+                        }
+                    }
+                }
+            }
+            textObj != null -> {
+                val rw = (obj.width * zoom).toFloat()
+                val rh = (obj.height * zoom).toFloat()
+                withTransform({ if (abs(rot) > 1e-4f) rotate(rot, pivot) }) {
+                    if (rw > 0f && rh > 0f) {
+                        drawRect(color.copy(alpha = fillAlpha), pivot, Size(rw, rh))
+                        drawRect(color.copy(alpha = if (selected) 0.95f else 0.5f), pivot, Size(rw, rh), style = Stroke(if (selected) 1.6f else 1f, pathEffect = dash))
+                    }
+                    val pxSize = ((textObj.pixelSize ?: 16) * zoom).coerceIn(6f, 64f)
+                    if (!activelyZooming && textObj.text.isNotEmpty() && pxSize >= 6f) {
+                        val tColor = parseTmxColor(textObj.color)?.copy(alpha = groupOpacity) ?: Color.White.copy(alpha = groupOpacity)
+                        val deco = when {
+                            textObj.underline && textObj.strikeout -> TextDecoration.combine(listOf(TextDecoration.Underline, TextDecoration.LineThrough))
+                            textObj.underline -> TextDecoration.Underline
+                            textObj.strikeout -> TextDecoration.LineThrough
+                            else -> TextDecoration.None
+                        }
+                        drawText(
+                            textMeasurer = textMeasurer,
+                            text = textObj.text.take(200),
+                            topLeft = pivot + Offset(2f, 1f),
+                            style = TextStyle(
+                                color = tColor,
+                                fontSize = pxSize.sp,
+                                fontWeight = if (textObj.bold) FontWeight.Bold else FontWeight.Normal,
+                                fontStyle = if (textObj.italic) FontStyle.Italic else FontStyle.Normal,
+                                textDecoration = deco,
+                                shadow = androidx.compose.ui.graphics.Shadow(Color.Black, Offset(1f, 1f), 1.5f),
+                            ),
+                        )
+                    }
+                }
+            }
+            entry.isPointLike -> {
+                drawCircle(color, radius = if (selected) 6.5f else 5f, center = pivot)
+                drawCircle(if (selected) Color.White else Color.Black, radius = if (selected) 6.5f else 5f, center = pivot, style = Stroke(if (selected) 1.8f else 1f))
+            }
+            obj.ellipse -> {
+                val rw = (obj.width * zoom).toFloat()
+                val rh = (obj.height * zoom).toFloat()
+                withTransform({ if (abs(rot) > 1e-4f) rotate(rot, pivot) }) {
+                    drawOval(color.copy(alpha = fillAlpha), pivot, Size(rw, rh))
+                    drawOval(color, pivot, Size(rw, rh), style = Stroke(if (selected) 2.2f else 1.25f))
+                }
+            }
+            !drewIcon || selected -> {
+                val rw = if (obj.gid != null) (if (obj.width > 0.0) obj.width else map.tileWidth.toDouble()).toFloat() * zoom else (obj.width * zoom).toFloat()
+                val rh = if (obj.gid != null) (if (obj.height > 0.0) obj.height else map.tileHeight.toDouble()).toFloat() * zoom else (obj.height * zoom).toFloat()
+                val localTopLeft = if (obj.gid != null) Offset(pivot.x, pivot.y - rh) else pivot
+                withTransform({ if (abs(rot) > 1e-4f) rotate(rot, pivot) }) {
+                    drawRect(color.copy(alpha = fillAlpha), localTopLeft, Size(rw, rh))
+                    drawRect(color, localTopLeft, Size(rw, rh), style = Stroke(if (selected) 2.2f else 1.15f))
+                }
+            }
+        }
+
+        if (selected && !obj.hasVertices) {
+            drawRect(Color.White, offset - Offset(2f, 2f), Size(size.width + 4f, size.height + 4f), style = Stroke(1.4f, pathEffect = dash))
+            if (obj.gid == null && !obj.point) {
+                drawRect(Color.White, offset + Offset(size.width - 4f, size.height - 4f), Size(8f, 8f))
+            }
+        }
+
+        if (!selected && !activelyZooming && zoom >= 0.35f && !drewIcon && !obj.isText && entry.label.isNotEmpty()) {
+            pendingLabels += PendingLabelDraw(
+                text = entry.label,
+                objLeft = offset.x,
+                objTop = offset.y,
+                objWidth = size.width,
+                objHeight = size.height,
+                isPointOrSmall = entry.isPointLike || size.width < 36f || size.height < 18f,
+                color = color,
+                area = entry.area,
+            )
+        }
+        return drewIcon
+    }
+
+    // Pass 1: Draw all non-selected object shapes from LARGEST area to SMALLEST area so inner small objects stay crisp on top.
+    for (entry in entries) {
+        if (entry.obj.id == selectedId) {
+            selectedEntry = entry
+            continue
+        }
+        drawSingleObject(entry, selected = false)
+    }
+
+    // Pass 2: Draw the selected object completely above all other shapes.
+    selectedEntry?.let { sel ->
+        selectedDrewIcon = drawSingleObject(sel, selected = true)
+    }
+
+    // Pass 3: Dedicated TOP-LEVEL labels pass (drawn AFTER every shape so fills/borders never obscure names).
+    // Prioritize smallest/innermost objects first and avoid overlapping label piles with screen-space rect checks.
+    if (pendingLabels.isNotEmpty()) {
+        // pendingLabels was collected largest->smallest; iterate in reverse so smallest/innermost labels win!
+        val placedRects = FloatArray(MAX_VISIBLE_LABELS * 4)
+        var placedCount = 0
+        for (i in pendingLabels.lastIndex downTo 0) {
+            if (placedCount >= MAX_VISIBLE_LABELS) break
+            val item = pendingLabels[i]
+            val layout = labelCache.measure(textMeasurer, item.text, item.color, fontSizeSp, bold = false)
+            val lw = layout.size.width.toFloat()
+            val lh = layout.size.height.toFloat()
+            val px = if (item.isPointOrSmall) {
+                item.objLeft + item.objWidth * 0.5f - lw * 0.5f
+            } else {
+                item.objLeft + 3f
+            }
+            val py = if (item.isPointOrSmall) {
+                item.objTop - lh - 4f
+            } else {
+                item.objTop + 2f
+            }
+            if (px + lw < 0f || py + lh < 0f || px > viewW || py > viewH) continue
+            val rLeft = px - 2f
+            val rTop = py - 1f
+            val rRight = px + lw + 2f
+            val rBottom = py + lh + 1f
+            var overlaps = false
+            for (p in 0 until placedCount) {
+                val base = p * 4
+                if (rLeft < placedRects[base + 2] && rRight > placedRects[base] &&
+                    rTop < placedRects[base + 3] && rBottom > placedRects[base + 1]
+                ) {
+                    overlaps = true
+                    break
+                }
+            }
+            if (overlaps) continue
+            val base = placedCount * 4
+            placedRects[base] = rLeft
+            placedRects[base + 1] = rTop
+            placedRects[base + 2] = rRight
+            placedRects[base + 3] = rBottom
+            placedCount++
+
+            drawRect(
+                color = Color(0x9E0B1017),
+                topLeft = Offset(rLeft, rTop),
+                size = Size(lw + 4f, lh + 2f),
+            )
+            drawText(layout, topLeft = Offset(px, py))
+        }
+    }
+
+    // Pass 4: Selected object name callout — ALWAYS on the very top layer with accurate measured pill geometry.
+    selectedEntry?.let { sel ->
+        val obj = sel.obj
+        val label = sel.label
+        val forceShow = state.alwaysShowSelectedObjectName
+        val shouldShow = label.isNotEmpty() && (forceShow || (zoom >= 0.35f && !selectedDrewIcon && !obj.isText))
+        if (shouldShow) {
+            val offset = Offset((ox + sel.bx * zoom).toFloat(), (oy + sel.by * zoom).toFloat())
+            val size = Size((sel.bw * zoom).toFloat(), (sel.bh * zoom).toFloat())
+            val accent = Color.fromArgb(sel.colorArgb)
+            val layout = labelCache.measure(textMeasurer, label, Color.White, fontSizeSp, bold = true)
+            val lw = layout.size.width.toFloat()
+            val lh = layout.size.height.toFloat()
+            val padX = 6f
+            val padY = 3f
+            val boxW = lw + padX * 2f
+            val boxH = lh + padY * 2f
+            val desiredX = offset.x + size.width * 0.5f - boxW * 0.5f
+            val aboveY = offset.y - boxH - 8f
+            val belowY = offset.y + size.height + 8f
+            val desiredY = if (aboveY >= 4f) aboveY else belowY
+            val clampedX = desiredX.coerceIn(4f, max(4f, viewW - boxW - 4f))
+            val clampedY = desiredY.coerceIn(4f, max(4f, viewH - boxH - 4f))
+            val boxTopLeft = Offset(clampedX, clampedY)
+            drawRect(
+                color = Color(0xEB0A1017),
+                topLeft = boxTopLeft,
+                size = Size(boxW, boxH),
+            )
+            drawRect(
+                color = accent,
+                topLeft = boxTopLeft,
+                size = Size(boxW, boxH),
+                style = Stroke(1.6f),
+            )
+            drawText(layout, topLeft = Offset(clampedX + padX, clampedY + padY))
         }
     }
 }
 
-/** Draws unit icons from the official atlases, or the tile of a gid object. */
-private fun DrawScope.drawObjectImage(state: EditorState, obj: TmxObject, offset: Offset, size: Size, unitBitmaps: HashMap<String, ImageBitmap?>): Boolean {
+private const val MAX_VISIBLE_LABELS = 140
+
+/** Draws unit icons from the official atlases, or the tile of a gid object (with flip flags & Tiled rotation pivot). */
+private fun DrawScope.drawObjectImage(
+    state: EditorState,
+    obj: TmxObject,
+    offset: Offset,
+    size: Size,
+    pivot: Offset,
+    rot: Float,
+    unitIconCache: UnitIconCache,
+): Boolean {
     val map = state.map ?: return false
     var bitmap: ImageBitmap? = null
     var source: IntArray? = null
@@ -647,21 +1113,67 @@ private fun DrawScope.drawObjectImage(state: EditorState, obj: TmxObject, offset
             bitmap = image.bitmap
             source = tileset.sourceRect(rawGid(gid) - tileset.firstGid)
         }
+        if (bitmap == null || source == null) return false
+        if (source[0] + source[2] > bitmap.width || source[1] + source[3] > bitmap.height) return false
+        val rw = max(1f, ((if (obj.width > 0.0) obj.width else map.tileWidth.toDouble()) * state.zoom).toFloat())
+        val rh = max(1f, ((if (obj.height > 0.0) obj.height else map.tileHeight.toDouble()) * state.zoom).toFloat())
+        val flipH = (gid and FLIP_H) != 0
+        val flipV = (gid and FLIP_V) != 0
+        val flipD = (gid and FLIP_D) != 0
+        withTransform({
+            if (abs(rot) > 1e-4f) rotate(rot, pivot)
+            val cx = pivot.x + rw / 2f
+            val cy = pivot.y - rh / 2f
+            if (flipH || flipV || flipD) {
+                translate(cx, cy)
+                if (flipD) {
+                    rotate(90f, Offset.Zero)
+                    scale(-1f, 1f, Offset.Zero)
+                }
+                scale(if (flipH) -1f else 1f, if (flipV) -1f else 1f, Offset.Zero)
+                translate(-cx, -cy)
+            }
+        }) {
+            drawImage(
+                bitmap,
+                IntOffset(source[0], source[1]),
+                IntSize(source[2], source[3]),
+                IntOffset(pivot.x.roundToInt(), (pivot.y - rh).roundToInt()),
+                IntSize(rw.roundToInt(), rh.roundToInt()),
+                filterQuality = FilterQuality.None,
+            )
+        }
+        return true
     } else if (obj.isUnit) {
         val unitName = obj.properties["customUnit"]?.takeIf { it.isNotBlank() }
             ?: obj.properties["unit"]?.takeIf { it.isNotBlank() }
         val teamId = obj.properties["team"]?.toIntOrNull() ?: -1
-        val live = unitName?.let { UnitTypeIconBridge.loadUnitTypeIcon?.invoke(it, teamId) }
-        if (live != null) {
-            bitmap = live
-            source = intArrayOf(0, 0, live.width, live.height)
-        } else {
-            val preview = runCatching { state.services.units.forObject(obj) }.getOrNull()
-            if (preview != null) {
-                bitmap = unitBitmaps.getOrPut(preview.tileset.image.lowercase()) {
-                    state.services.unitAtlas(preview.tileset.image)?.let { imageBitmapFromArgb(it.width, it.height, it.pixels) }
+        if (unitName != null) {
+            val liveKey = "$unitName|$teamId"
+            val live = if (liveKey in unitIconCache.liveUnitIcons) {
+                unitIconCache.liveUnitIcons[liveKey]
+            } else {
+                UnitTypeIconBridge.loadUnitTypeIcon?.invoke(unitName, teamId).also {
+                    unitIconCache.liveUnitIcons[liveKey] = it
                 }
-                source = preview.tileset.sourceRect(preview.localId)
+            }
+            if (live != null) {
+                bitmap = live
+                source = intArrayOf(0, 0, live.width, live.height)
+            } else {
+                val preview = if (unitName in unitIconCache.unitPreviews) {
+                    unitIconCache.unitPreviews[unitName]
+                } else {
+                    runCatching { state.services.units.forObject(obj) }.getOrNull().also {
+                        unitIconCache.unitPreviews[unitName] = it
+                    }
+                }
+                if (preview != null) {
+                    bitmap = unitIconCache.atlasBitmaps.getOrPut(preview.tileset.image.lowercase()) {
+                        state.services.unitAtlas(preview.tileset.image)?.let { imageBitmapFromArgb(it.width, it.height, it.pixels) }
+                    }
+                    source = preview.tileset.sourceRect(preview.localId)
+                }
             }
         }
     }
@@ -670,8 +1182,7 @@ private fun DrawScope.drawObjectImage(state: EditorState, obj: TmxObject, offset
     val side = max(8f, min(max(size.width, size.height), map.tileWidth * state.zoom * 1.6f))
     val center = offset + Offset(size.width / 2f, size.height / 2f)
     val topLeft = center - Offset(side / 2f, side / 2f)
-    val rotation = obj.rotation?.toFloat() ?: 0f
-    rotate(rotation, center) {
+    rotate(rot, center) {
         drawImage(
             bitmap, IntOffset(source[0], source[1]), IntSize(source[2], source[3]),
             IntOffset(topLeft.x.toInt(), topLeft.y.toInt()), IntSize(side.toInt(), side.toInt()),

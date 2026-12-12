@@ -16,7 +16,6 @@ build/
 /.codex/
 /.wrangler/
 /docs/*
-!/docs/UI-CUSTOMIZATION.zh.md
 !/docs/rwpp-room-features.md
 /scripts/*
 !/scripts/install-client-extensions.ps1

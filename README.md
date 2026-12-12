@@ -49,7 +49,7 @@ With JDK 25, run `./gradlew :verifyJvmExtensionPack` for local desktop builds. W
 
 ## Extensions
 
-Add the RWPP Maven repository (`https://maven.rwpp-team.top`), declare matching `rwml-core` (`1.0.5`) and `game-lib` (`1.0.3`) as `compileOnly`, and import `io.github.rwpp-team:rwpp-api-bom:2.1.0` with the specific `rwpp-api-*` modules you need (such as `rwpp-api-game`, `rwpp-api-event`, `rwpp-api-ui-aero`, or `rwpp-api-ui-navigation`). Declare `dependsOn=io.github.rwpp>=2.1.0` in `META-INF/extension.properties`. [Project structure](docs/PROJECT-STRUCTURE.md) · [ComposeScopeTree examples](docs/UI-CUSTOMIZATION.zh.md)
+Add the RWPP Maven repository (`https://maven.rwpp-team.top`), declare matching `rwml-core` (`1.0.5`) and `game-lib` (`1.0.3`) as `compileOnly`, and import `io.github.rwpp-team:rwpp-api-bom:2.1.1` with the specific `rwpp-api-*` modules you need (such as `rwpp-api-game`, `rwpp-api-event`, `rwpp-api-ui-aero`, or `rwpp-api-ui-navigation`). Declare `dependsOn=io.github.rwpp>=2.1.1` in `META-INF/extension.properties`. [Project structure](docs/PROJECT-STRUCTURE.md)
 
 ## Credits
 

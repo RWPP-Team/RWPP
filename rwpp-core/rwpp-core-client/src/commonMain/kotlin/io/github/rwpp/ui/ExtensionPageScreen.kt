@@ -51,7 +51,11 @@ internal fun ExtensionPageMenuButtons() {
             subTitle = page.subtitle.uppercase(),
             iconVector = page.icon,
             iconPainter = if (page.icon == null) painterResource(Res.drawable.extension_30) else null,
-            onClick = { navigator.push(ExtensionPageScreen(page)) },
+            onClick = {
+                if (!openExtensionPageInHostActivity(page)) {
+                    navigator.push(ExtensionPageScreen(page))
+                }
+            },
             accentColor = page.accentColor ?: MaterialTheme.colorScheme.secondary,
         )
     }

@@ -49,7 +49,7 @@ object SceneTransitions {
     )
 }
 
-/** An editable ComposeScopeTree call site. The navigator supplies every argument explicitly. */
+/** Renders a screen transition effect around [content] when [enabled] is true. */
 @Composable
 fun SceneTransition(
     context: SceneTransitionContext,

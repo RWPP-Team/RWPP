@@ -26,6 +26,9 @@ interface EditorActions {
     fun launchPlaytest(sandbox: Boolean)
     fun importTileset()
     fun attachTilesetImage(tilesetIndex: Int)
+    fun exportTilesetTsx(tilesetIndex: Int) {}
+    fun exportTilesetPng(tilesetIndex: Int) {}
+    fun attachImageLayerImage(layerIndex: Int) {}
     fun requestClose()
 }
 

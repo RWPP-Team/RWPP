@@ -330,6 +330,20 @@ internal object GamePlatform {
         cancelJoinAttempt(attempt, alreadyRemoved = true)
     }
 
+    fun cancelJoinIfConnection(connection: com.corrodinggames.rts.gameFramework.network.Connection?): Boolean {
+        if (connection == null) return false
+        val network = GameEngine.getInstance().networkEngine
+        val attempt = synchronized(connectionAttemptLock) {
+            val current = connectionAttempt ?: return false
+            if (!current.connectionStarted.get() || current.committed.get()) return false
+            if (!network.connections.contains(connection)) return false
+            connectionAttempt = null
+            current
+        }
+        cancelJoinAttempt(attempt, alreadyRemoved = true)
+        return true
+    }
+
     fun completeJoinServer(): Boolean {
         val attempt = synchronized(connectionAttemptLock) {
             val current = connectionAttempt ?: return false
@@ -764,7 +778,14 @@ internal object GamePlatform {
 
     fun openGameScreen() = GamePlatformHost.openGameScreen()
 
+    fun openGameScreenIf(shouldOpen: () -> Boolean) = GamePlatformHost.openGameScreenIf(shouldOpen)
+
     fun closeGameScreen() = GamePlatformHost.closeGameScreen()
+
+    fun closeGameScreenIf(shouldClose: () -> Boolean) = GamePlatformHost.closeGameScreenIf(shouldClose)
+
+    suspend fun closeGameScreenAndAwait(shouldClose: () -> Boolean = { true }): Boolean =
+        GamePlatformHost.closeGameScreenAndAwait(shouldClose)
 
     fun continueGame() = GamePlatformHost.continueGame()
 
@@ -850,7 +871,13 @@ internal expect object GamePlatformHost {
 
     fun openGameScreen()
 
+    fun openGameScreenIf(shouldOpen: () -> Boolean)
+
     fun closeGameScreen()
+
+    fun closeGameScreenIf(shouldClose: () -> Boolean)
+
+    suspend fun closeGameScreenAndAwait(shouldClose: () -> Boolean): Boolean
 
     fun continueGame()
 }

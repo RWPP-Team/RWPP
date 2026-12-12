@@ -10,6 +10,7 @@ package io.github.rwpp.game.hud
 import com.corrodinggames.rts.game.Team
 import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.game.configuredPlayerNameColor
+import io.github.rwpp.game.teamAlias
 import io.github.rwpp.game.nativeaccess.NativeMessageAccess
 import io.github.rwpp.game.nativeaccess.NativeMessageListAccess
 import io.github.rwpp.game.nativeaccess.NativeWarLogAccess
@@ -22,6 +23,9 @@ internal data class NativeHudMessageSnapshot(
     val sender: String = "",
     val senderColor: Int = 0,
     val teamLetter: String? = null,
+    val spawnLabel: String? = null,
+    val spawnSlot: Int? = null,
+    val teamSlot: Int? = null,
     val timestamp: String = "",
     val messageColor: Int = 0,
     val ageMillis: Long = 0L,
@@ -36,6 +40,7 @@ internal class NativeHudMessageSampler {
     private var owner: Any? = null
     private var events: Boolean? = null
     private var showTeam = false
+    private var showSpawn = false
     private var showTimestamp = false
     private var valid = false
     private var cachedRows: List<NativeHudMessageSnapshot> = emptyList()
@@ -47,6 +52,7 @@ internal class NativeHudMessageSampler {
         now: Long,
         showTeam: Boolean = false,
         showTimestamp: Boolean = false,
+        showSpawn: Boolean = false,
     ): List<NativeHudMessageSnapshot> {
         val engine = GameEngine.getInstance()
         val queueOwner = if (events) engine.interfaceEngine.warLogInterface else engine.interfaceEngine.messageInterface
@@ -57,8 +63,8 @@ internal class NativeHudMessageSampler {
                 (queueOwner as NativeMessageListAccess).rwppMessages()
             }
             val sameSession = valid && owner === queueOwner && this.events == events &&
-                    this.showTeam == showTeam && this.showTimestamp == showTimestamp
-            if (sameSession && sourceUnchanged(engine, entries, events, now, showTeam, showTimestamp)) {
+                    this.showTeam == showTeam && this.showSpawn == showSpawn && this.showTimestamp == showTimestamp
+            if (sameSession && sourceUnchanged(engine, entries, events, now, showTeam, showSpawn, showTimestamp)) {
                 return@synchronized cachedRows
             }
 
@@ -67,12 +73,13 @@ internal class NativeHudMessageSampler {
             if (cachedRevealProgress.size != captured.size) cachedRevealProgress = IntArray(captured.size)
             for (index in captured.indices) {
                 cachedRevealProgress[index] = nativeHudMessageRevealCharacterCount(
-                    captured[index], showTeam, showTimestamp,
+                    captured[index], showTeam, showTimestamp, showSpawn,
                 )
             }
             owner = queueOwner
             this.events = events
             this.showTeam = showTeam
+            this.showSpawn = showSpawn
             this.showTimestamp = showTimestamp
             valid = true
             cachedRows
@@ -85,6 +92,7 @@ internal class NativeHudMessageSampler {
         events: Boolean,
         now: Long,
         showTeam: Boolean,
+        showSpawn: Boolean,
         showTimestamp: Boolean,
     ): Boolean {
         var rowIndex = 0
@@ -115,7 +123,21 @@ internal class NativeHudMessageSampler {
                 }
                 val text = item.rwppMessage().orEmpty()
                 val senderColor = player?.configuredPlayerNameColor ?: android.graphics.Color.WHITE
-                val teamLetter = player?.allyTeam?.let { Team.getLetterForTeamId(it) }
+                val spectator = player != null && (player.isSpectator || player.allyTeam == -3)
+                val teamLetter = player?.teamAlias()
+                val spawnLabel = when {
+                    player == null -> null
+                    spectator -> "S"
+                    player.teamId >= 0 -> (player.teamId + 1).toString()
+                    else -> null
+                }
+                val spawnSlot = when {
+                    player == null -> null
+                    spectator -> -3
+                    player.teamId >= 0 -> player.teamId
+                    else -> null
+                }
+                val teamSlot = player?.allyTeam
                 val timestamp = item.rwppTimeText().orEmpty()
                 val ageMillis = now - item.rwppMessageTime()
                 val cached = cachedRows.getOrNull(rowIndex) ?: return false
@@ -126,14 +148,17 @@ internal class NativeHudMessageSampler {
                         sender = name,
                         senderColor = senderColor,
                         teamLetter = teamLetter,
+                        spawnLabel = spawnLabel,
+                        spawnSlot = spawnSlot,
+                        teamSlot = teamSlot,
                         timestamp = timestamp,
                         messageColor = native.color,
                         revealMillisPerCharacter = native.msPerChar,
                     )
                 ) return false
                 val progress = nativeHudMessageRevealCharacterCount(
-                    text, true, name, teamLetter, timestamp, ageMillis, native.msPerChar,
-                    showTeam, showTimestamp,
+                    text, true, name, teamLetter, spawnLabel, timestamp, ageMillis, native.msPerChar,
+                    showTeam, showTimestamp, showSpawn,
                 )
                 if (cachedRevealProgress.getOrNull(rowIndex) != progress) return false
             }
@@ -176,6 +201,7 @@ internal class NativeHudMessageSampler {
                         break
                     }
                 }
+                val spectator = player != null && (player.isSpectator || player.allyTeam == -3)
                 val rows = result ?: ArrayList<NativeHudMessageSnapshot>(8).also { result = it }
                 rows.add(
                     NativeHudMessageSnapshot(
@@ -183,7 +209,20 @@ internal class NativeHudMessageSampler {
                         isChatMessage = true,
                         sender = name,
                         senderColor = player?.configuredPlayerNameColor ?: android.graphics.Color.WHITE,
-                        teamLetter = player?.allyTeam?.let { Team.getLetterForTeamId(it) },
+                        teamLetter = player?.teamAlias(),
+                        spawnLabel = when {
+                            player == null -> null
+                            spectator -> "S"
+                            player.teamId >= 0 -> (player.teamId + 1).toString()
+                            else -> null
+                        },
+                        spawnSlot = when {
+                            player == null -> null
+                            spectator -> -3
+                            player.teamId >= 0 -> player.teamId
+                            else -> null
+                        },
+                        teamSlot = player?.allyTeam,
                         timestamp = item.rwppTimeText().orEmpty(),
                         messageColor = native.color,
                         ageMillis = now - item.rwppMessageTime(),
@@ -260,6 +299,9 @@ private fun sameNativeHudMessageSource(
     sender: String = "",
     senderColor: Int = 0,
     teamLetter: String? = null,
+    spawnLabel: String? = null,
+    spawnSlot: Int? = null,
+    teamSlot: Int? = null,
     timestamp: String = "",
     messageColor: Int = 0,
     revealMillisPerCharacter: Int = 0,
@@ -268,6 +310,9 @@ private fun sameNativeHudMessageSource(
         cached.sender == sender &&
         cached.senderColor == senderColor &&
         cached.teamLetter == teamLetter &&
+        cached.spawnLabel == spawnLabel &&
+        cached.spawnSlot == spawnSlot &&
+        cached.teamSlot == teamSlot &&
         cached.timestamp == timestamp &&
         cached.messageColor == messageColor &&
         cached.revealMillisPerCharacter == revealMillisPerCharacter
@@ -275,18 +320,36 @@ private fun sameNativeHudMessageSource(
 private fun sameNativeHudMessageSource(first: NativeHudMessageSnapshot, second: NativeHudMessageSnapshot): Boolean =
     sameNativeHudMessageSource(
         first, second.text, second.isChatMessage, second.sender, second.senderColor, second.teamLetter,
+        second.spawnLabel, second.spawnSlot, second.teamSlot,
         second.timestamp, second.messageColor, second.revealMillisPerCharacter,
     )
+
+internal fun chatIdentityTagLength(
+    spawnLabel: String?,
+    teamLetter: String?,
+    showSpawn: Boolean,
+    showTeam: Boolean,
+): Int {
+    val spawn = spawnLabel?.takeIf { showSpawn && it.isNotBlank() }
+    val team = teamLetter?.takeIf { showTeam && it.isNotBlank() }
+    return when {
+        spawn != null && team != null -> if (spawn == "S" && team == "S") 4 else spawn.length + team.length + 4
+        spawn != null -> spawn.length + 3
+        team != null -> team.length + 3
+        else -> 0
+    }
+}
 
 /** Reveal count matches the complete formatted chat line, including optional metadata. */
 internal fun nativeHudMessageRevealCharacterCount(
     row: NativeHudMessageSnapshot,
     showTeam: Boolean,
     showTimestamp: Boolean,
+    showSpawn: Boolean = false,
 ): Int {
     return nativeHudMessageRevealCharacterCount(
-        row.text, row.isChatMessage, row.sender, row.teamLetter, row.timestamp, row.ageMillis,
-        row.revealMillisPerCharacter, showTeam, showTimestamp,
+        row.text, row.isChatMessage, row.sender, row.teamLetter, row.spawnLabel, row.timestamp, row.ageMillis,
+        row.revealMillisPerCharacter, showTeam, showTimestamp, showSpawn,
     )
 }
 
@@ -295,16 +358,18 @@ private fun nativeHudMessageRevealCharacterCount(
     isChatMessage: Boolean,
     sender: String,
     teamLetter: String?,
+    spawnLabel: String?,
     timestamp: String,
     ageMillis: Long,
     interval: Int,
     showTeam: Boolean,
     showTimestamp: Boolean,
+    showSpawn: Boolean,
 ): Int {
     if (!isChatMessage) return text.length
     val lineLength = text.length +
             (if (showTimestamp && timestamp.isNotBlank()) timestamp.length + 3 else 0) +
-            (if (showTeam && teamLetter != null) teamLetter.length + 3 else 0) +
+            chatIdentityTagLength(spawnLabel, teamLetter, showSpawn, showTeam) +
             (if (sender.isNotBlank()) sender.length + 2 else 0)
     return if (interval <= 0) lineLength else
         (ageMillis.coerceAtLeast(0) / interval).coerceAtMost(lineLength.toLong()).toInt()

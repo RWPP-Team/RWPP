@@ -12,16 +12,18 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -41,6 +43,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -258,8 +261,13 @@ private fun ProceduralGeneratorTab(
                 }
             }
 
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(readI18n("mapeditor.special.proc.seed"), fontSize = 11.sp, color = colors.onSurfaceVariant)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
+                Text(
+                    text = readI18n("mapeditor.special.proc.seed"),
+                    fontSize = 11.sp,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 11.dp),
+                )
                 AeroTextField(
                     value = seedText,
                     onValueChange = onSeedTextChange,
@@ -267,7 +275,7 @@ private fun ProceduralGeneratorTab(
                     typeInOnlyInteger = true,
                     modifier = Modifier.weight(1f),
                 )
-                EditorButton(text = readI18n("mapeditor.special.proc.randomSeed"), height = 32.dp, onClick = onRandomSeed)
+                EditorButton(text = readI18n("mapeditor.special.proc.randomSeed"), height = 38.dp, onClick = onRandomSeed)
             }
 
             LabeledSlider(
@@ -370,7 +378,16 @@ private fun ProceduralGeneratorTab(
                 AeroBadge(text = "PREVIEW", color = colors.primary)
                 Text("${mapW}×${mapH}", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = colors.onSurfaceVariant)
             }
-            PreviewBitmapBox(preview, mapW, mapH, Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 240.dp))
+            PreviewBitmapBox(
+                bitmap = preview,
+                mapW = mapW,
+                mapH = mapH,
+                modifier = if (wide) {
+                    Modifier.fillMaxWidth().weight(1f)
+                } else {
+                    Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 200.dp)
+                },
+            )
             EditorButton(
                 text = readI18n("mapeditor.special.applyGenerate"),
                 selected = true,
@@ -530,12 +547,19 @@ private fun PngGeneratorTab(
                 Text("${mapW}×${mapH}", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = colors.onSurfaceVariant)
             }
             if (preview != null) {
-                PreviewBitmapBox(preview, mapW, mapH, Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 240.dp))
+                PreviewBitmapBox(
+                    bitmap = preview,
+                    mapW = mapW,
+                    mapH = mapH,
+                    modifier = if (wide) {
+                        Modifier.fillMaxWidth().weight(1f)
+                    } else {
+                        Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 200.dp)
+                    },
+                )
             } else {
                 Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 140.dp)
+                    modifier = (if (wide) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(120.dp))
                         .background(colors.surfaceVariant.copy(alpha = 0.25f))
                         .border(1.dp, colors.outlineVariant),
                     contentAlignment = Alignment.Center,
@@ -669,21 +693,28 @@ private fun LabeledSlider(
 @Composable
 private fun PreviewBitmapBox(bitmap: ImageBitmap, mapW: Int, mapH: Int, modifier: Modifier = Modifier) {
     val aspect = (mapW.toFloat() / mapH.coerceAtLeast(1).toFloat()).coerceIn(0.4f, 2.5f)
-    Box(
-        modifier = modifier
-            .aspectRatio(aspect, matchHeightConstraintsFirst = false)
-            .background(Color(0xFF0E1217))
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Canvas(Modifier.fillMaxSize()) {
-            drawImage(
-                image = bitmap,
-                srcOffset = IntOffset.Zero,
-                srcSize = IntSize(bitmap.width, bitmap.height),
-                dstOffset = IntOffset.Zero,
-                dstSize = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1)),
-                filterQuality = FilterQuality.None,
-            )
+    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+        val boundedHeight = maxHeight != Dp.Infinity
+        val fitW = if (boundedHeight) minOf(maxWidth, maxHeight * aspect) else maxWidth
+        val fitH = (fitW / aspect).let { h -> if (boundedHeight) minOf(h, maxHeight) else h }
+        val finalW = (fitH * aspect).coerceAtLeast(1.dp)
+        val finalH = fitH.coerceAtLeast(1.dp)
+        Box(
+            modifier = Modifier
+                .size(width = finalW, height = finalH)
+                .background(Color(0xFF0E1217))
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                drawImage(
+                    image = bitmap,
+                    srcOffset = IntOffset.Zero,
+                    srcSize = IntSize(bitmap.width, bitmap.height),
+                    dstOffset = IntOffset.Zero,
+                    dstSize = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1)),
+                    filterQuality = FilterQuality.None,
+                )
+            }
         }
     }
 }

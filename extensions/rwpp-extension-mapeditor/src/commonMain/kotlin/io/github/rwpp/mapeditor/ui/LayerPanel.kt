@@ -47,13 +47,17 @@ import io.github.rwpp.api.ui.aero.AeroSlider
 import io.github.rwpp.api.ui.aero.AeroTextField
 import io.github.rwpp.api.ui.aero.AnimatedDialog
 import io.github.rwpp.mapeditor.editor.EditorState
+import io.github.rwpp.mapeditor.tmx.TmxGroupLayer
+import io.github.rwpp.mapeditor.tmx.TmxImageLayer
 import io.github.rwpp.mapeditor.tmx.TmxObjectGroup
 import io.github.rwpp.mapeditor.tmx.TmxTileLayer
+import io.github.rwpp.mapeditor.tmx.basename
 import kotlin.math.roundToInt
 
 private sealed class LayerDialogPrompt {
     data object AddTile : LayerDialogPrompt()
     data object AddGroup : LayerDialogPrompt()
+    data object AddImage : LayerDialogPrompt()
     data class Rename(val index: Int, val currentName: String) : LayerDialogPrompt()
 }
 
@@ -67,6 +71,7 @@ fun LayerPanel(
     state: EditorState,
     modifier: Modifier = Modifier,
     embedded: Boolean = false,
+    actions: EditorActions? = null,
 ) {
     state.structureRevision
     val map = state.map
@@ -138,6 +143,12 @@ fun LayerPanel(
                         modifier = Modifier.weight(1f),
                         height = 26.dp,
                     )
+                    EditorButton(
+                        text = readI18n("mapeditor.layer.addImage"),
+                        onClick = { prompt = LayerDialogPrompt.AddImage },
+                        modifier = Modifier.weight(1f),
+                        height = 26.dp,
+                    )
                 }
             }
 
@@ -159,9 +170,27 @@ fun LayerPanel(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         items(entries, key = { "${it.index}-${System.identityHashCode(it.value)}" }) { (index, item) ->
-                            val isTile = item is TmxTileLayer
-                            val selected = if (isTile) index == state.activeLayerIndex else index == state.activeObjectGroupIndex
-                            val accent = if (isTile) colors.primary else colors.secondary
+                            val selected = when (item) {
+                                is TmxTileLayer -> index == state.activeLayerIndex && state.activePanelLayerIndex == index
+                                is TmxObjectGroup -> index == state.activeObjectGroupIndex && state.activePanelLayerIndex == index
+                                else -> index == state.activePanelLayerIndex
+                            } || when (item) {
+                                is TmxTileLayer -> index == state.activeLayerIndex && state.activePanelLayerIndex !in map.layers.indices
+                                is TmxObjectGroup -> index == state.activeObjectGroupIndex && state.activePanelLayerIndex !in map.layers.indices
+                                else -> false
+                            }
+                            val badgeText = when (item) {
+                                is TmxTileLayer -> "TILE"
+                                is TmxObjectGroup -> "OBJ"
+                                is TmxImageLayer -> "IMG"
+                                is TmxGroupLayer -> "GRP"
+                            }
+                            val accent = when (item) {
+                                is TmxTileLayer -> colors.primary
+                                is TmxObjectGroup -> colors.secondary
+                                is TmxImageLayer -> colors.tertiary
+                                is TmxGroupLayer -> colors.primary.copy(alpha = 0.8f)
+                            }
                             val border = if (selected) accent else colors.outlineVariant.copy(alpha = 0.55f)
                             val bg = if (selected) accent.copy(alpha = 0.14f) else colors.surfaceVariant.copy(alpha = 0.28f)
 
@@ -174,7 +203,12 @@ fun LayerPanel(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null,
                                     ) {
-                                        if (isTile) state.activeLayerIndex = index else state.activeObjectGroupIndex = index
+                                        state.activePanelLayerIndex = index
+                                        when (item) {
+                                            is TmxTileLayer -> state.activeLayerIndex = index
+                                            is TmxObjectGroup -> state.activeObjectGroupIndex = index
+                                            else -> Unit
+                                        }
                                         state.bumpStructure()
                                     }
                                     .padding(horizontal = 8.dp, vertical = 5.dp),
@@ -186,8 +220,8 @@ fun LayerPanel(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     AeroBadge(
-                                        text = if (isTile) "TILE" else "OBJ",
-                                        color = if (isTile) colors.primary else colors.secondary,
+                                        text = badgeText,
+                                        color = accent,
                                     )
                                     Text(
                                         text = item.name.ifBlank { "#$index" },
@@ -198,12 +232,21 @@ fun LayerPanel(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    if (item is TmxObjectGroup) {
-                                        Text(
+                                    when (item) {
+                                        is TmxObjectGroup -> Text(
                                             text = "(${item.objects.size})",
                                             fontSize = 11.sp,
                                             color = colors.onSurfaceVariant,
                                         )
+                                        is TmxGroupLayer -> Text(
+                                            text = "(${item.layers.size})",
+                                            fontSize = 11.sp,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                        is TmxImageLayer -> if (item.missing) {
+                                            Text(text = "[!]", fontSize = 11.sp, color = colors.error)
+                                        }
+                                        else -> Unit
                                     }
                                     EditorButton(
                                         text = readI18n(if (item.visible) "mapeditor.layer.hide" else "mapeditor.layer.show"),
@@ -230,6 +273,67 @@ fun LayerPanel(
                                             valueRange = 0f..1f,
                                             modifier = Modifier.weight(1f),
                                         )
+                                    }
+                                    if (item is TmxImageLayer) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = basename(item.imageSource).ifBlank { readI18n("mapeditor.layer.noImage") },
+                                                fontSize = 10.sp,
+                                                color = if (item.missing) colors.error else colors.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (actions != null) {
+                                                EditorButton(
+                                                    text = readI18n("mapeditor.layer.pickImage"),
+                                                    onClick = { actions.attachImageLayerImage(index) },
+                                                    height = 22.dp,
+                                                )
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            var oxText by remember(item, item.offsetX) { mutableStateOf(item.offsetX.roundToInt().toString()) }
+                                            var oyText by remember(item, item.offsetY) { mutableStateOf(item.offsetY.roundToInt().toString()) }
+                                            AeroTextField(
+                                                value = oxText,
+                                                onValueChange = { v ->
+                                                    oxText = v
+                                                    v.trim().toDoubleOrNull()?.let { state.setImageLayerOffset(index, it, item.offsetY) }
+                                                },
+                                                placeholder = "X",
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            AeroTextField(
+                                                value = oyText,
+                                                onValueChange = { v ->
+                                                    oyText = v
+                                                    v.trim().toDoubleOrNull()?.let { state.setImageLayerOffset(index, item.offsetX, it) }
+                                                },
+                                                placeholder = "Y",
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            EditorButton(
+                                                text = "RX",
+                                                selected = item.repeatX,
+                                                height = 22.dp,
+                                                onClick = { state.setImageLayerRepeat(index, !item.repeatX, item.repeatY) },
+                                            )
+                                            EditorButton(
+                                                text = "RY",
+                                                selected = item.repeatY,
+                                                height = 22.dp,
+                                                onClick = { state.setImageLayerRepeat(index, item.repeatX, !item.repeatY) },
+                                            )
+                                        }
                                     }
                                 }
 
@@ -285,11 +389,13 @@ fun LayerPanel(
         val title = when (active) {
             LayerDialogPrompt.AddTile -> "ADD TILE LAYER"
             LayerDialogPrompt.AddGroup -> "ADD OBJECT GROUP"
+            LayerDialogPrompt.AddImage -> "ADD IMAGE LAYER"
             is LayerDialogPrompt.Rename -> "RENAME LAYER"
         }
         val initial = when (active) {
             LayerDialogPrompt.AddTile -> "Layer ${(map?.layers?.size ?: 0) + 1}"
             LayerDialogPrompt.AddGroup -> "Objects ${(map?.layers?.size ?: 0) + 1}"
+            LayerDialogPrompt.AddImage -> "Image ${(map?.layers?.size ?: 0) + 1}"
             is LayerDialogPrompt.Rename -> active.currentName
         }
         LayerNameDialog(
@@ -301,6 +407,7 @@ fun LayerPanel(
                     when (active) {
                         LayerDialogPrompt.AddTile -> state.addTileLayer(clean)
                         LayerDialogPrompt.AddGroup -> state.addObjectGroup(clean)
+                        LayerDialogPrompt.AddImage -> state.addImageLayer(clean)
                         is LayerDialogPrompt.Rename -> state.renameLayer(active.index, clean)
                     }
                 }

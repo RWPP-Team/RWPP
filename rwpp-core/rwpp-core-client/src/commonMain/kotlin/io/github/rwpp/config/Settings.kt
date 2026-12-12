@@ -96,6 +96,7 @@ data class Settings(
     /** Mod resource rows arrangement: "vertical" or "horizontal". */
     var hudCustomResourcesLayout: String = "vertical",
     var hudChatShowTeam: Boolean = false,
+    var hudChatShowSpawn: Boolean = false,
     var hudChatShowTimestamp: Boolean = false,
     /** Use each player's configured team color for unit markers on the Aero minimap. */
     var minimapUsePlayerColors: Boolean = false,

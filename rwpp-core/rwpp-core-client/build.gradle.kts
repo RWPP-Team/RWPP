@@ -25,24 +25,6 @@ val effectiveReleaseVersion = providers.gradleProperty("rwppPreviewVersion").orN
 description = "RWPP internal client implementation, UI screens, HUD, gameplay features, and client mixins."
 group = "io.github.rwpp"
 
-val scopeTreeVersion = "0.1.1"
-val scopeTreeGroup = "io.github.minxyzgo"
-val scopeTreeCompiler = configurations.create("scopeTreeCompiler") {
-    isCanBeResolved = true
-    isCanBeConsumed = false
-    isTransitive = false
-}.also { dependencies.add(it.name, "$scopeTreeGroup:compose-scope-tree-compiler-plugin:$scopeTreeVersion") }
-
-tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
-    inputs.files(scopeTreeCompiler)
-    compilerOptions.freeCompilerArgs.add(
-        "-Xcompiler-plugin-order=dev.composescopetree.compiler>androidx.compose.compiler.plugins.kotlin"
-    )
-    compilerOptions.freeCompilerArgs.add(
-        providers.provider { "-Xplugin=${scopeTreeCompiler.singleFile.absolutePath}" }
-    )
-}
-
 if (providers.gradleProperty("generateAboutLibraries").orNull == "true") {
     pluginManager.apply("com.mikepenz.aboutlibraries.plugin")
 }
@@ -177,7 +159,6 @@ kotlin {
             api(libs.compose.material3)
             api(libs.compose.components.resources)
             api(libs.compose.ui)
-            api("$scopeTreeGroup:compose-scope-tree-compose-ui:$scopeTreeVersion")
             api(libs.compose.material.icons.core)
             api(libs.koin.annotations)
             api(libs.koin.compose)
@@ -211,9 +192,6 @@ kotlin {
             implementation(libs.coil.gif)
         }
 
-        jvmMain {
-            kotlin.srcDir("src/scopeTreeProbe/kotlin")
-        }
         jvmMain.dependencies {
             compileOnly(files("$rootDir/lib/slick.jar"))
             compileOnly(libs.lwjgl.get().toString()) { isTransitive = false }

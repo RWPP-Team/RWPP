@@ -9,8 +9,10 @@
 
 package io.github.rwpp.api.mixin.event
 
+import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.api.event.hooks.publishNativeAfterTick
 import io.github.rwpp.api.event.hooks.publishNativeBeforeTick
+import io.github.rwpp.api.game.impl.SyncedSimulationExecutor
 import io.github.rwpp.api.game.rules.AreaRestrictions
 import kim.der.relaycn.asm.api.annotation.AsmInject
 import kim.der.relaycn.asm.api.annotation.AsmMixin
@@ -21,6 +23,7 @@ object SimulationEventMixin {
     @AsmInject(method = "updateAllGame(F)V", target = InjectionPoint.HEAD, require = 1)
     fun publishBeforeTick(target: Any, deltaTime: Float) {
         publishNativeBeforeTick(target)
+        SyncedSimulationExecutor.beforeTick(target as GameEngine)
         AreaRestrictions.beforeTick()
     }
 

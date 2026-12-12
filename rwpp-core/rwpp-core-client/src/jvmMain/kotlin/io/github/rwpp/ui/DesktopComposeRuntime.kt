@@ -156,13 +156,7 @@ internal object DesktopComposeRuntime {
                         created._input = container.input
                         created.updateBounds(container.width, container.height)
                         isLoading = false
-                        DesktopScopeTreeMetrics.mount {
-                            created.setContent {
-                                DesktopScopeTreeMetrics.Content {
-                                    DesktopScopeTreeProbe { MainComposeContent() }
-                                }
-                            }
-                        }
+                        created.setContent { MainComposeContent() }
                         created
                     } catch (error: Throwable) {
                         runCatching { created.close() }
@@ -209,30 +203,23 @@ internal object DesktopComposeRuntime {
         }
         val perfFrameStart = if (perfLogEnabled) System.nanoTime() else 0L
         if (wallpaperChanged || framePacer.shouldRender(System.nanoTime(), settings.hudRefreshRate)) {
-            if (DesktopScopeTreeMetrics.isActive) {
-                bridge.call {
-                    if (wallpaperChanged || gameplayChanged) scene.forceFrame()
-                    DesktopScopeTreeMetrics.render(scene)
-                }
-            } else {
-                // Phase 1 on AWT without borrowing the GL context avoids 60Hz wglMakeCurrent GPU stalls
-                // on idle frames where Compose has no visual invalidations.
-                val prepStart = if (perfLogEnabled) System.nanoTime() else 0L
-                val needsDraw = bridge.callOnAwt {
-                    if (wallpaperChanged || gameplayChanged) scene.forceFrame()
-                    scene.prepareFrame()
-                }
+            // Phase 1 on AWT without borrowing the GL context avoids 60Hz wglMakeCurrent GPU stalls
+            // on idle frames where Compose has no visual invalidations.
+            val prepStart = if (perfLogEnabled) System.nanoTime() else 0L
+            val needsDraw = bridge.callOnAwt {
+                if (wallpaperChanged || gameplayChanged) scene.forceFrame()
+                scene.prepareFrame()
+            }
+            if (perfLogEnabled) {
+                perfPrepareCount++
+                perfPrepareNs += System.nanoTime() - prepStart
+            }
+            if (needsDraw) {
+                val drawStart = if (perfLogEnabled) System.nanoTime() else 0L
+                bridge.call { scene.drawPreparedFrame() }
                 if (perfLogEnabled) {
-                    perfPrepareCount++
-                    perfPrepareNs += System.nanoTime() - prepStart
-                }
-                if (needsDraw) {
-                    val drawStart = if (perfLogEnabled) System.nanoTime() else 0L
-                    bridge.call { scene.drawPreparedFrame() }
-                    if (perfLogEnabled) {
-                        perfDrawCount++
-                        perfDrawNs += System.nanoTime() - drawStart
-                    }
+                    perfDrawCount++
+                    perfDrawNs += System.nanoTime() - drawStart
                 }
             }
         }

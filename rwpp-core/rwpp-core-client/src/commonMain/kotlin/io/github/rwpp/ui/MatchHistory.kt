@@ -569,8 +569,6 @@ private fun MatchHistoryText(
 internal fun matchHistoryMapTitle(path: String?, fallback: String): String =
     MapNames.getPrettyMapName(path.orEmpty()).ifBlank { fallback }
 
-// These labels are plain values. Tracking a value-returning composable can skip its body
-// on recomposition and leave the result unset in ComposeScopeTree 0.1.1.
 internal fun matchOutcomeLabel(outcome: MatchOutcome): String = readI18n(
     when (outcome) {
         MatchOutcome.IN_PROGRESS -> "rwpp.matchHistory.outcome.inProgress"

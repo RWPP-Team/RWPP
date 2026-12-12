@@ -8,6 +8,7 @@
 package io.github.rwpp.api.net.impl
 
 import com.corrodinggames.rts.gameFramework.network.*
+import io.github.rwpp.api.game.impl.NativeReconnectSupport
 import io.github.rwpp.api.net.transport.TransportRuntime
 import java.lang.reflect.InvocationTargetException
 import java.net.ServerSocket
@@ -39,7 +40,9 @@ internal fun <T> callNativeConnect(original: () -> T): T {
 internal object NativeTcpCallbacks {
     fun connect(address: String, forceTcp: Boolean, original: (String, Boolean) -> Socket): Socket {
         if (NativeNetworkSettings.mode == "vanilla" || !TransportRuntime.isInstalled) {
-            return callNativeConnect { original(address, forceTcp) }
+            return callNativeConnect { original(address, forceTcp) }.also { socket ->
+                NativeReconnectSupport.recordConnectedSocket(socket, address, forceTcp)
+            }
         }
         val prior = NativeNetworkSettings.tcpOnly.get()
         NativeNetworkSettings.tcpOnly.set(
@@ -47,7 +50,9 @@ internal object NativeTcpCallbacks {
         )
         try {
             // Keep native address/relay resolution, but choose our socket rather than native RUDP.
-            return callNativeConnect { original(address, true) }
+            return callNativeConnect { original(address, true) }.also { socket ->
+                NativeReconnectSupport.recordConnectedSocket(socket, address, forceTcp)
+            }
         } finally {
             NativeNetworkSettings.tcpOnly.set(prior)
         }

@@ -249,6 +249,7 @@ class MainMenuScreen : Screen {
             onClick = {
                 val game = appKoin.get<Game>()
                 game.hostNewSinglePlayer(false)
+                navigator.koinScope.get<BattleRoomScreen>().bindSession(game.gameRoom.lastSubmittedSessionToken)
                 navigator.push<BattleRoomScreen>()
             }
         )
@@ -267,6 +268,7 @@ class MainMenuScreen : Screen {
             onClick = {
                 val game = appKoin.get<Game>()
                 game.hostNewSinglePlayer(true)
+                navigator.koinScope.get<BattleRoomScreen>().bindSession(game.gameRoom.lastSubmittedSessionToken)
                 navigator.push<BattleRoomScreen>()
             }
         )

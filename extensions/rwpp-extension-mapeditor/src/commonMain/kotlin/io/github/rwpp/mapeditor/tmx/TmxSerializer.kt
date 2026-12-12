@@ -42,13 +42,59 @@ object TmxSerializer {
         // Map, layer and object-group properties are read only from the value attribute.
         writeProperties(xml, map.properties, allowTextNode = false)
         for (tileset in map.tilesets) writeTileset(xml, tileset)
-        for (item in map.layers) when (item) {
-            is TmxTileLayer -> writeLayer(xml, item)
-            is TmxObjectGroup -> writeObjectGroup(xml, item)
-        }
+        for (item in map.layers) writeLayerItem(xml, item)
         xml.indent--
         xml.line("</map>")
         return xml.toString() + "\n"
+    }
+
+    /** Writes a standalone Tiled `.tsx` file for a tileset definition. */
+    fun serializeTsx(tileset: TmxTileset, imageSourceOverride: String? = null, includeEmbeddedPng: Boolean = false): String {
+        val xml = Xml()
+        xml.line("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+        val attributes = mutableListOf(
+            "version=\"1.10\"",
+            "name=\"${esc(tileset.name)}\"",
+            "tilewidth=\"${tileset.tileWidth}\"",
+            "tileheight=\"${tileset.tileHeight}\"",
+        )
+        if (tileset.spacing != 0) attributes += "spacing=\"${tileset.spacing}\""
+        if (tileset.margin != 0) attributes += "margin=\"${tileset.margin}\""
+        if (tileset.tileCount > 0) attributes += "tilecount=\"${tileset.tileCount}\""
+        if (tileset.columns > 0) attributes += "columns=\"${tileset.columns}\""
+        xml.line("<tileset ${attributes.joinToString(" ")}${extra(tileset.extraAttrs)}>")
+        xml.indent++
+        val properties = TmxProperties(tileset.properties)
+        if (!includeEmbeddedPng || tileset.builtin) properties.remove(TmxTileset.EMBEDDED_PNG)
+        writeProperties(xml, properties, allowTextNode = true)
+        val imgSrc = (imageSourceOverride ?: tileset.imageSource.ifBlank { tileset.image }).trim()
+        if (imgSrc.isNotEmpty()) {
+            val image = mutableListOf("source=\"${esc(imgSrc)}\"")
+            tileset.imageTrans?.let { image += "trans=\"${esc(it)}\"" }
+            if (tileset.imageWidth > 0) image += "width=\"${tileset.imageWidth}\""
+            if (tileset.imageHeight > 0) image += "height=\"${tileset.imageHeight}\""
+            xml.line("<image ${image.joinToString(" ")}/>")
+        }
+        for ((id, tileProperties) in tileset.tileProperties) {
+            if (tileProperties.isEmpty()) continue
+            xml.line("<tile id=\"$id\">")
+            xml.indent++
+            writeProperties(xml, tileProperties, allowTextNode = false)
+            xml.indent--
+            xml.line("</tile>")
+        }
+        xml.indent--
+        xml.line("</tileset>")
+        return xml.toString() + "\n"
+    }
+
+    private fun writeLayerItem(xml: Xml, item: TmxLayerItem) {
+        when (item) {
+            is TmxTileLayer -> writeLayer(xml, item)
+            is TmxObjectGroup -> writeObjectGroup(xml, item)
+            is TmxImageLayer -> writeImageLayer(xml, item)
+            is TmxGroupLayer -> writeGroupLayer(xml, item)
+        }
     }
 
     fun encodeLayerData(data: IntArray): String {
@@ -123,14 +169,17 @@ object TmxSerializer {
         if (obj.name.isNotEmpty()) attributes += "name=\"${esc(obj.name)}\""
         if (obj.type.isNotEmpty()) attributes += "type=\"${esc(obj.type)}\""
         obj.gid?.let { attributes += "gid=\"${it.toLong() and 0xFFFF_FFFFL}\"" }
+        obj.template?.takeIf { it.isNotBlank() }?.let { attributes += "template=\"${esc(it)}\"" }
         attributes += "x=\"${number(obj.x)}\""
         attributes += "y=\"${number(obj.y)}\""
         if (obj.width != 0.0) attributes += "width=\"${number(obj.width)}\""
         if (obj.height != 0.0) attributes += "height=\"${number(obj.height)}\""
         obj.rotation?.let { attributes += "rotation=\"${number(it)}\"" }
         if (!obj.visible) attributes += "visible=\"0\""
+        val hasShape = obj.polygon != null || obj.polyline != null || obj.text != null || obj.point || obj.ellipse
+        val hasImage = !obj.imageSource.isNullOrBlank()
         val head = "<object ${attributes.joinToString(" ")}${extra(obj.extraAttrs)}"
-        if (obj.properties.isEmpty() && !obj.point && !obj.ellipse) {
+        if (obj.properties.isEmpty() && !hasShape && !hasImage) {
             xml.line("$head/>")
             return
         }
@@ -138,10 +187,104 @@ object TmxSerializer {
         xml.indent++
         // Object properties (maps/a.java) accept either the value attribute or a text node.
         writeProperties(xml, obj.properties, allowTextNode = true)
-        if (obj.point) xml.line("<point/>")
-        if (obj.ellipse) xml.line("<ellipse/>")
+        when {
+            obj.polygon != null -> xml.line("<polygon points=\"${formatPoints(obj.polygon!!)}\"/>")
+            obj.polyline != null -> xml.line("<polyline points=\"${formatPoints(obj.polyline!!)}\"/>")
+            obj.text != null -> writeTextElement(xml, obj.text!!)
+            obj.point -> xml.line("<point/>")
+            obj.ellipse -> xml.line("<ellipse/>")
+        }
+        obj.imageSource?.takeIf { it.isNotBlank() }?.let { xml.line("<image source=\"${esc(it)}\"/>") }
         xml.indent--
         xml.line("</object>")
+    }
+
+    private fun formatPoints(points: List<TmxPoint>): String =
+        points.joinToString(" ") { "${number(it.x)},${number(it.y)}" }
+
+    private fun writeTextElement(xml: Xml, text: TmxText) {
+        val attributes = mutableListOf<String>()
+        text.fontFamily?.let { attributes += "fontfamily=\"${esc(it)}\"" }
+        text.pixelSize?.let { attributes += "pixelsize=\"$it\"" }
+        if (text.wrap) attributes += "wrap=\"1\""
+        text.color?.let { attributes += "color=\"${esc(it)}\"" }
+        if (text.bold) attributes += "bold=\"1\""
+        if (text.italic) attributes += "italic=\"1\""
+        if (text.underline) attributes += "underline=\"1\""
+        if (text.strikeout) attributes += "strikeout=\"1\""
+        if (!text.kerning) attributes += "kerning=\"0\""
+        text.halign?.let { attributes += "halign=\"${esc(it)}\"" }
+        text.valign?.let { attributes += "valign=\"${esc(it)}\"" }
+        val attrPart = if (attributes.isEmpty()) "" else " " + attributes.joinToString(" ")
+        xml.line("<text$attrPart${extra(text.extraAttrs)}>${escText(text.text)}</text>")
+    }
+
+    private fun writeImageLayer(xml: Xml, layer: TmxImageLayer) {
+        val attributes = mutableListOf("name=\"${esc(layer.name)}\"")
+        if (layer.offsetX != 0.0) attributes += "offsetx=\"${number(layer.offsetX)}\""
+        if (layer.offsetY != 0.0) attributes += "offsety=\"${number(layer.offsetY)}\""
+        if (layer.parallaxX != 1.0) attributes += "parallaxx=\"${number(layer.parallaxX)}\""
+        if (layer.parallaxY != 1.0) attributes += "parallaxy=\"${number(layer.parallaxY)}\""
+        if (layer.repeatX) attributes += "repeatx=\"1\""
+        if (layer.repeatY) attributes += "repeaty=\"1\""
+        layer.tintColor?.let { attributes += "tintcolor=\"${esc(it)}\"" }
+        if (!layer.visible) attributes += "visible=\"0\""
+        if (layer.opacity != 1f) attributes += "opacity=\"${number(layer.opacity.toDouble())}\""
+        val hasImage = layer.imageSource.isNotEmpty() || layer.imageWidth > 0 || layer.imageHeight > 0 ||
+            layer.imageDataText != null || layer.imageTrans != null || layer.imageTransPresent || layer.imageExtraAttrs.isNotEmpty()
+        val head = "<imagelayer ${attributes.joinToString(" ")}${extra(layer.extraAttrs)}"
+        if (layer.properties.isEmpty() && !hasImage) {
+            xml.line("$head/>")
+            return
+        }
+        xml.line("$head>")
+        xml.indent++
+        writeProperties(xml, layer.properties, allowTextNode = true)
+        if (hasImage) {
+            val imageAttrs = mutableListOf<String>()
+            layer.imageFormat?.let { imageAttrs += "format=\"${esc(it)}\"" }
+            if (layer.imageSource.isNotEmpty()) imageAttrs += "source=\"${esc(layer.imageSource)}\""
+            if (layer.imageTrans != null) {
+                imageAttrs += "trans=\"${esc(layer.imageTrans!!)}\""
+            } else if (layer.imageTransPresent) {
+                imageAttrs += "trans=\"\""
+            }
+            if (layer.imageWidth > 0) imageAttrs += "width=\"${layer.imageWidth}\""
+            if (layer.imageHeight > 0) imageAttrs += "height=\"${layer.imageHeight}\""
+            val imgAttrText = if (imageAttrs.isEmpty()) "" else " " + imageAttrs.joinToString(" ")
+            val dataText = layer.imageDataText
+            if (dataText != null) {
+                xml.line("<image$imgAttrText${extra(layer.imageExtraAttrs)}>")
+                xml.indent++
+                val enc = layer.imageDataEncoding?.let { " encoding=\"${esc(it)}\"" }.orEmpty()
+                xml.line("<data$enc>")
+                xml.raw(dataText)
+                xml.line("</data>")
+                xml.indent--
+                xml.line("</image>")
+            } else {
+                xml.line("<image$imgAttrText${extra(layer.imageExtraAttrs)}/>")
+            }
+        }
+        xml.indent--
+        xml.line("</imagelayer>")
+    }
+
+    private fun writeGroupLayer(xml: Xml, group: TmxGroupLayer) {
+        val attributes = mutableListOf("name=\"${esc(group.name)}\"")
+        if (group.offsetX != 0.0) attributes += "offsetx=\"${number(group.offsetX)}\""
+        if (group.offsetY != 0.0) attributes += "offsety=\"${number(group.offsetY)}\""
+        if (group.parallaxX != 1.0) attributes += "parallaxx=\"${number(group.parallaxX)}\""
+        if (group.parallaxY != 1.0) attributes += "parallaxy=\"${number(group.parallaxY)}\""
+        group.tintColor?.let { attributes += "tintcolor=\"${esc(it)}\"" }
+        if (!group.visible) attributes += "visible=\"0\""
+        if (group.opacity != 1f) attributes += "opacity=\"${number(group.opacity.toDouble())}\""
+        xml.line("<group ${attributes.joinToString(" ")}${extra(group.extraAttrs)}>")
+        xml.indent++
+        writeProperties(xml, group.properties, allowTextNode = false)
+        for (child in group.layers) writeLayerItem(xml, child)
+        xml.indent--
+        xml.line("</group>")
     }
 
     private fun writeObjectGroup(xml: Xml, group: TmxObjectGroup) {

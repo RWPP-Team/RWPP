@@ -14,6 +14,7 @@ import io.github.rwpp.mapeditor.game.GameAssetSource
 import io.github.rwpp.mapeditor.game.MacroBrushStore
 import io.github.rwpp.mapeditor.game.TileRaster
 import io.github.rwpp.mapeditor.game.TilesetImageLoader
+import io.github.rwpp.mapeditor.game.TilesetLibrary
 import io.github.rwpp.mapeditor.game.UnitCatalog
 import io.github.rwpp.mapeditor.tmx.FLIP_D
 import io.github.rwpp.mapeditor.tmx.FLIP_H
@@ -38,8 +39,14 @@ class TilesetUiMemory(private val prefsFile: File) {
     var lastActiveTilesetKey: String? = null
         private set
     val openedBuiltinTilesets = ArrayList<String>()
+    /** Recently opened/saved external `.tsx` file paths for one-click reuse. */
+    val recentTsxPaths = ArrayList<String>()
     /** Default ON: object & unit placement/dragging snaps to map tile grid (toggleable in Settings). */
     var snapObjectsToGrid: Boolean = true
+    /** Ignore zoom threshold & icon hiding for the currently selected object so its name stays visible. */
+    var alwaysShowSelectedObjectName: Boolean = false
+    /** Canvas font size (sp) for map object labels (8..28sp). */
+    var objectLabelFontSize: Float = 10f
 
     init {
         load()
@@ -81,6 +88,15 @@ class TilesetUiMemory(private val prefsFile: File) {
         while (openedBuiltinTilesets.size > 32) openedBuiltinTilesets.removeAt(openedBuiltinTilesets.lastIndex)
     }
 
+    fun recordRecentTsx(file: File) {
+        val path = file.absolutePath
+        if (path.isBlank()) return
+        recentTsxPaths.removeAll { it.equals(path, ignoreCase = true) }
+        recentTsxPaths.add(0, path)
+        while (recentTsxPaths.size > 32) recentTsxPaths.removeAt(recentTsxPaths.lastIndex)
+        save()
+    }
+
     private fun load() {
         if (!prefsFile.isFile) return
         runCatching {
@@ -92,12 +108,20 @@ class TilesetUiMemory(private val prefsFile: File) {
             props.getProperty("pickerFirstIndex")?.toIntOrNull()?.coerceAtLeast(0)?.let { pickerFirstIndex = it }
             props.getProperty("pickerFirstOffset")?.toIntOrNull()?.coerceAtLeast(0)?.let { pickerFirstOffset = it }
             props.getProperty("snapObjectsToGrid")?.toBooleanStrictOrNull()?.let { snapObjectsToGrid = it }
+            props.getProperty("alwaysShowSelectedObjectName")?.toBooleanStrictOrNull()?.let { alwaysShowSelectedObjectName = it }
+            props.getProperty("objectLabelFontSize")?.toFloatOrNull()?.takeIf { it in 8f..28f }?.let { objectLabelFontSize = it }
             val opened = props.getProperty("openedBuiltins").orEmpty()
             openedBuiltinTilesets.clear()
             opened.split('\n').map(String::trim).filter { it.isNotEmpty() && !BuiltinTilesets.isUnitTilesetPath(it) }
                 .distinctBy { it.lowercase() }
                 .take(32)
                 .forEach(openedBuiltinTilesets::add)
+            val recent = props.getProperty("recentTsxPaths").orEmpty()
+            recentTsxPaths.clear()
+            recent.split('\n').map(String::trim).filter { it.isNotEmpty() }
+                .distinctBy { it.lowercase() }
+                .take(32)
+                .forEach(recentTsxPaths::add)
         }
     }
 
@@ -111,7 +135,10 @@ class TilesetUiMemory(private val prefsFile: File) {
             props.setProperty("pickerFirstIndex", pickerFirstIndex.toString())
             props.setProperty("pickerFirstOffset", pickerFirstOffset.toString())
             props.setProperty("snapObjectsToGrid", snapObjectsToGrid.toString())
+            props.setProperty("alwaysShowSelectedObjectName", alwaysShowSelectedObjectName.toString())
+            props.setProperty("objectLabelFontSize", objectLabelFontSize.toString())
             props.setProperty("openedBuiltins", openedBuiltinTilesets.joinToString("\n"))
+            props.setProperty("recentTsxPaths", recentTsxPaths.joinToString("\n"))
             prefsFile.outputStream().writer(Charsets.UTF_8).use { props.store(it, "RWPP Map Editor Tileset Memory") }
         }
     }
@@ -128,6 +155,7 @@ class EditorServices(
     val units: UnitCatalog by lazy { UnitCatalog(builtins) }
     val playtest: PlaytestController = PlaytestController()
     val tilesetMemory: TilesetUiMemory by lazy { TilesetUiMemory(File(dataDirectory, "mapeditor-tileset-prefs.properties")) }
+    val tilesetLibrary: TilesetLibrary by lazy { TilesetLibrary(dataDirectory, gameRoot) }
     val macroStore: MacroBrushStore by lazy { MacroBrushStore(File(dataDirectory, "mapeditor-macros.properties")) }
 
     /** Persistent active editor state so launching a live playtest and returning preserves the map. */

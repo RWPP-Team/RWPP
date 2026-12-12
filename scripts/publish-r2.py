@@ -52,7 +52,7 @@ OFFICIAL_OPTIONAL_EXTENSIONS: tuple[dict[str, object], ...] = (
         "categories": ["工具"],
         "license": "Apache-2.0",
         "homepage": "https://github.com/RWPP-Team/RWPP",
-        "notes": "需安装 RWPP 2.1.0 或更高版本，并在 RWML 扩展页启用。",
+        "notes": "需安装 RWPP {version} 或更高版本，并在 RWML 扩展页启用。",
     },
     {
         "id": "io.github.rwpp.diplomacy",
@@ -64,7 +64,7 @@ OFFICIAL_OPTIONAL_EXTENSIONS: tuple[dict[str, object], ...] = (
         "categories": ["玩法模式"],
         "license": "Apache-2.0",
         "homepage": "https://github.com/RWPP-Team/RWPP",
-        "notes": "需安装 RWPP 2.1.0 或更高版本，房主启用后访客免装即可游玩。",
+        "notes": "需安装 RWPP {version} 或更高版本，房主启用后访客免装即可游玩。",
     },
     {
         "id": "io.github.rwpp.latejoin",
@@ -76,7 +76,7 @@ OFFICIAL_OPTIONAL_EXTENSIONS: tuple[dict[str, object], ...] = (
         "categories": ["玩法模式"],
         "license": "Apache-2.0",
         "homepage": "https://github.com/RWPP-Team/RWPP",
-        "notes": "需安装 RWPP 2.1.0 或更高版本。",
+        "notes": "需安装 RWPP {version} 或更高版本。",
     },
     {
         "id": "io.github.rwpp.theme.gemini",
@@ -88,7 +88,7 @@ OFFICIAL_OPTIONAL_EXTENSIONS: tuple[dict[str, object], ...] = (
         "categories": ["主题"],
         "license": "Apache-2.0",
         "homepage": "https://github.com/RWPP-Team/RWPP",
-        "notes": "需安装 RWPP 2.1.0 或更高版本。",
+        "notes": "需安装 RWPP {version} 或更高版本。",
     },
     {
         "id": "io.github.rwpp.theme.librocket",
@@ -100,7 +100,7 @@ OFFICIAL_OPTIONAL_EXTENSIONS: tuple[dict[str, object], ...] = (
         "categories": ["主题"],
         "license": "Apache-2.0",
         "homepage": "https://github.com/RWPP-Team/RWPP",
-        "notes": "需安装 RWPP 2.1.0 或更高版本。",
+        "notes": "需安装 RWPP {version} 或更高版本。",
     },
 )
 
@@ -237,10 +237,18 @@ def collect(assets: pathlib.Path, version: str, platforms: tuple[str, ...]) -> l
         clients = sorted(assets.glob(f"rwpp-extension-client-*-{platform}.jar"))
         if len(clients) != 1:
             raise SystemExit(f"expected one rwpp-extension-client-*-{platform}.jar, found {clients}")
-        for path in (*tombstones, *clients):
+        for path in (*clients, *tombstones):
             properties = descriptor(path)
             if properties["version"] != version:
                 raise SystemExit(f"{path.name} declares {properties['version']}, expected {version}")
+            if properties["id"] == ENTRY_ID:
+                main_class = properties.get("mainClass", "").replace(".", "/") + ".class"
+                with zipfile.ZipFile(path) as archive:
+                    names = set(archive.namelist())
+                if main_class in names or any(re.fullmatch(r"classes\d*\.dex", n) for n in names):
+                    raise SystemExit(
+                        f"{path.name} must be fail-closed (must not contain {main_class} or classes*.dex before parts join)"
+                    )
             sha, size = digest(path)
             found.append((platform, path, properties, sha, size))
     return found
@@ -465,7 +473,7 @@ def main() -> int:
         ext_entry["homepage"] = str(spec["homepage"])
         ext_entry["platforms"] = ext_platforms
         ext_entry["updatedAt"] = today
-        ext_entry["notes"] = str(spec["notes"])
+        ext_entry["notes"] = str(spec["notes"]).format(version=version)
         ext_entry["artifacts"] = ext_artifacts
 
     obsolete = old_files - set().union(*(managed_names(item) for item in (*entries, *previews, *archived)))

@@ -16,6 +16,7 @@ import io.github.rwpp.mapeditor.editor.Stamp
 import io.github.rwpp.mapeditor.editor.UnitPreset
 import io.github.rwpp.mapeditor.game.GameAssetSource
 import io.github.rwpp.mapeditor.tmx.TmxMap
+import io.github.rwpp.mapeditor.tmx.TmxObject
 import io.github.rwpp.mapeditor.tmx.TmxObjectGroup
 import io.github.rwpp.mapeditor.tmx.TmxTileLayer
 import io.github.rwpp.mapeditor.tmx.TmxTileset
@@ -492,5 +493,174 @@ class EditorStateTest {
         )
         assertEquals("deepwater", fromPng.terrainGrid[0])
         assertEquals("lava", fromPng.terrainGrid[15])
+    }
+
+    @Test
+    fun selectsNestedObjectsSupportsPolygonHitTestAndPersistsLabelSettings() {
+        val dir = Files.createTempDirectory("rwpp-mapeditor-nested").toFile()
+        val services = EditorServices(GameAssetSource(null, dir), dir, dir)
+        val state = EditorState(services)
+        val map = TmxMap(width = 20, height = 20, tileWidth = 20, tileHeight = 20)
+        val triggers = TmxObjectGroup("Triggers")
+        val inner = TmxObject(id = 1, name = "inner_small", x = 100.0, y = 100.0, width = 20.0, height = 20.0)
+        // Outer enclosing object added AFTER inner (higher z-order!) — previously blocked selecting inner!
+        val outer = TmxObject(id = 2, name = "outer_big", x = 40.0, y = 40.0, width = 200.0, height = 200.0)
+        val poly = TmxObject(
+            id = 3,
+            name = "poly_zone",
+            x = 260.0,
+            y = 100.0,
+            polygon = mutableListOf(
+                io.github.rwpp.mapeditor.tmx.TmxPoint(0.0, 0.0),
+                io.github.rwpp.mapeditor.tmx.TmxPoint(60.0, 0.0),
+                io.github.rwpp.mapeditor.tmx.TmxPoint(30.0, 60.0),
+            ),
+        )
+        triggers.objects += listOf(inner, outer, poly)
+        map.layers += listOf(TmxTileLayer("Ground", 20, 20), triggers)
+        state.loadDocument(LoadedDocument(map, null, "nested.tmx", emptyMap()))
+
+        // Clicking inside inner selects inner even though outer is later in list
+        val hitInner = state.objectAt(110.0, 110.0, 3.0)
+        assertNotNull(hitInner)
+        assertEquals(inner.id, hitInner.second.id)
+
+        // Clicking outside inner (inside outer) selects outer
+        val hitOuter = state.objectAt(60.0, 60.0, 3.0)
+        assertNotNull(hitOuter)
+        assertEquals(outer.id, hitOuter.second.id)
+
+        // Alt+Click cycling when inner is selected cycles to outer at the same overlapping point
+        state.select(hitInner.first, inner.id)
+        val cycled = state.objectAt(110.0, 110.0, 3.0, cycleFromSelected = true)
+        assertNotNull(cycled)
+        assertEquals(outer.id, cycled.second.id)
+
+        // Overlapping stack on the same spot returns both objects and persists when switching selection
+        val hits = state.objectsAt(110.0, 110.0, 3.0)
+        assertEquals(listOf(inner.id, outer.id), hits.map { it.second.id })
+        state.lastPickedCandidates = hits.map { it.first to it.second.id }
+        state.select(hitInner.first, inner.id)
+        assertEquals(listOf(inner.id, outer.id), state.overlappingObjectsForSelection().map { it.second.id })
+        state.select(cycled.first, outer.id)
+        assertEquals(listOf(inner.id, outer.id), state.overlappingObjectsForSelection().map { it.second.id })
+
+        // Polygon bounds & point-in-polygon hit-test
+        val polyBounds = state.objectBounds(poly)
+        assertEquals(260.0, polyBounds[0])
+        assertEquals(100.0, polyBounds[1])
+        assertEquals(60.0, polyBounds[2])
+        assertEquals(60.0, polyBounds[3])
+        assertEquals(poly.id, state.objectAt(290.0, 120.0, 2.0)?.second?.id)
+        assertNull(state.objectAt(262.0, 155.0, 2.0)) // outside triangle corner
+
+        // Settings persistence: alwaysShowSelectedObjectName & objectLabelFontSize
+        state.updateAlwaysShowSelectedObjectName(true)
+        state.updateObjectLabelFontSize(18f)
+        val reloadedMem = io.github.rwpp.mapeditor.editor.TilesetUiMemory(java.io.File(dir, "mapeditor-tileset-prefs.properties"))
+        assertTrue(reloadedMem.alwaysShowSelectedObjectName)
+        assertEquals(18f, reloadedMem.objectLabelFontSize)
+
+        // Image layer add + undo/redo + offset/repeat
+        state.addImageLayer("RefImage", "bg.png")
+        val imgIdx = map.layers.indexOfFirst { it is io.github.rwpp.mapeditor.tmx.TmxImageLayer }
+        assertTrue(imgIdx >= 0)
+        state.setImageLayerOffset(imgIdx, 32.0, -16.0)
+        state.setImageLayerRepeat(imgIdx, repeatX = true, repeatY = false)
+        val imgLayer = map.layers[imgIdx] as io.github.rwpp.mapeditor.tmx.TmxImageLayer
+        assertEquals(32.0, imgLayer.offsetX)
+        assertTrue(imgLayer.repeatX)
+    }
+
+    @Test
+    fun tilesetLibrarySavesEmbeddedTilesetAndDiscoversForQuickOpen() {
+        val dir = Files.createTempDirectory("rwpp-mapeditor-tslib").toFile()
+        val services = EditorServices(GameAssetSource(null, dir), dir, dir)
+        val state = EditorState(services)
+        val map = TmxMap(width = 4, height = 4, tileWidth = 20, tileHeight = 20)
+        map.layers += TmxTileLayer("Ground", 4, 4)
+        state.loadDocument(LoadedDocument(map, null, "tslib.tmx", emptyMap()))
+
+        val png = io.github.rwpp.api.game.map.encodeMapPreviewPng(
+            io.github.rwpp.api.game.map.MapPreviewRaster(40, 20, IntArray(40 * 20) { 0xFF33AA55.toInt() }),
+        )
+        state.importCustomTileset("MyCustomSheet.png", png, tileWidth = 20, tileHeight = 20, spacing = 0)
+        assertEquals(1, map.tilesets.size)
+
+        // Save embedded tileset to personal library
+        val savedTsx = state.saveTilesetToLibrary(0, "SavedBiome")
+        assertNotNull(savedTsx)
+        assertTrue(savedTsx.isFile)
+        assertTrue(java.io.File(savedTsx.parentFile, "SavedBiome.png").isFile)
+
+        // Discover in quick-open library and import into a fresh map
+        val discovered = services.tilesetLibrary.discoverTilesets(null, services.tilesetMemory.recentTsxPaths)
+        assertTrue(discovered.any { it.name == "SavedBiome" && it.kind == io.github.rwpp.mapeditor.game.TilesetSourceKind.LIBRARY })
+
+        val map2 = TmxMap(width = 4, height = 4, tileWidth = 20, tileHeight = 20)
+        map2.layers += TmxTileLayer("Ground", 4, 4)
+        state.loadDocument(LoadedDocument(map2, null, "map2.tmx", emptyMap()))
+        assertTrue(state.importTsxTileset(savedTsx, embedIntoMap = true))
+        assertEquals(1, map2.tilesets.size)
+        assertFalse(map2.tilesets[0].missing)
+        assertNotNull(map2.tilesets[0].embeddedPng)
+    }
+
+    @Test
+    fun detectsCaseInsensitiveAndAliasVanillaTriggerProperties() {
+        val obj = TmxObject(
+            id = 10,
+            name = "city_trigger",
+            type = "unitdetect",
+            properties = io.github.rwpp.mapeditor.tmx.tmxProperties(
+                "whenActivatedIds" to "612, 614",
+                "activateIds" to "1000",
+                "resetActivationAfter" to "15s",
+                "globalMessage_TextColor" to "#ff0000",
+                "onlybuildings" to "true",
+            ),
+        )
+        val fields = io.github.rwpp.mapeditor.game.ObjectTypes.fieldsFor(obj)
+        val activatedBy = fields.first { it.key == "activatedBy" }
+        val alsoActivate = fields.first { it.key == "alsoActivate" }
+        val resetAfter = fields.first { it.key == "resetActivationAfter" }
+        val msgColor = fields.first { it.key == "globalMessage_textColor" }
+        val onlyBuildings = fields.first { it.key == "onlyBuildings" }
+
+        assertEquals("612, 614", activatedBy.readValue(obj.properties))
+        assertEquals("1000", alsoActivate.readValue(obj.properties))
+        assertEquals("15s", resetAfter.readValue(obj.properties))
+        assertEquals("#ff0000", msgColor.readValue(obj.properties))
+        assertEquals("true", onlyBuildings.readValue(obj.properties))
+        // None of those matched keys should leak into extra/custom properties
+        val extra = obj.properties.keys.filterNot { k -> fields.any { it.matchesKey(k) } }
+        assertTrue(extra.isEmpty(), "Expected no leaked custom props, got $extra")
+
+        // Untyped object carrying activatedBy still exposes common trigger fields
+        val untyped = TmxObject(
+            id = 11,
+            name = "custom_trig",
+            type = "",
+            properties = io.github.rwpp.mapeditor.tmx.tmxProperties("activatedBy" to "100"),
+        )
+        assertTrue(io.github.rwpp.mapeditor.game.ObjectTypes.fieldsFor(untyped).any { it.key == "resetActivationAfter" })
+
+        // camera_start exposes zoomTo
+        val camStart = TmxObject(id = 12, name = "camera_start", type = "")
+        assertTrue(io.github.rwpp.mapeditor.game.ObjectTypes.fieldsFor(camStart).any { it.key == "zoomTo" })
+
+        // Real 1939 benchmark map parses & validates cleanly when installed
+        val map1939 = File("D:\\steam\\steamapps\\common\\Rusted Warfare\\mods\\maps\\1939城市争夺玩法1.tmx")
+        if (map1939.isFile) {
+            val parsed = io.github.rwpp.mapeditor.tmx.TmxParser.parse(map1939.readBytes())
+            assertEquals(515, parsed.width)
+            assertEquals(300, parsed.height)
+            val allObjs = parsed.allLeafLayers().filterIsInstance<TmxObjectGroup>().flatMap { it.objects }
+            assertTrue(allObjs.any { it.isPolygon })
+            val withActivatedBy = allObjs.first { it.properties.containsKey("activatedBy") }
+            val trigFields = io.github.rwpp.mapeditor.game.ObjectTypes.fieldsFor(withActivatedBy)
+            assertTrue(trigFields.any { it.key == "activatedBy" && it.readValue(withActivatedBy.properties).isNotBlank() })
+            assertTrue(trigFields.any { it.key == "resetActivationAfter" })
+        }
     }
 }

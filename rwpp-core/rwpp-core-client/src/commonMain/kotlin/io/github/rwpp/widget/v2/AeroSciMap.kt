@@ -237,7 +237,10 @@ fun AeroZoomableImage(
             val playerAnnotations = remember(positions, room, roomRevision) {
                 positions.map { (slot, _, _) ->
                     val player = if (room != null) Team.getTeam(slot) else null
-                    player?.let { MapPlayerAnnotation(it.team, it.color, it.teamLetter, it.name) }
+                    player?.let {
+                        val playerName = it.name ?: return@let null
+                        MapPlayerAnnotation(it.team, it.color, it.teamLetter.orEmpty(), playerName)
+                    }
                 }
             }
             val labels = remember(positions, playerAnnotations) {

@@ -13,6 +13,8 @@ import kotlin.test.*
 class ProtectedNativeModeTest {
     @AfterTest
     fun resetSessionMode() {
+        ProtectedNativeRuntime.requestReset()
+        ProtectedNativeRuntime.drainPendingResets()
         SessionMode.clearNativeProtection()
     }
 
@@ -62,6 +64,65 @@ class ProtectedNativeModeTest {
         assertFalse(SessionMode.aoi)
         assertFalse(SessionMode.cancelNativeSimulation())
         assertFalse(SessionMode.visibilityRestricted)
+    }
+
+    @Test
+    fun `guest start mode promotes lagged AOI options but refuses AOI downgrade or missing activation`() {
+        assertEquals(true, ProtectedNativeRuntime.resolveGuestStartRestricted(startMode = 1, expectedRestricted = true))
+        assertEquals(true, ProtectedNativeRuntime.resolveGuestStartRestricted(startMode = 1, expectedRestricted = false))
+        assertEquals(false, ProtectedNativeRuntime.resolveGuestStartRestricted(startMode = 4, expectedRestricted = false))
+        assertNull(ProtectedNativeRuntime.resolveGuestStartRestricted(startMode = 4, expectedRestricted = true))
+        assertNull(ProtectedNativeRuntime.resolveGuestStartRestricted(startMode = null, expectedRestricted = true))
+        assertNull(ProtectedNativeRuntime.resolveGuestStartRestricted(startMode = null, expectedRestricted = false))
+        assertNull(ProtectedNativeRuntime.resolveGuestStartRestricted(startMode = 99, expectedRestricted = false))
+    }
+
+    @Test
+    fun `stale pre-start disconnect reset does not wipe native host on first frame`() {
+        // Reproduces Android lobby flow: disconnect("starting new") queues resetRequested while
+        // GameThread is stopped, then startGame activates nativeHost before Frame 1 runs.
+        ProtectedNativeRuntime.requestReset()
+        ProtectedNativeRuntime.markNativeHostStarted()
+        assertTrue(SessionMode.nativeHost)
+
+        ProtectedNativeRuntime.drainPendingResets()
+        assertTrue(SessionMode.nativeHost)
+
+        // A disconnect AFTER match start must still clear native host protection.
+        ProtectedNativeRuntime.requestReset()
+        ProtectedNativeRuntime.drainPendingResets()
+        assertFalse(SessionMode.nativeHost)
+    }
+
+    @Test
+    fun `stale pre-start disconnect reset does not wipe native guest on first frame`() {
+        ProtectedNativeRuntime.requestReset()
+        ProtectedNativeRuntime.markNativeGuestStarted(restricted = true)
+        assertTrue(SessionMode.nativeGuest)
+
+        ProtectedNativeRuntime.drainPendingResets()
+        assertTrue(SessionMode.nativeGuest)
+
+        ProtectedNativeRuntime.requestReset()
+        ProtectedNativeRuntime.drainPendingResets()
+        assertFalse(SessionMode.nativeGuest)
+    }
+
+    @Test
+    fun `failed native host start rolls back protection when game did not start`() {
+        ProtectedNativeRuntime.markNativeHostStarted()
+        assertTrue(SessionMode.nativeHost)
+
+        ProtectedNativeRuntime.onNativeStartFailed(isServer = true, gameStarted = false)
+        assertFalse(SessionMode.nativeHost)
+        ProtectedNativeRuntime.drainPendingResets()
+        assertFalse(SessionMode.nativeHost)
+
+        // Mid-match failed reconnect start must not tear down an active AOI host.
+        ProtectedNativeRuntime.markNativeHostStarted()
+        ProtectedNativeRuntime.drainPendingResets()
+        ProtectedNativeRuntime.onNativeStartFailed(isServer = true, gameStarted = true)
+        assertTrue(SessionMode.nativeHost)
     }
 
     private fun roundTrip(frame: io.github.rwpp.api.aoi.core.ProjectionFrame): Map<Int, io.github.rwpp.api.aoi.core.ReplicaUnit> {

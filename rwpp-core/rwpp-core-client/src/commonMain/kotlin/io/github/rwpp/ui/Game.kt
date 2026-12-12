@@ -131,6 +131,11 @@ class GameScreen : Screen {
     private var selectionRevision = 0
     var isEditMode by mutableStateOf(false)
     var showPauseMenu by mutableStateOf(false)
+    private var boundOriginToken by mutableLongStateOf(0L)
+
+    internal fun bindSession(token: Long) {
+        boundOriginToken = token
+    }
     internal var sandboxEditorDialogOpen by mutableStateOf(false)
     private var survivalWave by mutableStateOf<SurvivalWaveHud?>(null)
     private var saveDialog by mutableStateOf<Boolean?>(null)
@@ -665,6 +670,7 @@ class GameScreen : Screen {
         AeroScreenMessage(visible = hideOriginalHud && !showPauseMenu && !isEditMode && !interfaceHidden)
         if (android) SmartSelectionExtraBuilderTypePickerHost(hotkeySettings)
 
+        val boundSessionToken = boundOriginToken
         AnimatedVisibility(
             visible = showPauseMenu,
             enter = fadeIn(animationSpec = tween(200)),
@@ -685,12 +691,15 @@ class GameScreen : Screen {
                 },
                 onExit = {
                     showPauseMenu = false
-                    game.gameRoom.disconnect()
+                    if (boundSessionToken > 0L) {
+                        game.gameRoom.disconnectIfSession(boundSessionToken)
+                    }
                 }
             )
         }
         saveDialog?.let { load ->
-            GameSaveDialog(load, onDismiss = { saveDialog = null }, onLoaded = {
+            GameSaveDialog(load, onDismiss = { saveDialog = null }, onLoaded = { loadedToken ->
+                bindSession(loadedToken)
                 saveDialog = null
                 showPauseMenu = false
             })

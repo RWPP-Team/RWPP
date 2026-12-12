@@ -11,6 +11,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -52,7 +53,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -76,6 +76,7 @@ import io.github.rwpp.mapeditor.game.SurvivalWave
 import io.github.rwpp.mapeditor.game.TimelineKind
 import io.github.rwpp.mapeditor.game.WaveSpawnGroup
 import io.github.rwpp.mapeditor.game.WaveUnit
+import io.github.rwpp.mapeditor.platform.isAndroidPlatform
 import io.github.rwpp.mapeditor.tmx.TmxObject
 import io.github.rwpp.mapeditor.tmx.TmxObjectGroup
 import io.github.rwpp.mapeditor.tmx.tmxProperties
@@ -139,7 +140,9 @@ fun SurvivalTimelineDialog(
     val waveListState = rememberLazyListState()
     val groupListState = rememberLazyListState()
     val spawnListState = rememberLazyListState()
-    val compactListState = rememberLazyListState()
+    val compactWaveListState = rememberLazyListState()
+    val compactGroupListState = rememberLazyListState()
+    val compactSpawnListState = rememberLazyListState()
 
     val previewWaves = remember(selectedTab, info.waves, spawnGroups.toList(), genTotalWaves, genIntervalSec, genWarmupSec) {
         if (selectedTab == 1) {
@@ -181,8 +184,9 @@ fun SurvivalTimelineDialog(
     }
 
     AnimatedDialog(onDismissRequest = onDismiss) { dismiss ->
-        ResponsiveDialogPanel(maxWidth = 860.dp, maxHeight = 650.dp) { _, panelHeight ->
-            val compactHeight = panelHeight < 520.dp
+        ResponsiveDialogPanel(maxWidth = 860.dp, maxHeight = 650.dp) { panelWidth, panelHeight ->
+            val compactHeight = panelHeight < 600.dp || isAndroidPlatform()
+            val compactWidth = panelWidth < 620.dp
             val summaryAndMetricsBar: @Composable () -> Unit = {
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -271,7 +275,7 @@ fun SurvivalTimelineDialog(
                             writeWaves(next)
                             selectedWaveIndex = next.lastIndex
                             scope.launch {
-                                if (compactHeight) compactListState.animateScrollToItem(next.lastIndex + 4)
+                                if (compactHeight) compactWaveListState.animateScrollToItem(next.lastIndex + 4)
                                 else waveListState.animateScrollToItem(next.lastIndex)
                             }
                         },
@@ -296,6 +300,7 @@ fun SurvivalTimelineDialog(
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -312,6 +317,7 @@ fun SurvivalTimelineDialog(
                     }
                     EditorButton(
                         text = readI18n("mapeditor.survival.addGroup"),
+                        height = 32.dp,
                         onClick = {
                             spawnGroups += WaveSpawnGroup(
                                 unit = "tank",
@@ -327,6 +333,7 @@ fun SurvivalTimelineDialog(
                     EditorButton(
                         text = readI18n("mapeditor.survival.applyReplace"),
                         selected = true,
+                        height = 32.dp,
                         accentColor = Color(0xFF39D98A),
                         onClick = {
                             val generated = Survival.generateFromGroups(
@@ -342,6 +349,7 @@ fun SurvivalTimelineDialog(
                     EditorButton(
                         text = readI18n("mapeditor.survival.applyMerge"),
                         selected = true,
+                        height = 32.dp,
                         accentColor = Color(0xFF56B4FF),
                         onClick = {
                             val generated = Survival.generateFromGroups(
@@ -365,13 +373,19 @@ fun SurvivalTimelineDialog(
                 )
 
                 if (compactHeight) {
-                    // On short/small screens keep only the close header pinned; scroll summary,
-                    // tabs, action controls, chart and wave/group cards together with a scrollbar.
+                    // On short/Android screens keep only the close header pinned; scroll summary,
+                    // tabs, action controls, chart and wave/group cards together with a per-tab list state.
                     val spawns = events.filter { it.kind != TimelineKind.WAVE }
+                    val activeCompactListState = when (selectedTab) {
+                        0 -> compactWaveListState
+                        1 -> compactGroupListState
+                        else -> compactSpawnListState
+                    }
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         LazyColumn(
-                            state = compactListState,
+                            state = activeCompactListState,
                             modifier = Modifier.fillMaxSize().padding(end = 10.dp),
+                            contentPadding = PaddingValues(bottom = 28.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             item(key = "compact-summary") { summaryAndMetricsBar() }
@@ -397,7 +411,7 @@ fun SurvivalTimelineDialog(
                                             onSelectWave = { idx ->
                                                 selectedWaveIndex = idx
                                                 if (idx in info.waves.indices) {
-                                                    scope.launch { compactListState.animateScrollToItem(idx + 4) }
+                                                    scope.launch { compactWaveListState.animateScrollToItem(idx + 4) }
                                                 }
                                             },
                                         )
@@ -456,6 +470,7 @@ fun SurvivalTimelineDialog(
                                             group = group,
                                             catalogById = catalogById,
                                             iconCache = iconCache,
+                                            compactWidth = compactWidth,
                                             onPickUnit = { pickingUnitForGroup = idx },
                                             onChange = { spawnGroups[idx] = it },
                                             onDelete = { spawnGroups.removeAt(idx) },
@@ -520,7 +535,7 @@ fun SurvivalTimelineDialog(
                                 }
                             }
                         }
-                        EditorLazyVerticalScrollbar(compactListState, Modifier.align(Alignment.CenterEnd))
+                        EditorLazyVerticalScrollbar(activeCompactListState, Modifier.align(Alignment.CenterEnd))
                     }
                 } else {
                     summaryAndMetricsBar()
@@ -550,6 +565,7 @@ fun SurvivalTimelineDialog(
                                 LazyColumn(
                                     state = waveListState,
                                     modifier = Modifier.fillMaxSize().padding(end = 10.dp),
+                                    contentPadding = PaddingValues(bottom = 24.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     itemsIndexed(info.waves, key = { idx, _ -> "wave-$idx" }) { idx, wave ->
@@ -595,6 +611,7 @@ fun SurvivalTimelineDialog(
                                 LazyColumn(
                                     state = groupListState,
                                     modifier = Modifier.fillMaxSize().padding(end = 10.dp),
+                                    contentPadding = PaddingValues(bottom = 24.dp),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     itemsIndexed(spawnGroups, key = { idx, g -> "grp-$idx-${g.unit}" }) { idx, group ->
@@ -603,6 +620,7 @@ fun SurvivalTimelineDialog(
                                             group = group,
                                             catalogById = catalogById,
                                             iconCache = iconCache,
+                                            compactWidth = compactWidth,
                                             onPickUnit = { pickingUnitForGroup = idx },
                                             onChange = { spawnGroups[idx] = it },
                                             onDelete = { spawnGroups.removeAt(idx) },
@@ -796,19 +814,14 @@ private fun WaveCurveChart(
                 modifier = Modifier
                     .fillMaxSize()
                     .pointerInput(waves.size) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull() ?: continue
-                                if (event.type == PointerEventType.Press && waves.isNotEmpty()) {
-                                    val padL = 36f
-                                    val padR = 12f
-                                    val plotW = (size.width - padL - padR).coerceAtLeast(1f)
-                                    val frac = ((change.position.x - padL) / plotW).coerceIn(0f, 1f)
-                                    val idx = if (waves.size == 1) 0 else (frac * (waves.size - 1)).roundToInt().coerceIn(0, waves.lastIndex)
-                                    onSelectWave(idx)
-                                    change.consume()
-                                }
+                        detectTapGestures { offset ->
+                            if (waves.isNotEmpty()) {
+                                val padL = 36f
+                                val padR = 12f
+                                val plotW = (size.width - padL - padR).coerceAtLeast(1f)
+                                val frac = ((offset.x - padL) / plotW).coerceIn(0f, 1f)
+                                val idx = if (waves.size == 1) 0 else (frac * (waves.size - 1)).roundToInt().coerceIn(0, waves.lastIndex)
+                                onSelectWave(idx)
                             }
                         }
                     },
@@ -1071,10 +1084,10 @@ private fun VisualWaveCard(
         }
 
         if (expanded) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
                 if (wave.relativeSec != null) {
                     var secDraft by remember(index, wave.relativeSec) { mutableStateOf(wave.relativeSec.toString()) }
-                    Text("+s", fontSize = 11.sp, color = colors.onSurfaceVariant)
+                    Text("+s", fontSize = 11.sp, color = colors.onSurfaceVariant, modifier = Modifier.padding(bottom = 11.dp))
                     AeroTextField(
                         value = secDraft,
                         onValueChange = { raw ->
@@ -1120,25 +1133,16 @@ private fun SpawnGroupRuleCard(
     group: WaveSpawnGroup,
     catalogById: Map<String, ClientUnitEntry>,
     iconCache: HashMap<String, ImageBitmap?>,
+    compactWidth: Boolean,
     onPickUnit: () -> Unit,
     onChange: (WaveSpawnGroup) -> Unit,
     onDelete: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val displayName = catalogById[group.unit.lowercase()]?.displayName ?: group.unit
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(colors.surfaceVariant.copy(alpha = 0.25f))
-            .border(1.dp, colors.outlineVariant)
-            .padding(8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        // Clickable unit icon selector (Mindustry-style)
+    val unitPickerBox: @Composable (Modifier) -> Unit = { boxMod ->
         Row(
-            modifier = Modifier
-                .width(160.dp)
+            modifier = boxMod
                 .background(Color(0xFF131A22))
                 .border(1.dp, colors.primary.copy(alpha = 0.7f))
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onPickUnit)
@@ -1152,11 +1156,13 @@ private fun SpawnGroupRuleCard(
                 Text(group.unit, fontSize = 9.sp, fontFamily = FontFamily.Monospace, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-
+    }
+    val fieldsFlow: @Composable (Modifier) -> Unit = { flowMod ->
         FlowRow(
-            modifier = Modifier.weight(1f),
+            modifier = flowMod,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             SmallIntField(readI18n("mapeditor.survival.beginWave"), group.beginWave) { onChange(group.copy(beginWave = it.coerceIn(1, 200))) }
             SmallIntField(readI18n("mapeditor.survival.endWave"), group.endWave) { onChange(group.copy(endWave = it.coerceIn(1, 200))) }
@@ -1165,8 +1171,41 @@ private fun SpawnGroupRuleCard(
             SmallFloatField(readI18n("mapeditor.survival.scaling"), group.scaling) { onChange(group.copy(scaling = it.coerceIn(0f, 100f))) }
             SmallIntField(readI18n("mapeditor.survival.maxAmount"), group.maxAmount) { onChange(group.copy(maxAmount = it.coerceIn(1, 999))) }
         }
+    }
 
-        EditorButton(text = "×", isDanger = true, height = 26.dp, onClick = onDelete)
+    if (compactWidth) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.surfaceVariant.copy(alpha = 0.25f))
+                .border(1.dp, colors.outlineVariant)
+                .padding(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                unitPickerBox(Modifier.weight(1f))
+                EditorButton(text = "×", isDanger = true, height = 28.dp, onClick = onDelete)
+            }
+            fieldsFlow(Modifier.fillMaxWidth())
+        }
+    } else {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.surfaceVariant.copy(alpha = 0.25f))
+                .border(1.dp, colors.outlineVariant)
+                .padding(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            unitPickerBox(Modifier.width(160.dp))
+            fieldsFlow(Modifier.weight(1f))
+            EditorButton(text = "×", isDanger = true, height = 28.dp, onClick = onDelete)
+        }
     }
 }
 

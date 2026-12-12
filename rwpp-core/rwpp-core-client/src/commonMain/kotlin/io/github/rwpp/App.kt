@@ -81,20 +81,24 @@ fun App() {
         syncUiApiSettings()
     }
     val navigator = remember(scope) {
-        val initialScreen: Screen = if (appKoin.get<Game>().state.state == State.Playing) {
-            scope.get<GameScreen>()
+        val game = appKoin.get<Game>()
+        val initialScreen: Screen = if (game.state.state == State.Playing || game.state.state == State.Paused) {
+            scope.get<GameScreen>().apply { bindSession(game.gameRoom.sessionToken) }
         } else if (runCatching {
                 val network = com.corrodinggames.rts.gameFramework.GameEngine.getInstance().networkEngine
                 network.networked && !network.gameStarted
             }.getOrDefault(false)) {
-            scope.get<BattleRoomScreen>()
+            UI.consumeSuspendedExtensionPageId()
+            scope.get<BattleRoomScreen>().apply { bindSession(game.gameRoom.sessionToken) }
         } else {
-            scope.get<MainMenuScreen>()
+            val returnPage = UI.consumeSuspendedExtensionPageId()
+                ?.let(io.github.rwpp.api.ui.navigation.ExtensionPages::find)
+            if (returnPage != null) ExtensionPageScreen(returnPage) else scope.get<MainMenuScreen>()
         }
         // Android recreates this composition when the game surface closes, so a return to the
-        // battle room can build the room as the root. Keep the menu underneath it, otherwise
-        // the room has nothing to pop to and its exit button does nothing.
-        if (initialScreen is BattleRoomScreen) {
+        // battle room or an extension page (e.g. Map Editor after sandbox playtest) can build
+        // that screen as the root. Keep the menu underneath it, otherwise it has nothing to pop to.
+        if (initialScreen is BattleRoomScreen || initialScreen is ExtensionPageScreen) {
             ScreenNavigator(scope.get<MainMenuScreen>(), scope).apply { push(initialScreen) }
         } else {
             ScreenNavigator(initialScreen, scope)
@@ -118,6 +122,7 @@ fun App() {
     GlobalEventChannel.filter(StateChangedEvent::class).OnDispose {
         var screenPending = false
         subscribeAlways { e ->
+            val eventToken = appKoin.get<Game>().gameRoom.sessionToken
             appUiScope.launch {
                 if (e.state != appKoin.get<Game>().state.state) return@launch
                 if (e.state == State.Menu) {
@@ -126,12 +131,25 @@ fun App() {
                     var index = navigator.backStack.indexOfFirst { it is GameScreen }
                     val prev = navigator.backStack.getOrNull(index - 1)
                     if (prev is BattleRoomScreen) index -= 1
-                    if (index >= 0) navigator.removeFrom(index, scope.get<MainMenuScreen>())
+                    if (index >= 0) {
+                        if (index == 0 && (UI.hasSuspendedExtensionPage() || hasActiveExtensionPageActivity())) {
+                            // Android's closing game Activity holds only [GameScreen] while an
+                            // extension page (e.g. Map Editor) is active underneath it.
+                            // Do not replace it with MainMenuScreen or the menu flashes before the
+                            // game Activity finishes and reveals the extension page.
+                            (navigator.backStack.getOrNull(0) as? GameScreen)?.showPauseMenu = false
+                        } else {
+                            navigator.removeFrom(index, scope.get<MainMenuScreen>())
+                        }
+                    }
                 } else {
                     val current = navigator.current
                     if (current !is GameScreen && !screenPending) {
                         screenPending = true
-                        navigator.push(scope.get<GameScreen>().apply { showPauseMenu = false })
+                        navigator.push(scope.get<GameScreen>().apply {
+                            showPauseMenu = false
+                            bindSession(eventToken)
+                        })
                     }
                 }
             }
@@ -140,11 +158,14 @@ fun App() {
 
     GlobalEventChannel.filter(RoomReturnedEvent::class).OnDispose {
         subscribeAlways {
+            val eventToken = appKoin.get<Game>().gameRoom.sessionToken
             appUiScope.launch {
                 if (navigator.current !is BattleRoomScreen) {
                     // The gameplay screens are gone once the native engine returns to the room,
                     // so rebuild the stack as menu -> room instead of stacking on a dead game.
-                    val room = navigator.koinScope.get<BattleRoomScreen>()
+                    val room = navigator.koinScope.get<BattleRoomScreen>().apply {
+                        bindSession(eventToken)
+                    }
                     navigator.replaceAll(navigator.koinScope.get<MainMenuScreen>())
                     navigator.push(room)
                 }
@@ -170,7 +191,8 @@ fun App() {
                     Box(modifier = Modifier.fillMaxSize()) {
                         val activeStyle = LocalRwppThemeStyle.current
                         val backdropPainter = activeStyle.ambient.backdropPainter
-                        if (backdropPainter != null && !UI.nativeWorldOwnsSurface && navigator.current !is GameScreen) {
+                        val pausesMenuBackground = (navigator.current as? ExtensionPageScreen)?.page?.pausesBackground == true
+                        if (backdropPainter != null && !UI.nativeWorldOwnsSurface && navigator.current !is GameScreen && !pausesMenuBackground) {
                             val themeClock = LocalRwppThemeClock.current
                             val colors = MaterialTheme.colorScheme
                             val animationsEnabled = AeroUiSettings.animationsEnabled

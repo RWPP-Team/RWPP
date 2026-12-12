@@ -295,7 +295,7 @@ class NetImpl : Net {
                 )
             ) return false
         } else {
-            val currentConnection = if (isJoinedClient(network)) network.clientConnection else null
+            val currentConnection = if (isActiveClient(network)) network.clientConnection else null
             if (currentConnection == null || (connection != null && connection !== currentConnection)) return false
             if (!isCurrentConnection(network, currentConnection)) return false
             return payloadRegistry.supports(currentConnection, key, isServer = false)
@@ -313,17 +313,25 @@ class NetImpl : Net {
         val network = GameEngine.getInstance().networkEngine
         if (NativeCommandPayload.blocksModTransfer(network, packetType)) return true
         if (packetType == PayloadKey.PAYLOAD_ENVELOPE_PACKET_ID) {
+            val isCapabilities = payloadRegistry.isCapabilitiesFrame(payload)
             val peerIsCurrent = if (network.isServer) {
                 isJoinedServer(network) && connection != null && isCurrentConnection(network, connection)
             } else {
-                val currentConnection = if (isJoinedClient(network)) network.clientConnection else null
+                val currentConnection = if (isActiveClient(network)) network.clientConnection else null
                 currentConnection != null && connection === currentConnection && isCurrentConnection(
                     network,
                     currentConnection
                 )
             }
             if (!peerIsCurrent) {
-                log.warn("Dropped RWML payload envelope outside the active joined room")
+                log.warn(
+                    "Dropped RWML payload envelope outside active room (server={}, caps={}, networked={}, localTeam={}, connConnected={})",
+                    network.isServer,
+                    isCapabilities,
+                    network.networked,
+                    network.localTeam != null,
+                    connection?.connected,
+                )
                 return true
             }
             val shouldReply = payloadRegistry.dispatchEnvelope(
@@ -337,14 +345,14 @@ class NetImpl : Net {
                     if (connection != null && isJoinedServer(network) && isCurrentConnection(network, connection)) {
                         network.sendPacketOnConnection(connection, capabilityPacket(network))
                     }
-                } else if (isJoinedClient(network) && connection != null &&
+                } else if (isActiveClient(network) && connection != null &&
                     connection === network.clientConnection && isCurrentConnection(network, connection)
                 ) {
                     network.sendPacketToServer(capabilityPacket(network))
                 }
             }
-            if (network.isServer && connection != null && shouldReply) {
-                io.github.rwpp.api.game.impl.RwppRoomProtocol.onPeerPayload(connection)
+            if (network.isServer && connection != null && (shouldReply || isCapabilities)) {
+                io.github.rwpp.api.game.impl.RwppRoomProtocol.onPeerPayload(connection, force = isCapabilities)
             }
             // Packet 1000 belongs exclusively to the API envelope, including malformed frames.
             return true
@@ -393,8 +401,11 @@ class NetImpl : Net {
     private fun payloadPacket(network: NetworkEngine, envelope: ByteArray): GamePacket =
         NativeCommandPayload.pack(network, PayloadKey.PAYLOAD_ENVELOPE_PACKET_ID, envelope)
 
+    private fun isActiveClient(network: NetworkEngine): Boolean =
+        network.networked && !network.isServer
+
     private fun isJoinedClient(network: NetworkEngine): Boolean =
-        network.networked && !network.isServer && network.localTeam != null
+        isActiveClient(network) && network.localTeam != null
 
     private fun isJoinedServer(network: NetworkEngine): Boolean =
         network.networked && network.isServer && network.localTeam != null

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -76,6 +78,9 @@ import io.github.rwpp.mapeditor.editor.EditorState
 import io.github.rwpp.mapeditor.editor.Stamp
 import io.github.rwpp.mapeditor.editor.Tool
 import io.github.rwpp.mapeditor.game.BuiltinTilesets
+import io.github.rwpp.mapeditor.game.LibraryTilesetEntry
+import io.github.rwpp.mapeditor.game.TilesetSourceKind
+import io.github.rwpp.mapeditor.tmx.TmxOptimizer
 import io.github.rwpp.mapeditor.tmx.TmxTileset
 import io.github.rwpp.mapeditor.tmx.rawGid
 import kotlin.math.floor
@@ -95,6 +100,8 @@ fun TilesetPanel(
     val colors = MaterialTheme.colorScheme
     val memory = state.services.tilesetMemory
     var showBuiltinPicker by remember { mutableStateOf(false) }
+    var showLibraryPicker by remember { mutableStateOf(false) }
+    var showManagerDialog by remember { mutableStateOf(false) }
     var editingTileLocalId by remember { mutableStateOf<Int?>(null) }
     var tileScale by remember(memory) { mutableFloatStateOf(memory.tileScale) }
 
@@ -126,7 +133,7 @@ fun TilesetPanel(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     EditorButton(
                         text = readI18n("mapeditor.tileset.addBuiltin"),
@@ -136,11 +143,31 @@ fun TilesetPanel(
                         height = if (wholeScroll) 26.dp else 28.dp,
                     )
                     EditorButton(
+                        text = readI18n("mapeditor.tileset.quickOpen"),
+                        onClick = { showLibraryPicker = true },
+                        modifier = Modifier.weight(1f),
+                        enabled = map != null,
+                        height = if (wholeScroll) 26.dp else 28.dp,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    EditorButton(
                         text = readI18n("mapeditor.tileset.importPng"),
                         onClick = { actions.importTileset() },
                         modifier = Modifier.weight(1f),
                         enabled = map != null,
-                        height = if (wholeScroll) 26.dp else 28.dp,
+                        height = if (wholeScroll) 24.dp else 26.dp,
+                    )
+                    EditorButton(
+                        text = readI18n("mapeditor.tileset.manage"),
+                        onClick = { showManagerDialog = true },
+                        modifier = Modifier.weight(1f),
+                        enabled = map != null,
+                        accentColor = colors.secondary,
+                        height = if (wholeScroll) 24.dp else 26.dp,
                     )
                 }
 
@@ -163,13 +190,43 @@ fun TilesetPanel(
                         "${idx + 1}. ${ts.name.ifBlank { ts.image.ifBlank { "#$idx" } }}$tag"
                     }
 
-                    AeroDropdownMenu(
-                        label = "",
-                        items = names,
-                        selectedIndex = activeIndex,
-                        onItemSelected = { state.selectTileset(it) },
+                    val canStepTileset = map.tilesets.size > 1
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                    )
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        AeroDropdownMenu(
+                            label = "",
+                            items = names,
+                            selectedIndex = activeIndex,
+                            onItemSelected = { state.selectTileset(it) },
+                            modifier = Modifier.weight(1f),
+                        )
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            EditorButton(
+                                text = "▲",
+                                onClick = { state.stepTileset(-1) },
+                                enabled = canStepTileset,
+                                modifier = Modifier.width(30.dp),
+                                height = 23.dp,
+                                fontSize = 10.sp,
+                                contentPadding = PaddingValues(0.dp),
+                            )
+                            EditorButton(
+                                text = "▼",
+                                onClick = { state.stepTileset(1) },
+                                enabled = canStepTileset,
+                                modifier = Modifier.width(30.dp),
+                                height = 23.dp,
+                                fontSize = 10.sp,
+                                contentPadding = PaddingValues(0.dp),
+                            )
+                        }
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -301,6 +358,22 @@ fun TilesetPanel(
         )
     }
 
+    if (showLibraryPicker) {
+        TilesetLibraryDialog(
+            state = state,
+            actions = actions,
+            onDismiss = { showLibraryPicker = false },
+        )
+    }
+
+    if (showManagerDialog) {
+        TilesetManagerDialog(
+            state = state,
+            actions = actions,
+            onDismiss = { showManagerDialog = false },
+        )
+    }
+
     val editLocal = editingTileLocalId
     if (editLocal != null && map != null && map.tilesets.isNotEmpty()) {
         val tsIdx = state.activeTilesetIndex.coerceIn(0, map.tilesets.lastIndex)
@@ -415,12 +488,13 @@ private fun TilePropertyEditorDialog(
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalAlignment = Alignment.Bottom,
                         ) {
                             AeroTextField(newKey, { newKey = it }, readI18n("mapeditor.inspector.keyPlaceholder"), Modifier.weight(0.4f))
                             AeroTextField(newValue, { newValue = it }, readI18n("mapeditor.inspector.valuePlaceholder"), Modifier.weight(0.6f))
                             EditorButton(
                                 text = "+",
+                                height = 38.dp,
                                 enabled = newKey.isNotBlank(),
                                 onClick = {
                                     state.setTileProperty(tilesetIndex, localId, newKey.trim(), newValue)
@@ -792,6 +866,405 @@ private fun BuiltinTilesetPickerDialog(
                         }
                     }
                     EditorLazyVerticalScrollbar(builtinListState, Modifier.align(Alignment.CenterEnd))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TilesetLibraryDialog(
+    state: EditorState,
+    actions: EditorActions,
+    onDismiss: () -> Unit,
+) {
+    val library = state.services.tilesetLibrary
+    val memory = state.services.tilesetMemory
+    var refreshTick by remember { mutableIntStateOf(0) }
+    var query by remember { mutableStateOf("") }
+    var filterKind by remember { mutableStateOf<TilesetSourceKind?>(null) }
+    var embedOnAdd by remember { mutableStateOf(true) }
+
+    val entries = remember(refreshTick, state.file, memory.recentTsxPaths.size) {
+        library.discoverTilesets(state.file?.absoluteFile?.parentFile, memory.recentTsxPaths)
+    }
+    val filtered = remember(entries, query, filterKind) {
+        val q = query.trim().lowercase()
+        entries.filter { entry ->
+            (filterKind == null || entry.kind == filterKind) &&
+                (q.isEmpty() || q in entry.name.lowercase() || q in entry.relativeLabel.lowercase())
+        }
+    }
+    val listState = rememberLazyListState()
+    val colors = MaterialTheme.colorScheme
+
+    AnimatedDialog(onDismissRequest = onDismiss) { dismiss ->
+        ResponsiveDialogPanel(maxWidth = 600.dp, maxHeight = 560.dp) { _, panelHeight ->
+            val compactHeight = panelHeight < 460.dp
+            Column(
+                modifier = Modifier.fillMaxSize().padding(if (compactHeight) 10.dp else 14.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compactHeight) 6.dp else 8.dp),
+            ) {
+                AeroHeaderWithCloseButton(
+                    title = "TILESET LIBRARY",
+                    tag = "QUICK OPEN",
+                    onDismissRequest = dismiss,
+                )
+                AeroTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = readI18n("mapeditor.tileset.searchPlaceholder"),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    EditorButton(
+                        text = readI18n("mapeditor.tileset.group.all"),
+                        selected = filterKind == null,
+                        onClick = { filterKind = null },
+                        height = 24.dp,
+                    )
+                    for (kind in TilesetSourceKind.entries) {
+                        EditorButton(
+                            text = readI18n("mapeditor.tileset.source.${kind.name.lowercase()}"),
+                            selected = filterKind == kind,
+                            onClick = { filterKind = kind },
+                            height = 24.dp,
+                        )
+                    }
+                    EditorButton(
+                        text = readI18n(if (embedOnAdd) "mapeditor.tileset.modeEmbed" else "mapeditor.tileset.modeLink"),
+                        selected = embedOnAdd,
+                        accentColor = colors.secondary,
+                        onClick = { embedOnAdd = !embedOnAdd },
+                        height = 24.dp,
+                    )
+                }
+                AeroDivider()
+
+                if (filtered.isEmpty()) {
+                    Text(
+                        text = readI18n("mapeditor.tileset.libraryEmpty"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.weight(1f).padding(vertical = 12.dp),
+                    )
+                } else {
+                    Box(Modifier.weight(1f).heightIn(min = 110.dp).fillMaxWidth()) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize().padding(end = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            items(filtered, key = { it.file.absolutePath }) { entry: LibraryTilesetEntry ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(colors.surfaceVariant.copy(alpha = 0.35f))
+                                        .border(1.dp, colors.outlineVariant.copy(alpha = 0.6f))
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                        ) {
+                                            if (state.importTsxTileset(entry.file, embedIntoMap = embedOnAdd)) {
+                                                dismiss()
+                                            }
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = entry.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = entry.relativeLabel,
+                                            fontSize = 11.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = colors.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    AeroBadge(
+                                        text = entry.kind.name,
+                                        color = when (entry.kind) {
+                                            TilesetSourceKind.LIBRARY -> colors.primary
+                                            TilesetSourceKind.RECENT -> colors.tertiary
+                                            TilesetSourceKind.MAP_DIR -> colors.secondary
+                                            TilesetSourceKind.MODS -> colors.outline
+                                        },
+                                    )
+                                    if (entry.kind == TilesetSourceKind.LIBRARY) {
+                                        EditorButton(
+                                            text = "×",
+                                            isDanger = true,
+                                            height = 24.dp,
+                                            onClick = {
+                                                if (library.deleteFromLibrary(entry.file)) refreshTick++
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        EditorLazyVerticalScrollbar(listState, Modifier.align(Alignment.CenterEnd))
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    EditorButton(
+                        text = readI18n("mapeditor.tileset.importFromFile"),
+                        onClick = {
+                            dismiss()
+                            actions.importTileset()
+                        },
+                        modifier = Modifier.weight(1f),
+                        height = 28.dp,
+                    )
+                    EditorButton(
+                        text = readI18n("mapeditor.common.refresh"),
+                        onClick = { refreshTick++ },
+                        height = 28.dp,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TilesetManagerDialog(
+    state: EditorState,
+    actions: EditorActions,
+    onDismiss: () -> Unit,
+) {
+    state.structureRevision
+    val map = state.map ?: return
+    val colors = MaterialTheme.colorScheme
+    val usage = remember(state.structureRevision, state.tileRevision, map) { TmxOptimizer.analyzeUsage(map) }
+    val unusedCount = usage.count { it.referencedGids == 0 }
+    var selectedIdx by remember(map) { mutableIntStateOf(state.activeTilesetIndex.coerceIn(0, (map.tilesets.size - 1).coerceAtLeast(0))) }
+    if (selectedIdx !in map.tilesets.indices && map.tilesets.isNotEmpty()) selectedIdx = map.tilesets.lastIndex
+    val listState = rememberLazyListState()
+
+    AnimatedDialog(onDismissRequest = onDismiss) { dismiss ->
+        ResponsiveDialogPanel(maxWidth = 660.dp, maxHeight = 600.dp) { _, panelHeight ->
+            val compactHeight = panelHeight < 480.dp
+            Column(
+                modifier = Modifier.fillMaxSize().padding(if (compactHeight) 10.dp else 14.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compactHeight) 6.dp else 8.dp),
+            ) {
+                AeroHeaderWithCloseButton(
+                    title = "TILESET MANAGER",
+                    tag = "EMBED & EXPORT",
+                    onDismissRequest = dismiss,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = readI18n("mapeditor.tileset.managerSummary", map.tilesets.size, unusedCount),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                    EditorButton(
+                        text = readI18n("mapeditor.tileset.cleanUnused"),
+                        enabled = unusedCount > 0 && unusedCount < map.tilesets.size,
+                        isDanger = true,
+                        height = 26.dp,
+                        onClick = { state.removeUnusedTilesets() },
+                    )
+                }
+                AeroDivider()
+
+                if (map.tilesets.isEmpty()) {
+                    Text(
+                        text = readI18n("mapeditor.tileset.empty"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Box(Modifier.weight(1f).heightIn(min = 110.dp).fillMaxWidth()) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize().padding(end = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            items(map.tilesets.indices.toList(), key = { idx -> "${idx}-${System.identityHashCode(map.tilesets[idx])}" }) { idx ->
+                                val ts = map.tilesets[idx]
+                                val plan = usage.getOrNull(idx)
+                                val refs = plan?.referencedGids ?: 0
+                                val isSel = idx == selectedIdx
+                                val kindBadge = when {
+                                    ts.missing -> "MISSING"
+                                    ts.builtin -> "BUILTIN"
+                                    ts.source != null -> "EXTERNAL"
+                                    ts.embeddedPng != null -> "EMBEDDED"
+                                    else -> "INLINE"
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(if (isSel) colors.primary.copy(alpha = 0.14f) else colors.surfaceVariant.copy(alpha = 0.3f))
+                                        .border(if (isSel) 1.5.dp else 1.dp, if (isSel) colors.primary else colors.outlineVariant.copy(alpha = 0.6f))
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                        ) {
+                                            selectedIdx = idx
+                                            state.selectTileset(idx)
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${idx + 1}. ${ts.name.ifBlank { ts.image.ifBlank { "#$idx" } }}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "gid ${ts.firstGid} · ${ts.tileWidth}x${ts.tileHeight} · ${ts.tileCount}t · ${readI18n("mapeditor.tileset.refs", refs)}",
+                                            fontSize = 10.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = colors.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    AeroBadge(
+                                        text = kindBadge,
+                                        color = when {
+                                            ts.missing -> colors.error
+                                            ts.embeddedPng != null -> colors.tertiary
+                                            ts.builtin -> colors.primary
+                                            else -> colors.secondary
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        EditorLazyVerticalScrollbar(listState, Modifier.align(Alignment.CenterEnd))
+                    }
+
+                    val activeTs = map.tilesets.getOrNull(selectedIdx)
+                    if (activeTs != null) {
+                        var nameText by remember(selectedIdx, activeTs.name) { mutableStateOf(activeTs.name) }
+                        var twText by remember(selectedIdx, activeTs.tileWidth) { mutableStateOf(activeTs.tileWidth.toString()) }
+                        var thText by remember(selectedIdx, activeTs.tileHeight) { mutableStateOf(activeTs.tileHeight.toString()) }
+                        var spText by remember(selectedIdx, activeTs.spacing) { mutableStateOf(activeTs.spacing.toString()) }
+                        var mgText by remember(selectedIdx, activeTs.margin) { mutableStateOf(activeTs.margin.toString()) }
+                        var transText by remember(selectedIdx, activeTs.imageTrans) { mutableStateOf(activeTs.imageTrans.orEmpty()) }
+                        val refs = usage.getOrNull(selectedIdx)?.referencedGids ?: 0
+
+                        val editorScroll = rememberScrollState()
+                        AeroDivider()
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = if (compactHeight) 160.dp else 210.dp)
+                                .background(colors.surfaceVariant.copy(alpha = 0.25f))
+                                .border(1.dp, colors.outlineVariant.copy(alpha = 0.7f)),
+                        ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 8.dp, top = 8.dp, bottom = 8.dp, end = 14.dp)
+                                .verticalScroll(editorScroll),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                AeroTextField(nameText, { nameText = it }, readI18n("mapeditor.inspector.name"), Modifier.weight(1f))
+                                AeroTextField(transText, { transText = it }, "Trans #RRGGBB", Modifier.weight(0.6f))
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Bottom) {
+                                AeroTextField(twText, { twText = it }, "TW", Modifier.weight(1f), typeInOnlyInteger = true)
+                                AeroTextField(thText, { thText = it }, "TH", Modifier.weight(1f), typeInOnlyInteger = true)
+                                AeroTextField(spText, { spText = it }, "Sp", Modifier.weight(1f), typeInOnlyInteger = true)
+                                AeroTextField(mgText, { mgText = it }, "Mg", Modifier.weight(1f), typeInOnlyInteger = true)
+                                EditorButton(
+                                    text = readI18n("mapeditor.common.apply"),
+                                    selected = true,
+                                    height = 38.dp,
+                                    onClick = {
+                                        state.updateTilesetMetadata(
+                                            index = selectedIdx,
+                                            name = nameText,
+                                            tileWidth = twText.toIntOrNull() ?: activeTs.tileWidth,
+                                            tileHeight = thText.toIntOrNull() ?: activeTs.tileHeight,
+                                            spacing = spText.toIntOrNull() ?: activeTs.spacing,
+                                            margin = mgText.toIntOrNull() ?: activeTs.margin,
+                                            imageTrans = transText,
+                                        )
+                                    },
+                                )
+                            }
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                EditorButton(
+                                    text = readI18n("mapeditor.tileset.saveToLibrary"),
+                                    selected = true,
+                                    height = 26.dp,
+                                    onClick = { state.saveTilesetToLibrary(selectedIdx, nameText) },
+                                )
+                                EditorButton(
+                                    text = readI18n("mapeditor.tileset.exportTsx"),
+                                    height = 26.dp,
+                                    onClick = { actions.exportTilesetTsx(selectedIdx) },
+                                )
+                                EditorButton(
+                                    text = readI18n("mapeditor.tileset.exportPng"),
+                                    height = 26.dp,
+                                    onClick = { actions.exportTilesetPng(selectedIdx) },
+                                )
+                                if (activeTs.source != null) {
+                                    EditorButton(
+                                        text = readI18n("mapeditor.tileset.embed"),
+                                        accentColor = colors.secondary,
+                                        height = 26.dp,
+                                        onClick = { state.embedTileset(selectedIdx) },
+                                    )
+                                }
+                                EditorButton(
+                                    text = readI18n("mapeditor.tileset.replacePng"),
+                                    height = 26.dp,
+                                    onClick = { actions.attachTilesetImage(selectedIdx) },
+                                )
+                                EditorButton(
+                                    text = readI18n("mapeditor.common.delete"),
+                                    isDanger = true,
+                                    enabled = refs == 0 && map.tilesets.size > 1,
+                                    height = 26.dp,
+                                    onClick = { state.removeTileset(selectedIdx) },
+                                )
+                            }
+                        }
+                        EditorVerticalScrollbar(editorScroll, Modifier.align(Alignment.CenterEnd))
+                        }
+                    }
                 }
             }
         }

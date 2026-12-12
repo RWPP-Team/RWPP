@@ -203,7 +203,6 @@ class MultiplayerScreen : Screen {
         } else cancelCurrentJoin()
     }
 
-    @Suppress("UnusedMaterial3ScaffoldPaddingParameter")
     @Composable
     override fun Content() {
         val navigator = LocalScreenNavigator.current
@@ -223,6 +222,9 @@ class MultiplayerScreen : Screen {
         }
         val scope = rememberCoroutineScope()
         val reorderableLazyListState = rememberReorderableLazyListState(lazyListState) { from, to ->
+            if (from.index !in allServerData.indices || to.index !in allServerData.indices) {
+                return@rememberReorderableLazyListState
+            }
             if (Ipv6RoomDirectory.matches(allServerData[from.index].config) ||
                 Ipv6RoomDirectory.matches(allServerData[to.index].config)) return@rememberReorderableLazyListState
             allServerData.add(to.index, allServerData.removeAt(from.index))
@@ -268,7 +270,10 @@ class MultiplayerScreen : Screen {
                 Ipv6RoomDirectory.isPublishedRoom(room, publication as? RoomPublicationStatus.Published)
             ) {
                 selectedRoomDescription = null
-                if (navigator.current !is BattleRoomScreen) navigator.push<BattleRoomScreen>()
+                if (navigator.current !is BattleRoomScreen) {
+                    navigator.koinScope.get<BattleRoomScreen>().bindSession(game.gameRoom.sessionToken)
+                    navigator.push<BattleRoomScreen>()
+                }
             } else beginJoinAttempt()
             dismiss()
         }
@@ -326,8 +331,14 @@ class MultiplayerScreen : Screen {
                                 if (publishRcnAfterJoin) game.publishRcnRoom(Ipv6RoomDirectory)
                                 isConnecting = false
                                 if (game.state.state == io.github.rwpp.api.State.Menu) {
-                                    if (navigator.current !is BattleRoomScreen) navigator.push<BattleRoomScreen>()
-                                } else if (navigator.current !is GameScreen) navigator.push<GameScreen>()
+                                    if (navigator.current !is BattleRoomScreen) {
+                                        navigator.koinScope.get<BattleRoomScreen>().bindSession(game.gameRoom.sessionToken)
+                                        navigator.push<BattleRoomScreen>()
+                                    }
+                                } else if (navigator.current !is GameScreen) {
+                                    navigator.koinScope.get<GameScreen>().bindSession(game.gameRoom.sessionToken)
+                                    navigator.push<GameScreen>()
+                                }
                                 true
                             }
                         }
@@ -412,8 +423,8 @@ class MultiplayerScreen : Screen {
 
         FilterSurfaceDialog(filterSurfaceDialogVisible) { filterSurfaceDialogVisible = false }
         HostGameDialog(hostDialogVisible, { hostDialogVisible = false }) {
+            navigator.koinScope.get<BattleRoomScreen>().bindSession(game.gameRoom.lastSubmittedSessionToken)
             navigator.push<BattleRoomScreen>()
-            game.setUserName(userName)
         }
 
         Scaffold(
@@ -511,7 +522,7 @@ class MultiplayerScreen : Screen {
                     }
                 }
             }
-        ) {
+        ) { innerPadding ->
             Box(modifier = Modifier.fillMaxSize().padding(10.dp)) {
                 AeroPanel(modifier = Modifier.fillMaxSize()) {
                     Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
@@ -670,6 +681,9 @@ class MultiplayerScreen : Screen {
                                         } else {
                                             ServerList(reorderableLazyListState, allServerData)
                                         }
+                                        item(key = "bottom_bar_spacer") {
+                                            Spacer(modifier = Modifier.height(innerPadding.calculateBottomPadding()))
+                                        }
                                     }
                                 }
                             }
@@ -779,7 +793,7 @@ class MultiplayerScreen : Screen {
                         )
                         beginJoinAttempt(publishRcn = rcn && public, enableRcnRwpp = rcn && exclusivelyRwpp)
                     } else {
-                        onHost()
+                        game.setUserName(userName)
                         val roomPassword = password.ifBlank { null }
                         game.hostStartWithPasswordAndMods(
                             public,
@@ -788,6 +802,7 @@ class MultiplayerScreen : Screen {
                             RwppRoomOptions(exclusive = exclusivelyRwpp),
                             directDirectory,
                         )
+                        onHost()
                     }
                 }
 

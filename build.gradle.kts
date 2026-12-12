@@ -25,7 +25,7 @@ val previewVersion = providers.gradleProperty("rwppPreviewVersion").orNull?.also
         "rwppPreviewVersion must be a pre-release version such as 2.1.0-beta.1."
     }
 }
-val configuredRootVersion = moduleVersions.getProperty("rwpp-extension-client") ?: "2.1.0"
+val configuredRootVersion = moduleVersions.getProperty("rwpp-extension-client") ?: "2.1.1"
 
 val publishableApiModules = listOf(
     "rwpp-api-core",

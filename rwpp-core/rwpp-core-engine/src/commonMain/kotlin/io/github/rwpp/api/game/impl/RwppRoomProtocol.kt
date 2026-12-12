@@ -35,8 +35,10 @@ object RwppRoomProtocol {
     private val admissionVersions = WeakHashMap<Connection, Int>()
     private val sentOptions = WeakHashMap<Connection, RwppRoomOptions>()
     private val sentModes = WeakHashMap<Connection, List<RoomGameMode>>()
+    private val lastForcedSyncNanos = WeakHashMap<Connection, Long>()
+    private const val PEER_FORCED_SYNC_COOLDOWN_NANOS = 750_000_000L
 
-    private val optionsKey = PayloadKey("rwpp:room-options", 5, PacketDirection.SERVER_TO_CLIENT,
+    internal val optionsKey = PayloadKey("rwpp:room-options", 5, PacketDirection.SERVER_TO_CLIENT,
         RwppRoomOptionsCodec, maxPayloadBytes = RwppRoomOptionsCodec.MAX_BYTES)
     private val modesKey = PayloadKey("rwpp:room-game-modes", 1, PacketDirection.SERVER_TO_CLIENT,
         RoomGameModesCodec, maxPayloadBytes = RoomGameModesCodec.MAX_BYTES)
@@ -59,6 +61,7 @@ object RwppRoomProtocol {
 
     fun afterNativeRegistration(network: NetworkEngine, packet: Packet) {
         if (!network.isServer || packet.type != 110) return
+        if (room()?.rwppOptions?.value?.exclusive != true) return
         val connection = packet.connection ?: return
         if (connection.connected && connection.player != null && eligiblePeer(network, connection)) {
             runCatching { appKoin.get<Net>().negotiatePayloadsToClient(connection) }
@@ -102,10 +105,22 @@ object RwppRoomProtocol {
     }
 
     fun broadcastOptions(network: NetworkEngine) {
-        for (candidate in network.connections) (candidate as? Connection)?.let(::onPeerPayload)
+        val options = room()?.rwppOptions?.value
+        val net = appKoin.get<Net>()
+        for (candidate in network.connections) {
+            val peer = candidate as? Connection ?: continue
+            if (options?.hybridSync == true && peer.connected && peer.player != null &&
+                eligiblePeer(network, peer) && !net.supportsPayload(peer, optionsKey)
+            ) {
+                runCatching { net.negotiatePayloadsToClient(peer) }
+                    .onFailure { io.github.rwpp.api.logging.logger().warn("Could not re-negotiate RWPP options with peer", it) }
+            }
+            onPeerPayload(peer)
+        }
     }
 
     fun negotiateRelayPeers(network: NetworkEngine) {
+        if (room()?.rwppOptions?.value?.exclusive != true) return
         for (peer in network.connections.filterIsInstance<Connection>()) {
             if (peer.connected && peer.player != null && eligiblePeer(network, peer)) {
                 runCatching { appKoin.get<Net>().negotiatePayloadsToClient(peer) }
@@ -114,17 +129,34 @@ object RwppRoomProtocol {
         }
     }
 
-    fun eligiblePeer(network: NetworkEngine, peer: Connection): Boolean =
-        if (network.usingRelayServer) peer.parent != null else isAdmitted(peer)
+    fun supportsOptions(net: Net, connection: Connection?): Boolean =
+        net.supportsPayload(connection, optionsKey)
 
-    fun onPeerPayload(connection: Connection) {
+    fun eligiblePeer(network: NetworkEngine, peer: Connection): Boolean =
+        if (network.usingRelayServer) peer.parent != null
+        else isAdmitted(peer) || appKoin.get<Net>().supportsPayload(peer, optionsKey)
+
+    fun onPeerPayload(connection: Connection, force: Boolean = false) {
         val currentRoom = room() ?: return
         val options = currentRoom.rwppOptions.value
+        if (!options.exclusive) return
         val network = GameEngine.getInstance()?.networkEngine ?: return
         if (!network.isServer || !eligiblePeer(network, connection)) return
         val net = appKoin.get<Net>()
         synchronized(sentOptions) {
-            if (options.hybridSync && sentOptions[connection] != options && net.supportsPayload(connection, optionsKey)) {
+            val now = System.nanoTime()
+            val allowForce = if (!force) {
+                false
+            } else {
+                val last = lastForcedSyncNanos[connection]
+                if (last == null || now - last >= PEER_FORCED_SYNC_COOLDOWN_NANOS) {
+                    lastForcedSyncNanos[connection] = now
+                    true
+                } else {
+                    false
+                }
+            }
+            if (options.hybridSync && (allowForce || sentOptions[connection] != options) && net.supportsPayload(connection, optionsKey)) {
                 runCatching { net.sendPayloadToClient(connection, optionsKey, options) }
                     .onSuccess {
                         val first = sentOptions.put(connection, options) == null
@@ -137,17 +169,56 @@ object RwppRoomProtocol {
                 ExtensionDataProtocol.ensurePeerSynced(connection)
             }
             val modes = currentRoom.gameModes.advertisedModes.value
-            if (sentModes[connection] != modes && net.supportsPayload(connection, modesKey)) {
+            if ((allowForce || sentModes[connection] != modes) && net.supportsPayload(connection, modesKey)) {
                 runCatching { net.sendPayloadToClient(connection, modesKey, modes) }
                     .onSuccess { sentModes[connection] = modes }
             }
         }
     }
 
+    /** Force-delivers the current room options right before protected start/rejoin activation. */
+    fun syncOptionsForStart(connection: Connection) {
+        val currentRoom = room() ?: return
+        val options = currentRoom.rwppOptions.value
+        if (!options.hybridSync) return
+        val network = GameEngine.getInstance()?.networkEngine ?: return
+        if (!network.isServer) return
+        val net = appKoin.get<Net>()
+        synchronized(sentOptions) {
+            net.sendPayloadToClient(connection, optionsKey, options)
+            val first = sentOptions.put(connection, options) == null
+            if (first) {
+                io.github.rwpp.api.game.mode.RoomFeatureProtocol.sendSnapshot(connection)
+                ExtensionDataProtocol.sendSnapshot(connection)
+            }
+            val modes = currentRoom.gameModes.advertisedModes.value
+            if (net.supportsPayload(connection, modesKey)) {
+                runCatching { net.sendPayloadToClient(connection, modesKey, modes) }
+                    .onSuccess { sentModes[connection] = modes }
+            }
+        }
+    }
+
+    /** Promotes guest room options to visibility-restricted when an authoritative AOI start arrives first. */
+    fun promoteGuestAoiStartOptions() {
+        val currentRoom = room() ?: return
+        val current = currentRoom.rwppOptions.value
+        if (current.exclusive && current.aoiEnabled && !current.localOnly) return
+        currentRoom.setSessionRwppOptions(
+            current.copy(
+                exclusive = true,
+                aoiEnabled = true,
+                localOnly = false,
+                mapEdges = MapEdges.Closed,
+            )
+        )
+    }
+
     private fun room() = appKoin.get<Game>().gameRoom as? GameRoomImpl
 
     private fun hasRwppClient() = runCatching {
-        Rwml.get()?.manager()?.handles().orEmpty().any { it.isEnabled && it.descriptor().id() == "io.github.rwpp" }
+        io.github.rwpp.api.ApiRuntime.extensionContext.extensionId() == "io.github.rwpp" ||
+            Rwml.get()?.manager()?.handles().orEmpty().any { it.isEnabled && it.descriptor().id() == "io.github.rwpp" }
     }.getOrDefault(false)
 }
 

@@ -128,6 +128,13 @@ class BattleRoomScreen : Screen {
     private var mapsLoadError by mutableStateOf<String?>(null)
     private var mapsLoaded by mutableStateOf(false)
     private var mapCatalogRefresh by mutableIntStateOf(0)
+    private var lastLoadedMapCatalogRefresh by mutableIntStateOf(-1)
+    private var boundOriginToken by mutableLongStateOf(0L)
+    private val mapSelectionSequence = java.util.concurrent.atomic.AtomicLong(0)
+
+    internal fun bindSession(token: Long) {
+        boundOriginToken = token
+    }
 
     internal fun dismissRoomOverlay(): Boolean {
         when {
@@ -151,15 +158,73 @@ class BattleRoomScreen : Screen {
         val desktop = koinInject<AppContext>().isDesktop()
         val compact = LocalWindowManager.current == WindowManager.Small
 
+        val scope = rememberCoroutineScope()
+        var leaveConfirmationVisible by remember(room) { mutableStateOf(false) }
+        var leaving by remember(room) { mutableStateOf(false) }
+        val updateAction = { update += 1 }
+
+        GlobalEventChannel.filter(RefreshUIEvent::class).OnDispose {
+            subscribeAlways { scope.launch { updateAction() } }
+        }
+
+        val pendingToken = remember(update, room) { room.pendingSessionToken }
+        val currentRoomToken = remember(update, room) { room.sessionToken }
+        val screenSessionToken = boundOriginToken
+
+        if (screenSessionToken > 0L && pendingToken == screenSessionToken) {
+            BackHandler(navigator.current === this@BattleRoomScreen) {
+                if (!leaving && room.cancelPendingSession(screenSessionToken)) {
+                    leaving = true
+                    if (!navigator.pop()) {
+                        navigator.replaceAll(navigator.koinScope.get<MainMenuScreen>())
+                    }
+                }
+            }
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                AeroPanel(Modifier.widthIn(max = 360.dp).fillMaxWidth(0.9f)) {
+                    Column(
+                        Modifier.padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        AeroHeader(title = "INITIALIZING ROOM", tag = "NET // STANDBY")
+                        AeroButton(
+                            text = readI18n("rwpp.common.cancel"),
+                            isDanger = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                if (!leaving && navigator.current === this@BattleRoomScreen &&
+                                    room.cancelPendingSession(screenSessionToken)
+                                ) {
+                                    leaving = true
+                                    if (!navigator.pop()) {
+                                        navigator.replaceAll(navigator.koinScope.get<MainMenuScreen>())
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        if (screenSessionToken <= 0L || currentRoomToken != screenSessionToken) {
+            LaunchedEffect(screenSessionToken, currentRoomToken) {
+                if (!leaving && navigator.current === this@BattleRoomScreen) {
+                    leaving = true
+                    if (!navigator.pop()) {
+                        navigator.replaceAll(navigator.koinScope.get<MainMenuScreen>())
+                    }
+                }
+            }
+            return
+        }
+
         var lastSelectedIndex by remember { mutableIntStateOf(0) }
         var selectedMap by remember(update) { mutableStateOf(room.selectedMap) }
         val displayMapName = remember(update, selectedMap) { room.displayMapName }
         val isHost = remember(update) { room.isHost || room.isHostServer }
-        val updateAction = { update += 1 }
-
-        val scope = rememberCoroutineScope()
-        var leaveConfirmationVisible by remember(room) { mutableStateOf(false) }
-        var leaving by remember(room) { mutableStateOf(false) }
 
         BackHandler(navigator.current === this@BattleRoomScreen) {
             if (!leaving) {
@@ -191,10 +256,15 @@ class BattleRoomScreen : Screen {
                             onClick = {
                                 if (!leaving && navigator.current === this@BattleRoomScreen) {
                                     leaving = true
-                                    room.disconnect()
+                                    leaveConfirmationVisible = false
+                                    mapSelectionSequence.incrementAndGet()
+                                    val departingSession = screenSessionToken
                                     // A restored Android composition may have the room as its root.
                                     if (!navigator.pop()) {
                                         navigator.replaceAll(navigator.koinScope.get<MainMenuScreen>())
+                                    }
+                                    if (departingSession > 0L) {
+                                        room.disconnectIfSession(departingSession)
                                     }
                                 }
                             },
@@ -202,10 +272,6 @@ class BattleRoomScreen : Screen {
                     }
                 }
             }
-        }
-
-        GlobalEventChannel.filter(RefreshUIEvent::class).OnDispose {
-            subscribeAlways { scope.launch { updateAction() } }
         }
 
         LaunchedEffect(UI.warning) {
@@ -246,22 +312,34 @@ class BattleRoomScreen : Screen {
 
         LaunchedEffect(showMapSelectView, mapCatalogRefresh) {
             if (!showMapSelectView) return@LaunchedEffect
+            val requestedRefresh = mapCatalogRefresh
+            val refreshRequested = requestedRefresh > 0 && lastLoadedMapCatalogRefresh != requestedRefresh
+            if (mapsLoaded && !refreshRequested) return@LaunchedEffect
             maps.clear()
             mapsLoading = true
             mapsLoadError = null
             var completed = false
             try {
-                game.getMapPages(refresh = mapCatalogRefresh > 0).collect { page ->
-                    maps.addAll(page.items)
+                game.getMapPages(refresh = refreshRequested).collect { page ->
+                    if (mapCatalogRefresh == requestedRefresh) {
+                        maps.addAll(page.items)
+                    }
                 }
                 completed = true
+                if (mapCatalogRefresh == requestedRefresh) {
+                    lastLoadedMapCatalogRefresh = requestedRefresh
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Throwable) {
-                mapsLoadError = failure.message ?: readI18n("rwpp.catalog.unknownError")
+                if (mapCatalogRefresh == requestedRefresh) {
+                    mapsLoadError = failure.message ?: readI18n("rwpp.catalog.unknownError")
+                }
             } finally {
-                mapsLoading = false
-                mapsLoaded = completed
+                if (mapCatalogRefresh == requestedRefresh) {
+                    mapsLoading = false
+                    mapsLoaded = completed
+                }
             }
         }
         MapViewDialog(
@@ -278,9 +356,13 @@ class BattleRoomScreen : Screen {
                 mapCatalogRefresh++
             },
             onSelectedMap = { index, map ->
-                selectedMap = map
-                room.selectedMap = map
-                lastSelectedIndex = index
+                val sessionAtClick = screenSessionToken
+                if (!leaving && sessionAtClick > 0L && (room.isHost || room.isHostServer)) {
+                    selectedMap = map
+                    lastSelectedIndex = index
+                    mapSelectionSequence.incrementAndGet()
+                    room.selectMapForSession(sessionAtClick, map)
+                }
             },
         )
 
@@ -397,7 +479,7 @@ class BattleRoomScreen : Screen {
                         }
                         val status = roomAddresses?.let { addresses ->
                             val ipv4 = addresses.ipv4.joinToString(", ").ifEmpty { readI18n("rwpp.multiplayer.room.addressUnavailable") }
-                            val ipv6 = addresses.ipv6.joinToString(", ").ifEmpty { readI18n("rwpp.multiplayer.room.addressUnavailable") }
+                            val ipv6 = addresses.ipv6.firstOrNull().orEmpty().ifEmpty { readI18n("rwpp.multiplayer.room.addressUnavailable") }
                             val key = if (addresses.local) "rwpp.multiplayer.room.localAddress" else "rwpp.multiplayer.room.remoteAddress"
                             val nativeDetails = details.lineSequence().filterNot {
                                 addresses.local && it.startsWith("Local IP address:")
@@ -448,16 +530,12 @@ class BattleRoomScreen : Screen {
                                 { inviteSteamPlayers() }
                             } else null,
                             onStart = {
-                                val unpreparedPlayers = game.gameRoom.getPlayers().filter { !it.ready }
-                                if (unpreparedPlayers.isNotEmpty()) {
-                                    game.gameRoom.sendSystemMessage(
-                                        readI18n(
-                                            "rwpp.multiplayer.room.unreadyPlayers",
-                                            unpreparedPlayers.joinToString(", ") { it.name },
-                                        )
-                                    )
-                                } else if (room.isHostServer) room.sendQuickGameCommand("-start")
-                                else room.startGame()
+                                val sessionAtClick = screenSessionToken
+                                if (!leaving && sessionAtClick > 0L) {
+                                    room.startGameForSession(sessionAtClick) { names ->
+                                        readI18n("rwpp.multiplayer.room.unreadyPlayers", names)
+                                    }
+                                }
                             },
                         )
                     },
@@ -586,15 +664,12 @@ class BattleRoomScreen : Screen {
             onSelectMap = onShowMapSelectView,
             onOptions = onShowOption,
             onStart = {
-                val unpreparedPlayers = game.gameRoom.getPlayers().filter { !it.ready }
-                if (unpreparedPlayers.isNotEmpty()) {
-                    game.gameRoom.sendSystemMessage(
-                        readI18n(
-                            "rwpp.multiplayer.room.unreadyPlayers",
-                            unpreparedPlayers.joinToString(", ") { it.name },
-                        )
-                    )
-                } else if (room.isHostServer) room.sendQuickGameCommand("-start") else room.startGame()
+                val sessionAtClick = boundOriginToken
+                if (sessionAtClick > 0L) {
+                    room.startGameForSession(sessionAtClick) { names ->
+                        readI18n("rwpp.multiplayer.room.unreadyPlayers", names)
+                    }
+                }
             },
         )
     }
@@ -722,7 +797,7 @@ class BattleRoomScreen : Screen {
                 ) {
                     AeroHeaderWithCloseButton(
                         title = "PLAYER CONFIG",
-                        tag = "OPERATOR // ${player.name}",
+                        tag = "OPERATOR // ${player.name.orEmpty()}",
                         onDismissRequest = dismiss,
                     )
 
@@ -1771,7 +1846,7 @@ class BattleRoomScreen : Screen {
                     Column(rowModifier.padding(vertical = 5.dp, horizontal = 7.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = player.name + (startingUnit?.let { " • $it" } ?: ""),
+                                text = player.name.orEmpty() + (startingUnit?.let { " • $it" } ?: ""),
                                 modifier = Modifier.weight(1f),
                                 color = nameColor,
                                 fontSize = 12.sp,
@@ -1822,7 +1897,7 @@ class BattleRoomScreen : Screen {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         TableCell(
-                            player.name + (startingUnit?.let { " [$it]" } ?: ""),
+                            player.name.orEmpty() + (startingUnit?.let { " [$it]" } ?: ""),
                             color = nameColor,
                             weight = .55f,
                             drawStroke = false,

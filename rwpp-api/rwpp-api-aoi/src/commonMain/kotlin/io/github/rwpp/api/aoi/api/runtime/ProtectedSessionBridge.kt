@@ -28,6 +28,8 @@ interface ProtectedSessionBridge {
 
     fun install(context: ExtensionContext, owner: EventOwner) = Unit
     fun hasMods(network: NetworkEngine): Boolean = false
+    fun peersNegotiated(network: NetworkEngine, restricted: Boolean): Boolean = true
+    suspend fun preparePeerSync(network: NetworkEngine, restricted: Boolean) = Unit
     suspend fun prepareUnitCatalog(network: NetworkEngine) = Unit
     suspend fun prepareRoomMap(network: NetworkEngine, originalPath: String, openStream: () -> InputStream) = Unit
     fun resetRoomMaps() = Unit

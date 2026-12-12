@@ -43,3 +43,13 @@ internal fun rememberNavigatorHoldsGameScreen(): Boolean {
     val navigator = UI.liveNavigator ?: return false
     return navigator.backStack.any { it is GameScreen }
 }
+
+/**
+ * Reads the top screen inside composition so full-screen extension pages (e.g. Map Editor)
+ * immediately hide the window wallpaper and fill system-bar safe areas opaquely.
+ */
+@Composable
+internal fun rememberNavigatorPausesMenuBackground(): Boolean {
+    val navigator = UI.liveNavigator ?: return false
+    return (navigator.backStack.lastOrNull() as? ExtensionPageScreen)?.page?.pausesBackground == true
+}
