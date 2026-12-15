@@ -24,27 +24,38 @@ import com.corrodinggames.rts.game.units.buildings.AntiNukeLauncher
 import com.corrodinggames.rts.game.units.buildings.BuildQueueItem
 import com.corrodinggames.rts.game.units.buildings.FactoryInterface
 import com.corrodinggames.rts.game.units.buildings.NukeLauncher
+import com.corrodinggames.rts.game.units.custom.actions.ExtraAction
+import com.corrodinggames.rts.game.units.custom.logicBooleans.LogicBooleanGameFunctions.AmmoIncludingQueuedBoolean
 import com.corrodinggames.rts.game.units.custom.price.CustomPrice
 import com.corrodinggames.rts.gameFramework.CommandControllerCommand
 import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.gui.InterfaceEngine
+import io.github.rwpp.api.config.ConfigIO
 import io.github.rwpp.api.coroutines.GameMainDispatcher
+import io.github.rwpp.api.coroutines.GameScope
 import io.github.rwpp.api.event.events.LocalCommandTransportEvent
 import io.github.rwpp.api.game.impl.RwppCommandOperation
 import io.github.rwpp.api.i18n.readI18n
 import io.github.rwpp.api.logging.logger
+import io.github.rwpp.appKoin
 import io.github.rwpp.logic.GameVisualSettings
 import io.github.rwpp.mixin.building.NativeBuildingPlanningCommandAccess
+import kotlinx.coroutines.launch
 
 /** Local intent only. Each accepted order is sent through the ordinary native command controller. */
 internal object OverflowProductionQueue {
     private const val LIMIT = 256
     // Vanilla can discard client commands without an echo during its 10-second rate-limit window.
     private const val ECHO_RECHECK_NANOS = 12_000_000_000L
+    // Waiting orders are restorable only while the same map, team and a fresh snapshot match.
+    private const val RECOVERY_AGE_MILLIS = 12 * 60 * 60 * 1000L
+    private const val SNAPSHOT_SCHEMA = 1
+    private val RECOVERY_ACTION_TOKEN = Regex("[A-Za-z0-9_.,+\\-@]+")
 
     private val pending = linkedMapOf<OrderableUnit, ArrayDeque<ActionId>>()
     private var map: NativeMap? = null
     private var team: Team? = null
+    private var dirty = false
     private class Dispatch(
         val owners: List<OrderableUnit>,
         val actionId: ActionId,
@@ -75,23 +86,30 @@ internal object OverflowProductionQueue {
     private val enhanced get() = GameVisualSettings.get()?.enhancedReinforceTroops == true
     private val enabled get() = GameVisualSettings.get()?.overflowProductionQueue == true
 
-    fun supports(action: SpecialAction, units: List<GameUnit>): Boolean {
-        if (!enabled || !isProductionAction(action)) return false
+    fun canAdd(action: SpecialAction, units: List<GameUnit>, nativeAvailable: Boolean, unlocked: Boolean): Boolean {
+        if (!manages(action)) return nativeAvailable
+        val stockpile = stockpileAction(action) != null
+        if (!stockpile && nativeAvailable) return true
+        if (!unlocked) return false
         val enhancedProduction = enhanced
         return owners(action, units).any { owner ->
             val owned = resolveQueueAction(owner, action.storedActionId) ?: return@any false
-            canEnqueue(admission(owner, owned), enhancedProduction)
+            if (stockpile) {
+                hasStockpileRoom(owner, owned) && canEnqueueStockpile(admission(owner, owned), canWaitForStockpile(owner))
+            } else {
+                canEnqueue(admission(owner, owned), enhancedProduction)
+            }
         }
     }
 
     fun pendingCount(action: SpecialAction, units: List<GameUnit>): Int {
-        if (!enabled || pending.isEmpty() || !isProductionAction(action)) return 0
+        if (pending.isEmpty() || !manages(action)) return 0
         return owners(action, units).sumOf { owner -> pending[owner]?.count { it == action.storedActionId } ?: 0 }
     }
 
     /** A read-only snapshot of waiting orders for the current selection. Caller holds the game update lock. */
     fun selectedWaitingOrders(engine: GameEngine, selection: List<GameUnit>): Map<String, Int> {
-        if (!enabled || map !== engine.map || team !== engine.playerTeam ||
+        if ((!enabled && !enhanced) || map !== engine.map || team !== engine.playerTeam ||
             pending.isEmpty() || selection.isEmpty()
         ) return emptyMap()
         val counts = linkedMapOf<String, Int>()
@@ -99,6 +117,7 @@ internal object OverflowProductionQueue {
             if (owner !in selection || !canControl(engine, owner)) continue
             for ((id, count) in requests.groupingBy { it }.eachCount()) {
                 val action = resolveQueueAction(owner, id) ?: continue
+                if (!manages(action)) continue
                 val name = action.unitType?.displayName
                     ?: action.getDisplayNameForUnit(owner).takeIf { it.isNotBlank() } ?: continue
                 counts[name] = (counts[name] ?: 0) + count
@@ -108,7 +127,7 @@ internal object OverflowProductionQueue {
     }
 
     fun pendingCountForFactory(unit: GameUnit): Int =
-        if (!enabled || unit !is OrderableUnit) 0 else pending[unit]?.size ?: 0
+        if ((!enabled && !enhanced) || unit !is OrderableUnit) 0 else pending[unit]?.size ?: 0
 
     internal fun canEnqueue(state: Admission, enhancedProduction: Boolean): Boolean =
         when (state) {
@@ -117,18 +136,30 @@ internal object OverflowProductionQueue {
             Admission.Blocked -> false
         }
 
+    internal fun canEnqueueStockpile(state: Admission, waitingEnabled: Boolean): Boolean =
+        state == Admission.Ready || waitingEnabled && canEnqueue(state, enhancedProduction = true)
+
+    internal fun canSubmitNextOrder(enhancedProduction: Boolean, nativeQueueEmpty: Boolean): Boolean =
+        !enhancedProduction || nativeQueueEmpty
+
+    private fun canWaitForStockpile(owner: OrderableUnit): Boolean =
+        enabled || enhanced && (pending[owner]?.isNotEmpty() == true || !(owner as FactoryInterface).isQueueEmpty)
+
     fun enqueue(engine: GameEngine, action: SpecialAction, units: List<OrderableUnit>): Boolean {
-        if (!enabled || !isProductionAction(action) || !syncSession(engine)) return false
+        if (!manages(action) || !syncSession(engine)) return false
         val enhancedProduction = enhanced
+        val stockpile = stockpileAction(action) != null
         val assignOne = action.isUnitSpecificAction
         val candidates = owners(action, units).filter { canControl(engine, it) }.mapNotNull { owner ->
             val owned = resolveQueueAction(owner, action.storedActionId) ?: return@mapNotNull null
+            if (stockpile && !hasStockpileRoom(owner, owned)) return@mapNotNull null
             owner to admission(owner, owned)
         }
-        val ready = !enhancedProduction && candidates.any { it.second == Admission.Ready }
-        val waiting = candidates.filter { (_, state) ->
-            canEnqueue(state, enhancedProduction)
+        val ready = !stockpile && !enhancedProduction && candidates.any { it.second == Admission.Ready }
+        val waiting = candidates.filter { (owner, state) ->
+            if (stockpile) canEnqueueStockpile(state, canWaitForStockpile(owner)) else canEnqueue(state, enhancedProduction)
         }.map { it.first }
+        if (stockpile && waiting.isEmpty()) return true
         if (waiting.isEmpty() || assignOne && ready) return false
         val ui = engine.interfaceEngine
         val batch = hudQueueBatch(action.canQueueMultiple(), ui.isShiftKeyDown(engine), ui.isCtrlKeyDown(engine))
@@ -148,18 +179,15 @@ internal object OverflowProductionQueue {
                 }, { it.id })))
             } else waiting
             for (owner in recipients) {
-                val queue = pending.getOrPut(owner) { ArrayDeque() }
                 val id = action.storedActionId
+                val queue = pending.getOrPut(owner) { ArrayDeque() }
                 // A non-repeatable action can occupy at most one future slot on this unit.
-                if (!action.canQueueMultiple() && id in queue) continue
+                if (!stockpile && !action.canQueueMultiple() && id in queue) continue
                 if (queue.size == LIMIT) full = true else queue.addLast(id)
             }
         }
-        if (!updating && pending.isNotEmpty()) {
-            updating = true
-            GameMainDispatcher.addUpdateTask(updateTask)
-        }
         if (full) ui.showImportantScreenMessage(readI18n("rwpp.production.pendingFull"))
+        markChanged()
         ui.activeSpecialAction = null
         if (ready) {
             // A mixed group click issues the affordable portion now. Deferred owners must
@@ -174,28 +202,82 @@ internal object OverflowProductionQueue {
             }
             RwppCommandOperation.Production.track(commands)
         }
+        // Restart the deferred-order pump whenever orders were just enqueued. Without this the
+        // update loop never runs for a fresh order, so it waits in `pending` forever. The loop
+        // stops itself once `pending` drains, so re-arming is idempotent.
+        if (!updating && pending.isNotEmpty()) {
+            updating = true
+            GameMainDispatcher.addUpdateTask(updateTask)
+        }
         return true
     }
 
-    fun cancelLast(engine: GameEngine, action: SpecialAction, units: List<OrderableUnit>): Boolean {
-        if (!enabled || !isProductionAction(action) || !syncSession(engine) || pending.isEmpty()) return false
-        var removed = false
-        for (owner in owners(action, units)) {
-            val queue = pending[owner] ?: continue
-            val index = queue.indexOfLast { it == action.storedActionId }
-            if (index < 0) continue
-            val flight = if (index == 0) inFlight[action.storedActionId]?.takeIf { owner in it.owners } else null
-            if (flight != null) {
-                if (flight.cancelled.add(owner)) removed = true
-                if (action.isUnitSpecificAction && removed) break
-                continue
-            }
-            queue.removeAt(index)
-            if (queue.isEmpty()) pending.remove(owner)
-            removed = true
-            if (action.isUnitSpecificAction) break
+    /** Outcome of a waiting-queue cancellation: local removals plus native commands still owed. */
+    internal data class WaitingCancellation(val removed: Int, val nativeCommands: Int)
+
+    /**
+     * Cancels waiting requests for [action] across the whole selection with one quota per owner,
+     * mirroring the native command fan-out: unit-specific actions (upgrades) clear one request on
+     * every selected owner so a single click releases every turret waiting for resources, while
+     * multi-queue production spends [batch] per factory. A dispatching head request is marked on
+     * its flight instead: the native compensation command cancels exactly one queued item and
+     * finishDispatch removes the head entry itself. Quota an owner could not spend on waiting
+     * requests but that owner still holds queued for in the native build queue is reported through
+     * [WaitingCancellation.nativeCommands] (summed for unit-specific commands, maxed for shared
+     * ones, capped at the production operation order limit) so the caller issues the matching
+     * removeFromQueue commands.
+     */
+    fun cancelWaiting(
+        engine: GameEngine,
+        action: SpecialAction,
+        units: List<OrderableUnit>,
+        batch: Int,
+    ): WaitingCancellation {
+        if (!manages(action) || !syncSession(engine) || pending.isEmpty() || batch <= 0) {
+            return WaitingCancellation(0, 0)
         }
-        return removed
+        val unitSpecific = action.isUnitSpecificAction
+        val perOwner = if (unitSpecific) 1 else batch
+        val id = action.storedActionId
+        var removed = 0
+        var nativeCommands = 0
+        for (owner in owners(action, units)) {
+            var quota = perOwner
+            var headInFlight = false
+            val queue = pending[owner]
+            if (queue != null && queue.firstOrNull() == id) {
+                val flight = inFlight[id]?.takeIf { owner in it.owners }
+                if (flight != null) {
+                    headInFlight = true
+                    if (flight.cancelled.add(owner)) {
+                        quota--
+                        removed++
+                    }
+                }
+            }
+            while (quota > 0) {
+                val waiting = pending[owner] ?: break
+                val index = waiting.indexOfLast { it == id }
+                // The dispatching head entry stays for finishDispatch's removeFirst; removing it
+                // here would let that pass consume the next unrelated request instead.
+                if (index < 0 || index == 0 && headInFlight) break
+                waiting.removeAt(index)
+                if (waiting.isEmpty()) pending.remove(owner)
+                quota--
+                removed++
+            }
+            if (quota > 0 && owner is FactoryInterface) {
+                // One unit-specific command cancels a single item on a single owner, so those
+                // quotas sum; one shared command cancels one item on every owner, so they take the max.
+                val nativeQueued = runCatching { owner.getQueuedCountOf(id, false) }.getOrDefault(0)
+                val owed = quota.coerceAtMost(nativeQueued)
+                if (owed > 0) {
+                    nativeCommands = if (unitSpecific) nativeCommands + owed else maxOf(nativeCommands, owed)
+                }
+            }
+        }
+        if (removed > 0) markChanged()
+        return WaitingCancellation(removed, minOf(nativeCommands, RwppCommandOperation.Production.maxOrders))
     }
 
     private fun update(engine: GameEngine) {
@@ -221,23 +303,26 @@ internal object OverflowProductionQueue {
         if (inFlight.isNotEmpty() || now < nextUpdateAt) return
         nextUpdateAt = now + 100_000_000L
         val enhancedProduction = enhanced
+        val waitingEnabled = enabled
         val ready = linkedMapOf<ActionId, ReadyBatch>()
         val factories = pending.entries.iterator()
         scan@ for ((owner, requests) in factories) {
             if (!canControl(engine, owner)) {
                 factories.remove()
+                markChanged()
                 continue
             }
             while (requests.isNotEmpty()) {
                 val id = requests.first()
                 val action = resolveQueueAction(owner, id)
-                if (action == null) {
+                if (action == null || !waitingEnabled && stockpileAction(action) == null) {
                     requests.removeFirst()
+                    markChanged()
                     continue
                 }
                 // The displayed item can survive completion or cancellation until the next
                 // factory update. Only the authoritative queue determines whether it is idle.
-                if (enhancedProduction && !(owner as FactoryInterface).isQueueEmpty) break
+                if (!canSubmitNextOrder(enhancedProduction, (owner as FactoryInterface).isQueueEmpty)) break
                 val state = admission(owner, action, useLagHiding = false)
                 if (state == Admission.Resources || state == Admission.Waiting) break
                 if (state == Admission.Ready) {
@@ -246,8 +331,12 @@ internal object OverflowProductionQueue {
                     break
                 }
                 requests.removeFirst()
+                markChanged()
             }
-            if (requests.isEmpty()) factories.remove()
+            if (requests.isEmpty()) {
+                factories.remove()
+                markChanged()
+            }
         }
         val submitted = ArrayList<CommandControllerCommand>(ready.size)
         for ((id, batch) in ready) {
@@ -257,6 +346,10 @@ internal object OverflowProductionQueue {
             for (owner in batch.owners) pending.remove(owner)?.let { pending[owner] = it }
         }
         submitted.chunked(RwppCommandOperation.Production.maxOrders).forEach(RwppCommandOperation.Production::track)
+        if (dirty) {
+            dirty = false
+            if (waitingEnabled) persist(engine)
+        }
         if (pending.isEmpty()) stopUpdating()
     }
 
@@ -405,6 +498,128 @@ internal object OverflowProductionQueue {
         nextUpdateAt = 0L
     }
 
+    private fun markChanged() {
+        dirty = true
+    }
+
+    /** Flushes waiting orders to persistent storage; the disconnect path may run on a network thread. */
+    fun persistForDisconnect() {
+        val engine = GameEngine.getInstance() ?: return
+        if (!enabled || pending.isEmpty()) return
+        GameScope.launch { synchronized(engine.gameUpdateLock) { persist(engine) } }
+    }
+
+    /** Schedules one reconnect recovery pass on the game thread. Idempotent and self-guarding. */
+    fun scheduleRestore() {
+        val engine = GameEngine.getInstance() ?: return
+        GameScope.launch { synchronized(engine.gameUpdateLock) { attemptRestoreLocked(engine) } }
+    }
+
+    /**
+     * Restores waiting orders recorded before a reconnect, a reconnect resync, or a restart.
+     * Caller holds the game update lock. The snapshot is kept when the loaded map does not
+     * match (the menu background also fires a map load) and consumed only once orders were
+     * actually restored; entries whose factory no longer exists, changed team, or lost the
+     * action are dropped instead of restored.
+     */
+    private fun attemptRestoreLocked(engine: GameEngine) {
+        if (!enabled) return
+        // Reconnect recovery is only meaningful for networked matches. Sandbox/single-player
+        // reloads must start clean, so never restore (nor report) waiting orders there.
+        if (!engine.networkEngine.networked) return
+        // Unit references captured before the resync are stale; rebind the session first.
+        syncSession(engine)
+        if (!enabled || pending.isNotEmpty()) return
+        val currentTeam = engine.playerTeam ?: return
+        val snapshot = parseSnapshot(PendingOrderStore.read() ?: return) ?: run {
+            PendingOrderStore.clear()
+            return
+        }
+        // A mismatched map (such as the menu background) keeps the snapshot for the real reload.
+        if (snapshot.mapPath != engine.currentMapPath || snapshot.teamId != currentTeam.teamId) return
+        if (System.currentTimeMillis() - snapshot.writtenAt > RECOVERY_AGE_MILLIS) {
+            PendingOrderStore.clear()
+            return
+        }
+        val byId = HashMap<Long, GameUnit>()
+        for (item in GameUnit.getNewUnits()) {
+            val unit = item as? GameUnit ?: continue
+            if (!unit.removed) byId[unit.id] = unit
+        }
+        for ((unitId, tokens) in snapshot.entries) {
+            val owner = byId[unitId] as? OrderableUnit ?: continue
+            if (owner !is FactoryInterface || owner.dead || owner.removed) continue
+            if (owner.team !== currentTeam || !canControl(engine, owner)) continue
+            val queue = ArrayDeque<ActionId>()
+            for (token in tokens) {
+                val id = ActionId.getOrCreate(token)
+                val action = resolveQueueAction(owner, id) ?: continue
+                if (stockpileAction(action) == null && !action.canQueueMultiple() && id in queue) continue
+                queue.addLast(id)
+            }
+            if (queue.isNotEmpty()) pending[owner] = queue
+        }
+        PendingOrderStore.clear()
+        if (pending.isNotEmpty()) {
+            // Keep the restored orders restorable across a second reconnect.
+            persist(engine)
+            if (!updating) {
+                updating = true
+                GameMainDispatcher.addUpdateTask(updateTask)
+            }
+            engine.interfaceEngine.showImportantScreenMessage(
+                readI18n("rwpp.production.pendingRestored", pending.values.sumOf { it.size })
+            )
+            InterfaceEngine.markUiDirty()
+        }
+    }
+
+    /** Serialises the waiting orders so a reconnect or restart can restore them. Caller holds the game update lock. */
+    private fun persist(engine: GameEngine) {
+        if (pending.isEmpty()) return
+        val team = pending.keys.firstOrNull()?.team ?: return
+        val mapPath = engine.currentMapPath ?: return
+        val body = buildString {
+            appendLine(SNAPSHOT_SCHEMA)
+            appendLine(mapPath)
+            appendLine(team.teamId)
+            appendLine(System.currentTimeMillis())
+            appendLine(pending.size)
+            for ((owner, requests) in pending) {
+                append(owner.id)
+                for (id in requests) append(' ').append(id.getId())
+                appendLine()
+            }
+        }
+        PendingOrderStore.write(body)
+    }
+
+    internal class RecoverySnapshot(
+        internal val mapPath: String,
+        internal val teamId: Int,
+        internal val writtenAt: Long,
+        internal val entries: List<Pair<Long, List<String>>>,
+    )
+
+    internal fun parseSnapshot(raw: String): RecoverySnapshot? {
+        val lines = raw.lineSequence().iterator()
+        fun nextLine(): String? = if (lines.hasNext()) lines.next() else null
+        if (nextLine() != SNAPSHOT_SCHEMA.toString()) return null
+        val mapPath = nextLine() ?: return null
+        val teamId = nextLine()?.toIntOrNull() ?: return null
+        val writtenAt = nextLine()?.toLongOrNull() ?: return null
+        val count = nextLine()?.toIntOrNull() ?: return null
+        if (count !in 1..LIMIT) return null
+        val entries = ArrayList<Pair<Long, List<String>>>(count)
+        repeat(count) {
+            val parts = nextLine()?.split(' ') ?: return null
+            val unitId = parts.firstOrNull()?.toLongOrNull() ?: return null
+            val tokens = parts.drop(1).filter { it.matches(RECOVERY_ACTION_TOKEN) }
+            if (tokens.isNotEmpty()) entries.add(unitId to tokens)
+        }
+        return RecoverySnapshot(mapPath, teamId, writtenAt, entries)
+    }
+
     private fun clear() {
         stopUpdating()
         pending.clear()
@@ -416,9 +631,12 @@ internal object OverflowProductionQueue {
     private fun syncSession(engine: GameEngine): Boolean {
         val currentMap = engine.map
         val currentTeam = engine.playerTeam
-        val active = enabled && currentMap != null && currentMap.mapLoaded && currentTeam != null &&
+        val active = (enabled || enhanced) && currentMap != null && currentMap.mapLoaded && currentTeam != null &&
                 !engine.replayEngine.isPlayingReplay && !isAeroLiveObserver(engine)
         if (!active || map !== currentMap || team !== currentTeam) {
+            // A reconnect resync or a reload replaces the map and every unit reference. Persist
+            // the waiting orders before they are dropped so the recovery pass can restore them.
+            if (active && enabled && pending.isNotEmpty()) persist(engine)
             clear()
             map = if (active) currentMap else null
             team = if (active) currentTeam else null
@@ -426,18 +644,22 @@ internal object OverflowProductionQueue {
         return active
     }
 
+    private fun manages(action: SpecialAction): Boolean =
+        (enabled || enhanced && stockpileAction(action) != null) && isProductionAction(action)
+
     private fun isProductionAction(action: SpecialAction): Boolean =
         (action.actionType == ActionType.none || action.actionType == ActionType.popupQueue) &&
             !isExcludedSpecialProduction(owner = null, action = action)
 
     /**
-     * Special ordnance/stockpile actions (such as building nukes or anti-nuke missiles) spend
-     * resources directly into the native queue instead of entering the waiting queue.
+     * Legacy hardcoded launchers and special queue actions without a supported ammo limit
+     * use their native queues.
      */
     internal fun isExcludedSpecialProduction(owner: OrderableUnit?, action: SpecialAction): Boolean {
         val nativeAction = (action as? IndirectedAction)?.wrappedAction ?: action
         val effectiveOwner = (action as? IndirectedAction)?.targetUnit ?: owner
         if (effectiveOwner is NukeLauncher || effectiveOwner is AntiNukeLauncher) return true
+        if (stockpileAction(nativeAction) != null) return false
         return isExcludedSpecialProduction(
             category = runCatching { nativeAction.actionCategory }.getOrNull(),
             producesUnitType = runCatching { nativeAction.unitType != null }.getOrDefault(false),
@@ -450,6 +672,25 @@ internal object OverflowProductionQueue {
         producesUnitType: Boolean,
         canQueueMultiple: Boolean,
     ): Boolean = category == SpecialActionCategory.queueUnit && !producesUnitType && !canQueueMultiple
+
+    private fun stockpileAction(action: SpecialAction): ExtraAction? {
+        val nativeAction = (action as? IndirectedAction)?.wrappedAction ?: action
+        val extra = nativeAction as? ExtraAction ?: return null
+        val config = extra.config
+        val limit = config.isActive as? AmmoIncludingQueuedBoolean ?: return null
+        return extra.takeIf {
+            extra.delayedLinkedUnitType == null && config.allowMultipleInQueue &&
+                limit.lessThan > 0f && (config.addResources?.ammo ?: 0) > 0
+        }
+    }
+
+    private fun hasStockpileRoom(owner: OrderableUnit, action: SpecialAction): Boolean {
+        val config = stockpileAction(action)?.config ?: return false
+        val limit = config.isActive as AmmoIncludingQueuedBoolean
+        val waiting = pending[owner]?.count { it == action.storedActionId } ?: 0
+        // The engine's value already includes stockpiled ammo and the native queue.
+        return limit.getValue(owner) + waiting * config.addResources.ammo < limit.lessThan
+    }
 
     internal enum class Admission { Ready, Resources, Waiting, Blocked }
 
@@ -511,6 +752,28 @@ internal object OverflowProductionQueue {
                     it.getCountForUnit(owner, false) >= 0
             }
         }.getOrNull()
+}
+
+/** Reusable persistence for the waiting-order snapshot; platform storage follows the other RWPP configs. */
+private object PendingOrderStore {
+    private const val GROUP = "io.github.rwpp.game.PendingProductionQueue"
+    private const val KEY = "snapshot"
+
+    @Synchronized
+    fun write(body: String) {
+        runCatching { appKoin.get<ConfigIO>().saveSingleConfig(GROUP, KEY, body) }
+            .onFailure { logger().warn("Could not persist waiting production orders", it) }
+    }
+
+    @Synchronized
+    fun read(): String? = runCatching {
+        appKoin.get<ConfigIO>().readSingleConfig(GROUP, KEY)?.takeIf { it.isNotBlank() }
+    }.getOrNull()
+
+    @Synchronized
+    fun clear() {
+        runCatching { appKoin.get<ConfigIO>().saveSingleConfig(GROUP, KEY, "") }
+    }
 }
 
 /** Recheck native action gates with just the resource amounts waived. No resources are mutated. */

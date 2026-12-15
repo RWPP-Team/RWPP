@@ -620,26 +620,32 @@ class MultiplayerScreen : Screen {
                             ) {
                                 currentViewList.filter { room ->
                                     if (blacklists.any { it.uuid == room.uuid }) return@filter false
-
                                     if (battleroom && room.status == "ingame") return@filter false
-                                    if (enableModFilter) {
-                                        if (!room.version.contains("mod", true) && room.mods.isBlank()) {
-                                            return@filter false
-                                        }
+                                    if (enableModFilter &&
+                                        !room.version.contains("mod", true) && room.mods.isBlank()
+                                    ) {
+                                        return@filter false
                                     }
-
-                                    if (mapNameFilter.isNotBlank()) {
-                                        return@filter room.mapName.contains(mapNameFilter, true)
+                                    // Filters combine with AND. The previous early `return@filter`
+                                    // let a non-blank text filter short-circuit (and therefore
+                                    // discard) every later condition, so one stale map-name filter
+                                    // silently emptied the whole list.
+                                    if (mapNameFilter.isNotBlank() &&
+                                        !room.mapName.contains(mapNameFilter, true)
+                                    ) {
+                                        return@filter false
                                     }
-
-                                    if (creatorNameFilter.isNotBlank()) {
-                                        return@filter room.creator.contains(creatorNameFilter, true)
+                                    if (creatorNameFilter.isNotBlank() &&
+                                        !room.creator.contains(creatorNameFilter, true)
+                                    ) {
+                                        return@filter false
                                     }
-
-                                    if (room.playerMaxCount != null) {
-                                        return@filter room.playerMaxCount in playerLimitRange || room.playerMaxCount!! > 100
+                                    val maxCount = room.playerMaxCount
+                                    if (maxCount != null &&
+                                        !(maxCount in playerLimitRange || maxCount > 100)
+                                    ) {
+                                        return@filter false
                                     }
-
                                     true
                                 }.sorted.distinctBy { it.uuid }
                             }
@@ -671,7 +677,17 @@ class MultiplayerScreen : Screen {
                                             } else if (realList.isEmpty() && !isRefreshing) {
                                                 item {
                                                     Text(
-                                                        readI18n("rwpp.multiplayer.roomListEmpty"),
+                                                        if (currentViewList.isNotEmpty()) {
+                                                            // The source returned rooms but the filters hid
+                                                            // them all; tell the player instead of showing a
+                                                            // bare empty list that looks like a load failure.
+                                                            readI18n(
+                                                                "rwpp.multiplayer.roomListFiltered",
+                                                                currentViewList.size,
+                                                            )
+                                                        } else {
+                                                            readI18n("rwpp.multiplayer.roomListEmpty")
+                                                        },
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     )
                                                 }

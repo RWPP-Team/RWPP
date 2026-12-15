@@ -69,8 +69,20 @@ class ProductGamePolicies(
             io.github.rwpp.graphics.ActionImages.clear()
         }
         GlobalEventChannel.filter(DisconnectEvent::class).subscribeAlways(owner) {
+            // The connection is gone; flush waiting orders now so a later rejoin can restore them.
+            OverflowProductionQueue.persistForDisconnect()
             io.github.rwpp.ui.ChatMute.clear()
             UI.clearChatMessages()
+        }
+        // A reconnect resync replaces the map and every unit; waiting orders are re-bound after
+        // the authoritative snapshot lands. A map reload covers the leave-and-rejoin flow.
+        GlobalEventChannel.filter(PersistenceLoadedEvent::class).subscribeAlways(owner) { event ->
+            if (event.request.reason == PersistenceReason.NETWORK_SNAPSHOT) {
+                OverflowProductionQueue.scheduleRestore()
+            }
+        }
+        GlobalEventChannel.filter(MapLoadEvent::class).subscribeAlways(owner) { event ->
+            if (event.phase == MapLoadPhase.LOADED) OverflowProductionQueue.scheduleRestore()
         }
         GlobalEventChannel.filter(QuitGameEvent::class).subscribeAlways(owner) {
             val network = runCatching { GameEngine.getInstance().networkEngine }
