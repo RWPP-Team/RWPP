@@ -299,14 +299,6 @@ internal fun ClientHudSettings(settings: Settings) {
                 settings.hudChatShowTimestamp
             ) { settings.hudChatShowTimestamp = it }
         }
-        AeroSettingGroup("EVENTS") {
-            AeroSettingToggle(
-                label = readI18n("rwpp.hud.editor.settings.eventsLocked"),
-                defaultValue = settings.hudEventsLocked,
-                subLabel = readI18n("rwpp.hud.editor.settings.eventsLocked.hint"),
-                onCheckedChange = { settings.hudEventsLocked = it },
-            )
-        }
 
     }
 }
