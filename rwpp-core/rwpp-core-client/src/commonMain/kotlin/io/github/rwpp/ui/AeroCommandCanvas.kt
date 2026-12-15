@@ -763,7 +763,7 @@ private class CommandButtonFrameBuilder {
                 touch, action.actionType, action.hasPersistentTooltip(),
                 touch && hudActionQueueEntry(action, selection),
             )
-            val canAdd = !restricted && (available || unlocked && OverflowProductionQueue.supports(action, selection))
+            val canAdd = !restricted && OverflowProductionQueue.canAdd(action, selection, available, unlocked)
             val enabled = !restricted && (canAdd || pending > 0 || queuePanel && queued > 0 ||
                     action.actionType == ActionType.placeBuilding && unlocked)
             val nativeProgress = hudActionProgressForSelection(action, selection)

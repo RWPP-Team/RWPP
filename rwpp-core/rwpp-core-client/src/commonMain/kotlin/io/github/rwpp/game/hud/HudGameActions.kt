@@ -125,11 +125,22 @@ internal fun executeHudAction(action: SpecialAction, units: List<Unit>, remove: 
             ui.cancelActiveAction()
             return@launch
         }
-        if (route == HudActionRoute.RemoveQueueAction &&
-            OverflowProductionQueue.cancelLast(engine, action, targets)
-        ) {
-            playQueueFeedback(engine, action, remove = true)
-            return@launch
+        // Cancellation mirrors the placement fan-out: every selected owner spends its own quota in
+        // the waiting queue first (upgrades release one waiting turret each, production spends the
+        // modifier batch per factory), and whatever is still owed on the native build queue is
+        // issued as removeFromQueue commands. Nothing owed means the click is fully served here.
+        var removeQuota: Int? = null
+        if (route == HudActionRoute.RemoveQueueAction) {
+            val cancelBatch = hudQueueBatch(
+                action.canQueueMultiple(), ui.isShiftKeyDown(engine), ui.isCtrlKeyDown(engine)
+            )
+            val cancellation = OverflowProductionQueue.cancelWaiting(engine, action, targets, cancelBatch)
+            if (cancellation.nativeCommands > 0) {
+                removeQuota = cancellation.nativeCommands
+            } else if (cancellation.removed > 0) {
+                playQueueFeedback(engine, action, remove = true)
+                return@launch
+            }
         }
         if (route == HudActionRoute.QueueAction &&
             OverflowProductionQueue.enqueue(engine, action, targets)
@@ -165,8 +176,14 @@ internal fun executeHudAction(action: SpecialAction, units: List<Unit>, remove: 
                     action.isUnitSpecificAction,
                     remove = route != HudActionRoute.QueueAction
                 )
-                val batch = if (route == HudActionRoute.RemoveTargetedOrder) 1 else
-                    hudQueueBatch(action.canQueueMultiple(), ui.isShiftKeyDown(engine), ui.isCtrlKeyDown(engine))
+                val batch = when {
+                    route == HudActionRoute.RemoveTargetedOrder -> 1
+                    // Removal reuses whatever the waiting queue left of its cancellation quota.
+                    removeQuota != null -> removeQuota
+                    else -> hudQueueBatch(
+                        action.canQueueMultiple(), ui.isShiftKeyDown(engine), ui.isCtrlKeyDown(engine)
+                    )
+                }
                 val commands = List(batch) {
                     val command = ui.playerCommandQueued
                     command.removeFromQueue = commandPlan.removeFromQueue
