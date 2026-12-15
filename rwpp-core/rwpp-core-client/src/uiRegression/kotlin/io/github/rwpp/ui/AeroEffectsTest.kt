@@ -280,11 +280,10 @@ class AeroEffectsTest : DesktopComposeGraphicsTest() {
         assertFalse(old.aeroOrderEffects)
         assertFalse(old.aeroDamageNumbers)
         assertTrue(old.smoothGameTextures)
-        assertFalse(old.enhancedWorldRendering)
         old.hudAnimations = false; old.hudChatShowTeam = true; old.hudChatShowTimestamp = true
         old.aeroSelection = true
         old.aeroOrderEffects = true; old.aeroGroupOrders = false
-        old.aeroDamageNumbers = true; old.smoothGameTextures = false; old.enhancedWorldRendering = true
+        old.aeroDamageNumbers = true; old.smoothGameTextures = false
         old.aeroEnemyRangesOnly = true; old.aeroRallyPointEffects = true
         old.aeroProductionLabels = true; old.aeroAlliedProductionLabels = false
         val loaded = net.peanuuutz.tomlkt.Toml.decodeFromString(

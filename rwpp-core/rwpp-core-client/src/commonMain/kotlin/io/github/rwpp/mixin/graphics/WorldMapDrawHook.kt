@@ -9,7 +9,7 @@
 
 package io.github.rwpp.mixin.graphics
 
-import io.github.rwpp.graphics.drawNativeMap
+import io.github.rwpp.graphics.WorldGraphicsEnhancements
 import kim.der.relaycn.asm.api.annotation.AsmMixin
 import kim.der.relaycn.asm.api.annotation.At
 import kim.der.relaycn.asm.api.annotation.InjectionPoint
@@ -27,7 +27,7 @@ object WorldWaterSurfaceDrawMixin {
         require = 1
     )
     fun drawMapAndWaterSurfaces(map: NativeMap, frameDelta: Float) {
-        drawNativeMap(map, frameDelta)
+        WorldGraphicsEnhancements.drawNativeMap(map, frameDelta)
     }
 }
 

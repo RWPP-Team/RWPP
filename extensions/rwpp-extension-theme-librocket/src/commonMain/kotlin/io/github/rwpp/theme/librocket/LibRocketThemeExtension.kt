@@ -153,7 +153,7 @@ object LibRocketThemeSpec {
             pressScale = 0.97f,
             showLeftAccentBar = false,
             showTrailingIndicatorDot = false,
-            hoverTextColor = ClassicRedHover,
+            hoverTextColor = Color(0xFFF6FFF8),
             pressTextColor = Color.White,
             menuButtonBackgroundPainter = { ctx -> drawLibRocketButtonBackground(ctx) },
             buttonBackgroundPainter = { ctx -> drawLibRocketButtonBackground(ctx) },
@@ -222,7 +222,7 @@ object LibRocketThemeSpec {
             tabBorderWidth = 1.5.dp,
             showSelectedUnderline = false,
             selectedTextColor = Color.White,
-            hoverTextColor = ClassicRedHover,
+            hoverTextColor = Color(0xFFF6FFF8),
             containerBackgroundPainter = { ctx -> drawLibRocketNavContainerBackground(ctx) },
             containerForegroundPainter = { ctx -> drawLibRocketNavContainerBevel(ctx) },
             tabBackgroundPainter = { ctx -> drawLibRocketTabBackground(ctx) },
@@ -392,70 +392,52 @@ private fun DrawScope.drawLibRocketButtonBackground(ctx: ThemeControlDrawContext
     val h = size.height
     if (w <= 0f || h <= 0f) return
 
-    val splitY = h * 0.45f
-    val upperTop: Color
-    val upperBottom: Color
-    val lowerTop: Color
-    val lowerBottom: Color
-
-    when {
-        ctx.isDanger -> {
-            upperTop = if (ctx.isPressed) Color(0xFF6B2222) else if (ctx.isHovered) Color(0xFFD65E5E) else LibRocketThemeSpec.DangerTop
-            upperBottom = if (ctx.isPressed) Color(0xFF531B1B) else LibRocketThemeSpec.DangerMid
-            lowerTop = Color(0xFF342224)
-            lowerBottom = Color(0xFF221618)
-        }
-        ctx.isPressed -> {
-            upperTop = Color(0xFF335B37)
-            upperBottom = Color(0xFF294A2C)
-            lowerTop = Color(0xFF1C261E)
-            lowerBottom = Color(0xFF253228)
-        }
-        ctx.isHovered -> {
-            upperTop = LibRocketThemeSpec.MilitaryGreenHoverTop
-            upperBottom = LibRocketThemeSpec.MilitaryGreenTop
-            lowerTop = Color(0xFF344337)
-            lowerBottom = Color(0xFF27342A)
-        }
-        else -> {
-            upperTop = LibRocketThemeSpec.MilitaryGreenTop
-            upperBottom = LibRocketThemeSpec.MilitaryGreenMid
-            lowerTop = LibRocketThemeSpec.ButtonDarkTop
-            lowerBottom = LibRocketThemeSpec.ButtonDarkBottom
-        }
+    // Cohesive brushed military-steel vertical gradient (no abrupt two-stripe split).
+    val gradientColors = when {
+        ctx.isDanger && ctx.isPressed -> listOf(Color(0xFF561D20), Color(0xFF421619), Color(0xFF4A1A1E))
+        ctx.isDanger && ctx.isHovered -> listOf(Color(0xFFA94246), Color(0xFF7D2C30), Color(0xFF5D1F23))
+        ctx.isDanger -> listOf(Color(0xFF8C3639), Color(0xFF682428), Color(0xFF4C1A1D))
+        ctx.isPressed -> listOf(Color(0xFF243929), Color(0xFF1D2E21), Color(0xFF243628))
+        ctx.isHovered -> listOf(Color(0xFF52835A), Color(0xFF3E6846), Color(0xFF2E4F35))
+        else -> listOf(Color(0xFF406348), Color(0xFF314D38), Color(0xFF253B2B))
     }
 
-    // Top glossy military-green band (straight from Rusted Warfare's widgets.png).
     drawRect(
         brush = Brush.verticalGradient(
-            colors = listOf(upperTop, upperBottom),
+            colors = gradientColors,
             startY = 0f,
-            endY = splitY,
-        ),
-        topLeft = Offset.Zero,
-        size = Size(w, splitY),
-    )
-    // Lower dark tactical charcoal band.
-    drawRect(
-        brush = Brush.verticalGradient(
-            colors = listOf(lowerTop, lowerBottom),
-            startY = splitY,
             endY = h,
         ),
-        topLeft = Offset(0f, splitY),
-        size = Size(w, (h - splitY).coerceAtLeast(0f)),
+        topLeft = Offset.Zero,
+        size = Size(w, h),
     )
 
-    // Signature bottom-center green highlight bloom on hover (widgets.png row 2).
-    if (ctx.isHovered && !ctx.isPressed && !ctx.isDanger) {
+    // Subtle horizontal armor-plate contour shading (lighter center, firmer steel edges).
+    drawRect(
+        brush = Brush.horizontalGradient(
+            colors = listOf(
+                Color.Black.copy(alpha = 0.14f),
+                Color.White.copy(alpha = if (ctx.isHovered && !ctx.isPressed) 0.075f else 0.045f),
+                Color.Black.copy(alpha = 0.14f),
+            ),
+            startX = 0f,
+            endX = w,
+        ),
+        topLeft = Offset.Zero,
+        size = Size(w, h),
+    )
+
+    // Soft tactical glow along the lower lip when hovered.
+    if (ctx.isHovered && !ctx.isPressed) {
+        val glowColor = if (ctx.isDanger) Color(0xFFFF8C8C) else LibRocketThemeSpec.MilitaryGreenHoverGlow
         drawRect(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    LibRocketThemeSpec.MilitaryGreenHoverGlow.copy(alpha = 0.42f),
+                    glowColor.copy(alpha = 0.28f),
                     Color.Transparent,
                 ),
-                center = Offset(w * 0.5f, h),
-                radius = (w * 0.52f).coerceAtLeast(24f),
+                center = Offset(w * 0.5f, h * 0.95f),
+                radius = (w * 0.56f).coerceAtLeast(24f),
             )
         )
     }
@@ -466,15 +448,39 @@ private fun DrawScope.drawLibRocketButtonBevel(ctx: ThemeControlDrawContext) {
     val h = size.height
     if (w < 6f || h < 6f) return
 
-    val topRim = if (ctx.isPressed) Color.Black.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.28f)
-    val bottomRim = if (ctx.isPressed) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.62f)
-    val stroke = 1.5.dp.toPx()
+    val topRim = when {
+        ctx.isPressed -> Color.Black.copy(alpha = 0.52f)
+        ctx.isHovered && ctx.isDanger -> Color(0xFFFF9B9B).copy(alpha = 0.45f)
+        ctx.isHovered -> LibRocketThemeSpec.MilitaryGreenHoverGlow.copy(alpha = 0.48f)
+        else -> Color.White.copy(alpha = 0.22f)
+    }
+    val bottomRim = if (ctx.isPressed) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.56f)
+    val stroke = 1.25.dp.toPx()
 
-    // Classic boxButton 3D beveled edges from common.rcss.
+    // Crisp military 3D bevel frame.
     drawLine(topRim, Offset(1f, 1f), Offset(w - 1f, 1f), strokeWidth = stroke)
-    drawLine(topRim.copy(alpha = topRim.alpha * 0.7f), Offset(1f, 1f), Offset(1f, h - 1f), strokeWidth = stroke)
+    drawLine(topRim.copy(alpha = topRim.alpha * 0.6f), Offset(1f, 1f), Offset(1f, h - 1f), strokeWidth = stroke)
     drawLine(bottomRim, Offset(1f, h - 1f), Offset(w - 1f, h - 1f), strokeWidth = stroke)
-    drawLine(bottomRim.copy(alpha = bottomRim.alpha * 0.8f), Offset(w - 1f, 1f), Offset(w - 1f, h - 1f), strokeWidth = stroke)
+    drawLine(bottomRim.copy(alpha = bottomRim.alpha * 0.72f), Offset(w - 1f, 1f), Offset(w - 1f, h - 1f), strokeWidth = stroke)
+
+    // Restrained recessed steel rivets on wide buttons to tie directly into panel2.png.
+    if (w >= 96.dp.toPx() && h >= 28.dp.toPx()) {
+        val rivetR = 1.35.dp.toPx()
+        val insetX = 6.dp.toPx()
+        val cy = h * 0.5f
+        for (rx in listOf(insetX, w - insetX)) {
+            drawCircle(
+                color = Color.Black.copy(alpha = 0.45f),
+                radius = rivetR + 0.5.dp.toPx(),
+                center = Offset(rx, cy + 0.4.dp.toPx()),
+            )
+            drawCircle(
+                color = LibRocketThemeSpec.RivetHighlight.copy(alpha = if (ctx.isHovered) 0.55f else 0.34f),
+                radius = rivetR,
+                center = Offset(rx, cy),
+            )
+        }
+    }
 }
 
 private fun DrawScope.drawLibRocketHeaderRivet(ctx: ThemeHeaderDrawContext) {
@@ -662,24 +668,19 @@ private fun DrawScope.drawLibRocketSliderTrack(ctx: ThemeSliderDrawContext) {
     val endX = (w * ctx.fraction).coerceIn(startX, w)
     val fillW = (endX - startX).coerceAtLeast(0f)
     if (fillW > 0f) {
-        val splitY = h * 0.48f
+        val insetY = 1.dp.toPx()
         drawRect(
             brush = Brush.verticalGradient(
-                colors = listOf(LibRocketThemeSpec.MilitaryGreenHoverTop, LibRocketThemeSpec.MilitaryGreenTop),
-                startY = 0f,
-                endY = splitY,
+                colors = listOf(
+                    LibRocketThemeSpec.MilitaryGreenHoverTop,
+                    LibRocketThemeSpec.MilitaryGreenTop,
+                    Color(0xFF336238),
+                ),
+                startY = insetY,
+                endY = (h - insetY).coerceAtLeast(insetY + 1f),
             ),
-            topLeft = Offset(startX, 1.dp.toPx()),
-            size = Size(fillW, (splitY - 1.dp.toPx()).coerceAtLeast(0f)),
-        )
-        drawRect(
-            brush = Brush.verticalGradient(
-                colors = listOf(LibRocketThemeSpec.MilitaryGreenMid, Color(0xFF2F5B34)),
-                startY = splitY,
-                endY = h,
-            ),
-            topLeft = Offset(startX, splitY),
-            size = Size(fillW, (h - splitY - 1.dp.toPx()).coerceAtLeast(0f)),
+            topLeft = Offset(startX, insetY),
+            size = Size(fillW, (h - insetY * 2f).coerceAtLeast(0f)),
         )
     }
     val notches = 8

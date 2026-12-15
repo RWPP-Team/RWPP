@@ -56,6 +56,7 @@ class NativeRoomMapStateTest {
         network.mapName = "verification.tmx"
         network.customMapStream = com.corrodinggames.rts.gameFramework.network.InputNetStream(byteArrayOf(1, 2))
         network.savedGameStream = com.corrodinggames.rts.gameFramework.network.InputNetStream(byteArrayOf(3))
+        network.sandboxMode = true
         resetNativeRoomMap(network)
         assertEquals(type, network.gameSetup.mapType)
         assertEquals(GameSetup().mapName, network.gameSetup.mapName)
@@ -65,5 +66,6 @@ class NativeRoomMapStateTest {
         assertNull(network.mapName)
         assertNull(network.customMapStream)
         assertNull(network.savedGameStream)
+        assertFalse(network.sandboxMode)
     }
 }

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -23,9 +24,11 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PointMode
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import io.github.rwpp.api.ui.theme.LocalRwppThemeStyle
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
@@ -92,10 +95,13 @@ internal fun AeroMinimapPanel(
     modifier: Modifier = Modifier,
     onDraw: DrawScope.() -> Unit,
 ) {
+    val themeStyle = LocalRwppThemeStyle.current
+    val shape = themeStyle.shapes.control
+    val backdrop = themeStyle.panel.surfaceBottomColor ?: Color.Black
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val height = flatMinimapHeight(maxWidth.value, maxHeight.value, reservedControlsHeight.value, terrain, compactAndroid)
         Canvas(
-            Modifier.fillMaxWidth().height(height.dp).testTag("rwpp.console.minimap").background(Color.Black).then(modifier),
+            Modifier.fillMaxWidth().height(height.dp).clip(shape).testTag("rwpp.console.minimap").background(backdrop).then(modifier),
             onDraw = onDraw,
         )
     }
@@ -179,6 +185,7 @@ internal fun GameScreen.AeroMinimap(reservedControlsHeight: Dp, compactAndroid: 
         }
     }
     val accent = MaterialTheme.colorScheme.primary
+    val themeStyle = LocalRwppThemeStyle.current
     // Cache baked minimap overlay bitmaps by identity without subscribing at AeroMinimap's composable
     // root, so territory updates never recompose AeroMinimap and unused matches pay zero cost.
     val overlayBitmapCache = remember {
@@ -368,17 +375,22 @@ internal fun GameScreen.AeroMinimap(reservedControlsHeight: Dp, compactAndroid: 
                     }
                 }
                 val flash = snapshot.native.borderFlashColor
-                val strokeWidth = (if (flash == null) 1.dp else 2.dp).toPx()
-                val inset = strokeWidth / 2f
-                drawRect(
-                    flash?.let { Color(it) } ?: accent.copy(alpha = 0.5f),
-                    Offset(inset, inset),
-                    Size(
-                        (size.width - strokeWidth).coerceAtLeast(0f),
-                        (size.height - strokeWidth).coerceAtLeast(0f),
-                    ),
-                    style = Stroke(strokeWidth),
-                )
+                val strokeWidth = (if (flash == null) themeStyle.panel.borderWidth else 2.dp).toPx()
+                val frameOutline = themeStyle.shapes.control.createOutline(size, layoutDirection, this)
+                if (flash != null) {
+                    drawOutline(
+                        outline = frameOutline,
+                        color = Color(flash),
+                        style = Stroke(strokeWidth),
+                    )
+                } else {
+                    val borderBrush = themeStyle.panel.borderBrush?.invoke(accent)
+                    if (borderBrush != null) {
+                        drawOutline(outline = frameOutline, brush = borderBrush, style = Stroke(strokeWidth))
+                    } else {
+                        drawOutline(outline = frameOutline, color = accent.copy(alpha = 0.55f), style = Stroke(strokeWidth))
+                    }
+                }
             }
         }
 }

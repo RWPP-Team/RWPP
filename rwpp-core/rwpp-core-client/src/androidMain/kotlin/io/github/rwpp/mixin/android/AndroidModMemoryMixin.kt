@@ -9,18 +9,60 @@
 
 package io.github.rwpp.mixin.android
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Rect
 import android.util.Log
+import com.corrodinggames.rts.game.Team
+import com.corrodinggames.rts.game.TeamColorMode
 import com.corrodinggames.rts.game.units.custom.CustomUnitMetadata
 import com.corrodinggames.rts.game.units.custom.CustomUnitMetadataLoader
 import com.corrodinggames.rts.gameFramework.GameEngine
+import com.corrodinggames.rts.gameFramework.sound.SoundHandle
 import com.corrodinggames.rts.gameFramework.mod.Mod
 import com.corrodinggames.rts.gameFramework.render.BitmapOrTexture
+import io.github.rwpp.api.extension.WorldGraphicsBridge
 import io.github.rwpp.api.i18n.readI18n
+import io.github.rwpp.api.ui.coil.RwppImageLoader
 import io.github.rwpp.game.NativeModLoadProgress
+import io.github.rwpp.graphics.ActionImages
 import kim.der.relaycn.asm.api.annotation.*
+import java.io.InputStream
 import java.lang.reflect.InvocationTargetException
+import java.util.concurrent.atomic.AtomicLong
 
 private const val LOADER = "com/corrodinggames/rts/game/units/custom/CustomUnitMetadataLoader"
+
+/**
+ * Central Android memory trim & OOM pressure guard shared by mod loading, bitmap decoding, and
+ * Android ComponentCallbacks2 low-memory notifications.
+ */
+internal object AndroidMemoryOptimizer {
+    private val lastReclaimMs = AtomicLong(0L)
+
+    fun trimCaches(aggressive: Boolean) {
+        runCatching { RwppImageLoader.clearMemoryCache() }
+        runCatching { if (aggressive) ActionImages.clear() else ActionImages.trimTo(32) }
+        runCatching { WorldGraphicsBridge.trimMemory(aggressive = aggressive) }
+    }
+
+    /** Proactively trims RWPP caches and triggers GC when Java heap headroom gets tight during large-mod decode. */
+    fun reclaimBeforeDecodeIfTight() {
+        val runtime = Runtime.getRuntime()
+        val max = runtime.maxMemory()
+        if (max <= 0L || max == Long.MAX_VALUE) return
+        val used = runtime.totalMemory() - runtime.freeMemory()
+        val freeHeadroom = max - used
+        val threshold = maxOf(24L * 1024L * 1024L, (max * 16L) / 100L)
+        if (freeHeadroom >= threshold) return
+        val now = System.currentTimeMillis()
+        val prev = lastReclaimMs.get()
+        if (now - prev < 1_200L) return
+        if (!lastReclaimMs.compareAndSet(prev, now)) return
+        trimCaches(aggressive = true)
+        System.gc()
+    }
+}
 
 @AsmMixin(LOADER)
 object AndroidModMemoryMixin {
@@ -37,9 +79,45 @@ object AndroidModMemoryMixin {
         require = 1,
     )
     fun trimDisabledModAssets(mods: ArrayList<*>): ArrayList<*> {
+        // Free RWPP menu/HUD/HD-sprite caches before loading large mods so Android starts with peak heap headroom.
+        AndroidMemoryOptimizer.trimCaches(aggressive = true)
         val disabled = mods.filterIsInstance<Mod>().filter { it.disabled }
-        if (evictModAssets(disabled)) System.gc()
+        evictModAssets(disabled)
+        System.gc()
         return mods
+    }
+
+    @AsmInject(
+        method = "loadAllUnits()V",
+        target = InjectionPoint.TAIL,
+        require = 1,
+    )
+    fun sweepUnreferencedModAssets() {
+        // Vanilla clears PENDING_boolean_v before reload and marks every referenced texture true during load,
+        // but never sweeps unreferenced entries afterwards—reclaim stale bitmaps/sounds from removed/changed mods.
+        var removedImages = 0
+        val imageIter = CustomUnitMetadataLoader.imageCache.entries.iterator()
+        while (imageIter.hasNext()) {
+            val entry = imageIter.next() as Map.Entry<*, *>
+            val tex = entry.value as? BitmapOrTexture
+            if (tex == null || !tex.PENDING_boolean_v || tex.isErrorImage) {
+                imageIter.remove()
+                removedImages++
+            }
+        }
+        var removedSounds = 0
+        val soundIter = CustomUnitMetadataLoader.soundCache.entries.iterator()
+        while (soundIter.hasNext()) {
+            val entry = soundIter.next() as Map.Entry<*, *>
+            val sound = entry.value as? SoundHandle
+            if (sound == null || !sound.g) {
+                soundIter.remove()
+                removedSounds++
+            }
+        }
+        if (removedImages > 0 || removedSounds > 0) {
+            Log.i("RWPP", "Swept $removedImages unreferenced mod images and $removedSounds sounds after mod load")
+        }
     }
 
     @WrapOperation(
@@ -81,6 +159,7 @@ object AndroidModMemoryMixin {
             pending.removeAll { (it as? CustomUnitMetadata)?.mod === mod }
         }
         evictModAssets(listOf(mod))
+        AndroidMemoryOptimizer.trimCaches(aggressive = true)
         System.gc()
         val title = mod.getTitle() ?: mod.name.orEmpty()
         mod.errorMessage = runCatching { readI18n("rwpp.mod.memorySkipped", title) }
@@ -109,5 +188,94 @@ object AndroidModMemoryMixin {
         }
         val sounds = CustomUnitMetadataLoader.soundCache.entries.removeAll { fromDisabledMod((it as Map.Entry<*, *>).key) }
         return images || sounds
+    }
+}
+
+/**
+ * Fixes a major vanilla Android Java-heap leak: BitmapOrTextureLazyColoring.colorImage() calls
+ * sourceImage.ensurePixelData() (allocating int[w*h] on Java heap) and ends with a no-op
+ * sourceImage.PENDING_noop_q(), never releasing sourceImage.pixelData. Disposing it immediately
+ * cuts per-sprite Java heap usage in half for every lazily team-colored unit & mod sprite.
+ */
+@AsmMixin("com/corrodinggames/rts/gameFramework/render/BitmapOrTextureLazyColoring")
+object AndroidLazyColoringLeakFixMixin {
+    @WrapOperation(
+        method = "colorImage(Z)V",
+        at = At(
+            InjectionPoint.INVOKE,
+            target = "com/corrodinggames/rts/gameFramework/render/BitmapOrTexture.PENDING_noop_q()V",
+        ),
+        require = 1,
+    )
+    fun releaseSourcePixelDataAfterColoring(source: BitmapOrTexture, original: Operation<Unit>) {
+        original.call(source)
+        source.disposePixelData()
+    }
+}
+
+/**
+ * Forces lazy per-team variant allocation on Android instead of eagerly cloning 9 full ARGB_8888
+ * copies per sprite at startup (eliminates 468+ unused vanilla copies + defeats disableModLazyLoad OOMs).
+ */
+@AsmMixin("com/corrodinggames/rts/game/Team")
+object AndroidLazyTeamColorMixin {
+    @WrapOperation(
+        method = "getTeamColorVariants(Lcom/corrodinggames/rts/gameFramework/render/BitmapOrTexture;Lcom/corrodinggames/rts/game/TeamColorMode;Z)[Lcom/corrodinggames/rts/gameFramework/render/BitmapOrTexture;",
+        at = At(
+            InjectionPoint.INVOKE,
+            target = "com/corrodinggames/rts/game/Team.createTeamColorVariantsEager(Lcom/corrodinggames/rts/gameFramework/render/BitmapOrTexture;Lcom/corrodinggames/rts/game/TeamColorMode;)[Lcom/corrodinggames/rts/gameFramework/render/BitmapOrTexture;",
+        ),
+        require = 1,
+    )
+    fun preferLazyVariantsOnAndroid(
+        source: BitmapOrTexture,
+        mode: TeamColorMode,
+        original: Operation<Array<BitmapOrTexture>>,
+    ): Array<BitmapOrTexture> {
+        if (!GameEngine.isDesktopPlatform && !source.isErrorImage) {
+            return Team.createTeamColorVariants(source, mode)
+        }
+        return original.call(source, mode)
+    }
+}
+
+/**
+ * Guards Android BitmapFactory.decodeStream during large-mod loading by proactively reclaiming RWPP
+ * caches before heap exhaustion and retrying resettable streams once after aggressive GC on OOM.
+ */
+@AsmMixin("com/corrodinggames/rts/gameFramework/render/GraphicsEngineAndroid")
+object AndroidBitmapDecodeOomMixin {
+    @WrapOperation(
+        method = "loadImageFromStream(Ljava/io/InputStream;Z)Lcom/corrodinggames/rts/gameFramework/render/BitmapOrTexture;",
+        at = At(
+            InjectionPoint.INVOKE,
+            target = "android/graphics/BitmapFactory.decodeStream(Ljava/io/InputStream;Landroid/graphics/Rect;Landroid/graphics/BitmapFactory\$Options;)Landroid/graphics/Bitmap;",
+        ),
+        require = 1,
+    )
+    fun decodeWithMemoryPressureGuard(
+        stream: InputStream?,
+        outPadding: Rect?,
+        options: BitmapFactory.Options?,
+        original: Operation<Bitmap?>,
+    ): Bitmap? {
+        AndroidMemoryOptimizer.reclaimBeforeDecodeIfTight()
+        val canReset = stream != null && stream.markSupported()
+        if (canReset) {
+            runCatching { stream!!.mark(2 * 1024 * 1024) }
+        }
+        return try {
+            original.call(stream, outPadding, options)
+        } catch (oom: OutOfMemoryError) {
+            AndroidMemoryOptimizer.trimCaches(aggressive = true)
+            System.gc()
+            if (canReset) {
+                val resetOk = runCatching { stream!!.reset(); true }.getOrDefault(false)
+                if (resetOk) {
+                    return original.call(stream, outPadding, options)
+                }
+            }
+            throw oom
+        }
     }
 }

@@ -39,7 +39,7 @@ class ClientConfigPersistenceTest {
                 assertEquals(7, configs.size, "Every client configuration must be bound as Config")
                 assertTrue(configs.any { it is MatchHistory }, "Match history must be persisted with client configs")
                 first.koin.get<Settings>().apply {
-                    aeroDamageAnimation = false; enhancedWorldRendering = true; aeroRangeUseTeamColors = false
+                    aeroDamageAnimation = false; smoothGameTextures = false; aeroRangeUseTeamColors = false
                     hideOriginalHud = false; showExtraButton = true; hudRefreshRate = 45
                 }
                 first.koin.get<HudComponentDataList>().defaultsInitialized = true
@@ -60,7 +60,7 @@ class ClientConfigPersistenceTest {
                 reader.readAllConfig()
                 assertSame(target, fresh.koin.get<Settings>())
                 assertFalse(target.aeroDamageAnimation)
-                assertTrue(target.enhancedWorldRendering)
+                assertFalse(target.smoothGameTextures)
                 assertFalse(target.hideOriginalHud); assertTrue(target.showExtraButton)
                 assertFalse(target.aeroRangeUseTeamColors)
                 assertEquals(45, target.hudRefreshRate)

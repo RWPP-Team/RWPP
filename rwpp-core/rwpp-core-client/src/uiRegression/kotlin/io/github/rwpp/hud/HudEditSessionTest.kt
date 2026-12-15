@@ -52,6 +52,7 @@ class HudEditSessionTest {
         current.add(component("hud_console_vertical", 0.5f, 0.5f))
         settings.hudAnimations = false
         settings.hudChatShowTeam = true
+        settings.hudEventsLocked = true
         settings.commandTooltipScale = 1.6f
         settings.hudCustomResourcesPosition = "above"
         settings.hudCustomResourcesLayout = "horizontal"
@@ -74,6 +75,7 @@ class HudEditSessionTest {
         assertEquals(1f, first.scale)
         assertTrue(settings.hudAnimations)
         assertFalse(settings.hudChatShowTeam)
+        assertFalse(settings.hudEventsLocked)
         assertEquals(1f, settings.commandTooltipScale)
         assertEquals("below", settings.hudCustomResourcesPosition)
         assertEquals("vertical", settings.hudCustomResourcesLayout)

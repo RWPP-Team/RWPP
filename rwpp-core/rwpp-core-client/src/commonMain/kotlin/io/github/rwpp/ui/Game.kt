@@ -535,6 +535,11 @@ class GameScreen : Screen {
             onDispose { SurvivalWavePresentation.replacesNativeText = false }
         }
 
+        LaunchedEffect(Unit) {
+            // Release menu wallpaper/map preview bitmaps once entering gameplay.
+            io.github.rwpp.api.ui.coil.RwppImageLoader.clearMemoryCache()
+        }
+
         DisposableEffect(Unit) {
             onDispose {
                 SelectionCameraFollowController.stop()
@@ -552,6 +557,8 @@ class GameScreen : Screen {
                     NativeHudVisibility.aeroOrders = false
                     NativeHudVisibility.aeroRallyPoints = false
                     NativeTouchHudLayout.clearAll()
+                    io.github.rwpp.graphics.ActionImages.clear()
+                    io.github.rwpp.api.extension.WorldGraphicsBridge.trimMemory(aggressive = false)
                 }
                 AeroDamageSignals.enabled = false
                 AeroDamageSignals.clear()

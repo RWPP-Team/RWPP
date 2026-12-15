@@ -28,6 +28,7 @@ import io.github.rwpp.game.replay.*
 import io.github.rwpp.sound.Sounds
 import io.github.rwpp.api.ui.aero.AeroButton
 import io.github.rwpp.api.ui.aero.AeroDropdownMenu
+import io.github.rwpp.api.ui.aero.AeroPanel
 import kotlinx.coroutines.launch
 
 internal class ReplayControlsPresentation {
@@ -110,14 +111,11 @@ internal fun GameScreen.AeroReplayControls(presentation: ReplayControlsPresentat
     val paused = presentation.paused
     val playbackSpeed = presentation.playbackSpeed
     val accent = MaterialTheme.colorScheme.primary
-    val shape = remember { RoundedCornerShape(10.dp) }
-    Column(
-        modifier = Modifier.width(236.dp).clip(shape)
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = hudPanelAlpha(0.94f)))
-            .border(1.dp, accent.copy(alpha = 0.65f), shape)
-            .padding(7.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
+    AeroPanel(modifier = Modifier.width(236.dp), borderColor = accent) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(7.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
         AeroButton(
             text = readI18n(if (playbackControls) "rwpp.replay.controls" else "rwpp.observer.controls"),
             subText = if (expanded) "▲" else "▼",
@@ -190,6 +188,7 @@ internal fun GameScreen.AeroReplayControls(presentation: ReplayControlsPresentat
                     onClick = { AeroReplayControlsState.showAllUnitOrders = !showAll }
                 )
             }
+        }
         }
     }
 }

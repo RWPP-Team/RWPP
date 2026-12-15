@@ -10,6 +10,7 @@ import io.github.rwpp.api.ui.core.hudPanelAlpha
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -17,7 +18,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import io.github.rwpp.api.ui.theme.LocalRwppThemeStyle
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
@@ -62,9 +66,21 @@ private fun AeroCustomResourceRow(line: AeroResourceHudLine) {
     val segments = line.segments.ifEmpty {
         listOf(AeroResourceHudSegment(line.text, line.displayColor))
     }
+    val themeStyle = LocalRwppThemeStyle.current
+    val shape = themeStyle.shapes.compact
+    val colors = MaterialTheme.colorScheme
+    val topColor = (themeStyle.panel.surfaceTopColor ?: colors.surfaceContainerHigh).copy(alpha = hudPanelAlpha(0.32f))
+    val bottomColor = (themeStyle.panel.surfaceBottomColor ?: colors.surfaceContainerLowest).copy(alpha = hudPanelAlpha(0.42f))
+    val borderBrush = themeStyle.panel.borderBrush?.invoke(colors.primary)
     Row(
         modifier = Modifier.widthIn(max = 420.dp)
-            .background(MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = hudPanelAlpha(0.18f))),
+            .clip(shape)
+            .background(Brush.verticalGradient(listOf(topColor, bottomColor)))
+            .then(
+                if (borderBrush != null) Modifier.border(1.dp, borderBrush, shape)
+                else Modifier.border(1.dp, colors.primary.copy(alpha = 0.25f), shape)
+            )
+            .padding(horizontal = 5.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
         verticalAlignment = Alignment.CenterVertically,
     ) {

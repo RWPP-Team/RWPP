@@ -27,8 +27,6 @@ class NativeAccessBridgeTest {
             "com/corrodinggames/rts/gameFramework/gui/MinimapHandlerDamageNotification" to NativeMinimapNotificationAccessMixin::class.java,
             "com/corrodinggames/rts/game/units/buildings/Factory" to NativeFactoryQueueAccessMixin::class.java,
             "com/corrodinggames/rts/game/units/custom/CustomUnit" to NativeCustomQueueAccessMixin::class.java,
-            "com/corrodinggames/rts/game/map/MapLayerBuffer" to NativeMapBufferAccessMixin::class.java,
-            "com/corrodinggames/rts/game/RWGameEngine" to NativeDesktopWorldAccessMixin::class.java,
         )
         val nativeInterfaceOwners = mapOf(
             NativeBattleAccessMixin::class.java to "io/github/rwpp/game/nativeaccess/NativeBattleAccess",

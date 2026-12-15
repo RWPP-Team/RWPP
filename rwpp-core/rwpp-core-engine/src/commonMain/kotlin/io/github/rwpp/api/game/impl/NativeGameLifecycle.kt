@@ -311,6 +311,13 @@ internal object NativeGameLifecycle {
             sessionActive.also { sessionActive = false }
         }
         if (!network.networked) {
+            network.sandboxMode = false
+            runCatching {
+                GameEngine.getInstance()?.let { engine ->
+                    engine.debugEditorMode = false
+                    engine.interfaceEngine?.clearDebugEditorUnit()
+                }
+            }
             (appKoin.get<Game>().gameRoom as GameRoomImpl).resetRuntimeState()
             resetNativeRoomMap(network)
         }

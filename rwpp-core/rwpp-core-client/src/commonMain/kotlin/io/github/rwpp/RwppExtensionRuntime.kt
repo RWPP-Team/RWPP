@@ -1,6 +1,7 @@
 package io.github.rwpp
 
 import io.github.rwml.api.ExtensionContext
+import io.github.rwpp.graphics.WorldGraphicsEnhancements
 
 /** Runtime services supplied by the RWML extension host. */
 object RwppExtensionRuntime {
@@ -14,5 +15,6 @@ object RwppExtensionRuntime {
     fun initialize(context: ExtensionContext) {
         check(this.context == null) { "RWPP Extension.onLoad was called more than once" }
         this.context = context
+        WorldGraphicsEnhancements.installBridgeHost()
     }
 }

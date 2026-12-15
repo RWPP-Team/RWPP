@@ -40,6 +40,7 @@ internal actual fun reloadNativeMods(engine: GameEngine) {
     synchronized(engine.renderLock) {
         ActionImages.clear()
         RwppImageLoader.clearMemoryCache()
+        io.github.rwpp.api.extension.WorldGraphicsBridge.trimMemory(aggressive = true)
         engine.modManager.reloadModDataInternal(false, false)
     }
 }

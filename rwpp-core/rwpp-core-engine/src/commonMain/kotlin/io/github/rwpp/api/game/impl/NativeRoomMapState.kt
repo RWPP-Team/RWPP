@@ -64,11 +64,12 @@ internal fun resolveRoomMap(maps: List<GameMap>, type: GameSetupMapType, name: S
         name.isNullOrBlank() && it.mapType == type && cachedPath != null && sameGameMapPath(it.enginePath, cachedPath)
     } ?: NetworkMap(name?.takeIf(String::isNotBlank) ?: cachedPath.orEmpty(), type)
 
-/** A fresh transport/room must not inherit a departed server's setup or map payload. */
+/** A fresh transport/room must not inherit a departed server's setup, map payload, or sandbox mode. */
 internal fun resetNativeRoomMap(network: NetworkEngine) {
     network.gameSetup = GameSetup()
     network.currentGameMapPath = null
     network.mapName = null
     network.customMapStream = null
     network.savedGameStream = null
+    network.sandboxMode = false
 }

@@ -278,7 +278,11 @@ object NativeMinimapHudMixin {
 object AeroNativeSelectionMixin {
     @AsmInject(method = "drawSelection(F)V", target = InjectionPoint.HEAD, cancellable = true, require = 1)
     fun selection(callback: CallbackInfo, self: Any) {
-        if (NativeHudVisibility.aeroSelection) callback.cancel()
+        if (!NativeHudVisibility.aeroSelection) return
+        // Preserve native selectionFlashTimer countdown and flashing capture ring/crosshair
+        // (e.g. TriggerEngine.captureNeutralUnit sets selectionFlashTimer = 60f).
+        val unit = self as com.corrodinggames.rts.game.units.Unit
+        if (unit.selectionFlashTimer <= 0f) callback.cancel()
     }
 
     @AsmInject(method = "drawWaypointLines()V", target = InjectionPoint.HEAD, cancellable = true, require = 1)

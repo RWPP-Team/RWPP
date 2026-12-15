@@ -30,17 +30,3 @@ internal actual fun clipNativeConnectedWorld(graphics: GraphicsEngine, bounds: R
     }
     graphics.clipRect(bounds)
 }
-
-internal actual fun drawNativeWorld(engine: Any, canvas: Any?, frameDelta: Float) {
-    DesktopWorldProjectedShadows.beginDrawGame()
-    try {
-        try {
-            invokeNativeWorld(engine, canvas, frameDelta)
-            DesktopWorldPostShaderEnhancements.bindNativePostShader(engine)
-        } catch (exception: java.lang.reflect.InvocationTargetException) {
-            throw exception.targetException
-        }
-    } finally {
-        DesktopWorldProjectedShadows.endDrawGame()
-    }
-}

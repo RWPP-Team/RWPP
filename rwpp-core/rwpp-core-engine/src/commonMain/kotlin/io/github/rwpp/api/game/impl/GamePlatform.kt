@@ -156,12 +156,17 @@ internal object GamePlatform {
 
     private fun loadWithNativeSelector(path: String, sandbox: Boolean) {
         val engine = GameEngine.getInstance()
+        engine.networkEngine.sandboxMode = false
+        engine.debugEditorMode = false
+        engine.interfaceEngine?.clearDebugEditorUnit()
         val skirmish = NativeMapLoader.isSkirmishMap(path)
         NativeMapLoader.loadMapWithAI(path, skirmish, 1, 0, true, false)
         engine.debugEditorMode = sandbox
         if (sandbox) {
             engine.map.fogOfWarEnabled = false
             engine.interfaceEngine.clearUnitSelection()
+        } else {
+            engine.interfaceEngine?.clearDebugEditorUnit()
         }
     }
 

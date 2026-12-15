@@ -27,7 +27,7 @@ RWPP 为《铁锈战争》提供桌面和 Android 上的 Aero 客户端。自 **
 |------|------|
 | `rwpp-api/` | 模块化的公共游戏、世界、沙盒、UI、Aero 与扩展接口及 `rwpp-api-bom` |
 | `rwpp-core/` | Aero 客户端、引擎、网络、世界图形与 AOI 核心实现（[rwpp-core/README.md](rwpp-core/README.md)） |
-| `extensions/` | 统一客户端打包外壳（`rwpp-extension-client`）与官方扩展（外交、中途加入、TMX 地图编辑器、星辉主题、原版 libRocket 主题） |
+| `extensions/` | 统一客户端打包外壳（`rwpp-extension-client`）与官方扩展（外交、中途加入、TMX 地图编辑器、增强画质、星辉主题、原版 libRocket 主题） |
 
 开房及玩法扩展开发见 [RWPP 专有房间与 AOI](docs/rwpp-room-features.md)。
 
@@ -41,7 +41,7 @@ RWPP 为《铁锈战争》提供桌面和 Android 上的 Aero 客户端。自 **
 
 ## 使用
 
-在「设置 → 客户端」调整游戏、战术与渲染选项；在局内「HUD 编辑器」自由排列桌面与 Android 触控组件（含拆分的独立快捷按键、缩放按键与建造 `✓`/`×`/`+` 按键）；在「扩展」查看已加载扩展及其独立页面（如 TMX 地图编辑器）；在「资源浏览器」查找模组与地图。[功能说明](https://rwpp-team.top/rwpp/features/)
+在「设置 → 客户端」调整游戏、战术与渲染选项；在局内「HUD 编辑器」自由排列桌面与 Android 触控组件（含拆分的独立快捷按键、缩放按键、建造 `✓`/`×`/`+` 按键与事件通知锁定）；在「扩展」查看已加载扩展及其独立页面（如 TMX 地图编辑器）；在「资源浏览器」浏览和下载 RCN 地图库地图。[功能说明](https://rwpp-team.top/rwpp/features/)
 
 ## 本地构建
 
@@ -49,7 +49,7 @@ RWPP 为《铁锈战争》提供桌面和 Android 上的 Aero 客户端。自 **
 
 ## 扩展开发
 
-配置 RWPP Maven 仓库（`https://maven.rwpp-team.top`），将 `rwml-core`（`1.0.5`）与 `game-lib`（`1.0.3`）声明为 `compileOnly`，通过 `platform("io.github.rwpp-team:rwpp-api-bom:2.1.1")` 按需引入模块化 `rwpp-api-*` 依赖（如 `rwpp-api-game`、`rwpp-api-event`、`rwpp-api-ui-aero`、`rwpp-api-ui-navigation`），并在 `META-INF/extension.properties` 中声明 `dependsOn=io.github.rwpp>=2.1.1`。[模块结构](docs/PROJECT-STRUCTURE.md)
+配置 RWPP Maven 仓库（`https://maven.rwpp-team.top`），将 `rwml-core`（`1.0.5`）与 `game-lib`（`1.0.3`）声明为 `compileOnly`，通过 `platform("io.github.rwpp-team:rwpp-api-bom:2.1.1")` 按需引入模块化 `rwpp-api-*` 依赖（如 `rwpp-api-game`、`rwpp-api-event`、`rwpp-api-extension`、`rwpp-api-ui-aero`、`rwpp-api-ui-navigation`），并在 `META-INF/extension.properties` 中声明 `dependsOn=io.github.rwpp>=2.1.1`。[API 文档（KDoc）](https://maven.rwpp-team.top/kdoc/) · [模块结构](docs/PROJECT-STRUCTURE.md)
 
 ## 致谢
 

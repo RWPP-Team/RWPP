@@ -59,7 +59,6 @@ class ContributorListScreen : Screen {
                         CreditsSection(
                             "SPONSORS",
                             listOf(
-                                "铁锈盒子",
                                 "亚托莉",
                                 "AABBRST",
                                 "Toledo",

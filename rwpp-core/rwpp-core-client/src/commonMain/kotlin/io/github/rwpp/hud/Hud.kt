@@ -198,6 +198,7 @@ private enum class HudSettingsScope {
     WORLD_EFFECTS,
     COMMAND_CONSOLE,
     CHAT_MESSAGES,
+    EVENT_NOTIFICATIONS,
     STATUS_READOUT,
     SURVIVAL,
     COMPONENT
@@ -206,6 +207,7 @@ private enum class HudSettingsScope {
 private fun hudSettingsScopeFor(componentId: String) = when (componentId) {
     "hud_console_vertical" -> HudSettingsScope.COMMAND_CONSOLE
     "chat" -> HudSettingsScope.CHAT_MESSAGES
+    "events" -> HudSettingsScope.EVENT_NOTIFICATIONS
     "telemetry" -> HudSettingsScope.STATUS_READOUT
     "survival_wave" -> HudSettingsScope.SURVIVAL
     else -> HudSettingsScope.COMPONENT
@@ -251,6 +253,7 @@ private fun HudEditorSettingsDialog(
         HudSettingsScope.WORLD_EFFECTS -> "BATTLEFIELD EFFECTS"
         HudSettingsScope.COMMAND_CONSOLE -> "COMMAND CONSOLE SETTINGS"
         HudSettingsScope.CHAT_MESSAGES -> "CHAT MESSAGE SETTINGS"
+        HudSettingsScope.EVENT_NOTIFICATIONS -> "EVENT NOTIFICATION SETTINGS"
         HudSettingsScope.STATUS_READOUT -> "STATUS READOUT SETTINGS"
         HudSettingsScope.SURVIVAL -> "SURVIVAL SETTINGS"
         HudSettingsScope.COMPONENT -> "IN-GAME HUD SETTINGS"
@@ -467,6 +470,20 @@ private fun HudEditorSettingsDialog(
                             }
                         }
 
+                        HudSettingsScope.EVENT_NOTIFICATIONS -> {
+                            AeroSettingGroup(
+                                title = "EVENTS",
+                                tag = "Events",
+                            ) {
+                                AeroSettingToggle(
+                                    label = readI18n("rwpp.hud.editor.settings.eventsLocked"),
+                                    defaultValue = settings.hudEventsLocked,
+                                    subLabel = readI18n("rwpp.hud.editor.settings.eventsLocked.hint"),
+                                    onCheckedChange = { settings.hudEventsLocked = it },
+                                )
+                            }
+                        }
+
                         HudSettingsScope.STATUS_READOUT -> {
                             AeroSettingGroup("CREDITS") {
                                 var creditsScale by remember(settings) {
@@ -478,6 +495,12 @@ private fun HudEditorSettingsDialog(
                                     onValueChange = { creditsScale = it; settings.hudCreditsScale = it },
                                     valueRange = 0.75f..2f,
                                     valueFormat = { "${(it * 100).roundToInt()}%" },
+                                )
+                                AeroSettingToggle(
+                                    label = readI18n("rwpp.hud.editor.settings.creditsFlashEffect"),
+                                    defaultValue = settings.hudCreditsFlashEffect,
+                                    subLabel = readI18n("rwpp.hud.editor.settings.creditsFlashEffect.hint"),
+                                    onCheckedChange = { settings.hudCreditsFlashEffect = it },
                                 )
                             }
                             AeroSettingGroup(

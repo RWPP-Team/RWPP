@@ -1,8 +1,11 @@
 import java.util.Properties
+import org.jetbrains.dokka.gradle.DokkaExtension
+import org.jetbrains.dokka.gradle.engine.parameters.VisibilityModifier
 
 plugins {
     base
     id("jvm-toolchains")
+    alias(libs.plugins.dokka)
     alias(libs.plugins.kotlin.serialization) apply false
     alias(libs.plugins.kotlin.compose) apply false
 
@@ -123,6 +126,52 @@ dependencies {
         isTransitive = false
     }
     extensionPackCheckHost(libs.jorbis)
+    publishableApiModules.forEach { moduleName ->
+        dokka(project(":$moduleName"))
+    }
+}
+
+dokka {
+    moduleName.set("RWPP API")
+    moduleVersion.set(moduleVersions.getProperty("rwpp-api-bom") ?: configuredRootVersion)
+    dokkaPublications.html {
+        outputDirectory.set(layout.buildDirectory.dir("dokka/html"))
+    }
+    pluginsConfiguration.html {
+        footerMessage.set("© 2023-2026 RWPP Team · Apache-2.0")
+        homepageLink.set("https://rwpp-team.top")
+    }
+}
+
+publishableApiModules.forEach { apiModuleName ->
+    project(":$apiModuleName") {
+        apply(plugin = "org.jetbrains.dokka")
+        extensions.configure<DokkaExtension> {
+            moduleName.set(project.name)
+            moduleVersion.set(moduleVersions.getProperty(project.name) ?: configuredRootVersion)
+            dokkaSourceSets.configureEach {
+                documentedVisibilities.set(
+                    setOf(
+                        VisibilityModifier.Public,
+                        VisibilityModifier.Protected,
+                    )
+                )
+                skipEmptyPackages.set(true)
+                reportUndocumented.set(false)
+                if (name == "commonMain") {
+                    classpath.from(project.configurations.named("jvmCompileClasspath"))
+                }
+                val sourceSetDir = project.file("src/$name/kotlin")
+                if (sourceSetDir.isDirectory) {
+                    sourceLink {
+                        localDirectory.set(sourceSetDir)
+                        remoteUrl("https://github.com/RWPP-Team/RWPP/blob/main/rwpp-api/${project.name}/src/$name/kotlin")
+                        remoteLineSuffix.set("#L")
+                    }
+                }
+            }
+        }
+    }
 }
 val compileExtensionPackCheck = tasks.register<JavaCompile>("compileExtensionPackCheck") {
     description = "Compile the standalone extension-pack integrity checker."
@@ -166,6 +215,7 @@ val officialOptionalExtensions = listOf(
     "rwpp-extension-diplomacy" to "verifyJvmDiplomacyExtension",
     "rwpp-extension-latejoin" to "verifyJvmLateJoinExtension",
     "rwpp-extension-mapeditor" to "verifyJvmMapEditorExtension",
+    "rwpp-extension-graphics" to "verifyJvmGraphicsExtension",
     "rwpp-extension-theme-gemini" to "verifyJvmGeminiThemeExtension",
     "rwpp-extension-theme-librocket" to "verifyJvmLibRocketThemeExtension",
 )
@@ -287,15 +337,23 @@ gradle.projectsEvaluated {
     }
 }
 
+tasks.register("generateApiKdoc") {
+    group = "documentation"
+    description = "Generate multi-module Kotlin Dokka HTML documentation for all 24 RWPP API modules into build/dokka/html."
+    dependsOn("dokkaGeneratePublicationHtml")
+}
+
 tasks.register<Exec>("stageMavenPagesRepository") {
     group = "publishing"
-    description = "Build a latest-only GitHub Pages Maven repository at build/maven-pages for maven.rwpp-team.top."
-    dependsOn(publishAllModulesToLocalMavenStaging)
+    description = "Build a latest-only GitHub Pages Maven repository (with API KDoc) at build/maven-pages for maven.rwpp-team.top."
+    dependsOn(publishAllModulesToLocalMavenStaging, "dokkaGeneratePublicationHtml")
     val stagingDir = layout.buildDirectory.dir("maven-staging")
+    val kdocDir = layout.buildDirectory.dir("dokka/html")
     val pagesDir = layout.buildDirectory.dir("maven-pages")
     inputs.file(".github/scripts/publish-maven-pages.py")
     inputs.file("gradle/module-versions.properties")
     inputs.dir(stagingDir)
+    inputs.dir(kdocDir)
     outputs.dir(pagesDir)
     doFirst {
         val python = providers.gradleProperty("splitReleasePython").getOrElse(
@@ -304,6 +362,7 @@ tasks.register<Exec>("stageMavenPagesRepository") {
         commandLine(
             python, ".github/scripts/publish-maven-pages.py", "sync",
             "--staging", stagingDir.get().asFile.absolutePath,
+            "--kdoc", kdocDir.get().asFile.absolutePath,
             "--target", pagesDir.get().asFile.absolutePath,
             "--versions", file("gradle/module-versions.properties").absolutePath,
             "--domain", providers.gradleProperty("mavenDomain").getOrElse("maven.rwpp-team.top")

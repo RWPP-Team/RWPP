@@ -13,16 +13,34 @@ import androidx.compose.ui.graphics.asImageBitmap
 import com.corrodinggames.rts.gameFramework.render.BitmapOrTexture
 
 actual fun prepareHudTexture(texture: BitmapOrTexture) {
-    texture.ensurePixelData()
+    // Avoid calling texture.ensurePixelData() on Android: ensurePixelData() permanently allocates
+    // an int[width * height] Java heap array on the source texture that is never freed.
+    texture.loadedImage
 }
 
 actual fun readHudTexturePixels(
     texture: BitmapOrTexture, left: Int, top: Int,
     sourceWidth: Int, sourceHeight: Int, width: Int, height: Int
 ): IntArray {
-    prepareHudTexture(texture)
+    if (width <= 0 || height <= 0) return IntArray(0)
+    val loaded = texture.loadedImage ?: texture
+    val bitmap = loaded.bitmap
+    if (bitmap != null && !bitmap.isRecycled && sourceWidth > 0 && sourceHeight > 0) {
+        val safeLeft = left.coerceIn(0, (bitmap.width - 1).coerceAtLeast(0))
+        val safeTop = top.coerceIn(0, (bitmap.height - 1).coerceAtLeast(0))
+        val safeSrcW = sourceWidth.coerceIn(1, (bitmap.width - safeLeft).coerceAtLeast(1))
+        val safeSrcH = sourceHeight.coerceIn(1, (bitmap.height - safeTop).coerceAtLeast(1))
+        val region = IntArray(safeSrcW * safeSrcH)
+        bitmap.getPixels(region, 0, safeSrcW, safeLeft, safeTop, safeSrcW, safeSrcH)
+        if (safeSrcW == width && safeSrcH == height) return region
+        return IntArray(width * height) { i ->
+            val sx = (i % width * safeSrcW / width).coerceIn(0, safeSrcW - 1)
+            val sy = (i / width * safeSrcH / height).coerceIn(0, safeSrcH - 1)
+            region[sy * safeSrcW + sx]
+        }
+    }
     return IntArray(width * height) { i ->
-        texture.getPixel(
+        loaded.getPixel(
             left + i % width * sourceWidth / width,
             top + i / width * sourceHeight / height
         )

@@ -291,6 +291,9 @@ class GameImpl(
                     val engine = GameEngine.getInstance()
                     val network = engine.networkEngine
                     try {
+                        engine.debugEditorMode = false
+                        network.sandboxMode = false
+                        engine.interfaceEngine?.clearDebugEditorUnit()
                         GamePlatform.initializeMap(force = true)
                         network.serverPassword = password
                         network.modsEnabled = useMods
@@ -436,6 +439,7 @@ class GameImpl(
                     val network = engine.networkEngine
                     try {
                         engine.debugEditorMode = false
+                        engine.interfaceEngine?.clearDebugEditorUnit()
                         Team.clearAllTeams()
                         val player = com.corrodinggames.rts.game.Player(0)
                         player.name = engine.settings.lastNetworkPlayerName ?: "Player"
@@ -516,6 +520,10 @@ class GameImpl(
             }
             val readyToJoin = onMain {
                 if (!isCurrent()) return@onMain false
+                val engine = GameEngine.getInstance()
+                engine.networkEngine.sandboxMode = false
+                engine.debugEditorMode = false
+                engine.interfaceEngine?.clearDebugEditorUnit()
                 GamePlatform.initializeMap()
                 true
             }
@@ -792,12 +800,16 @@ class GameImpl(
             var supersededAfterLoad = false
             onMain {
                 if (!isCurrent()) return@onMain
+                val engine = GameEngine.getInstance()
+                engine.networkEngine.sandboxMode = false
+                engine.debugEditorMode = false
+                engine.interfaceEngine?.clearDebugEditorUnit()
                 val loaded = commitLocalSessionForLoad(
                     commit = { roomImpl?.commitSession(token, RwppRoomOptions()) != false },
                     clear = { roomImpl?.clearCommittedSession(token) },
                     load = {
                         try {
-                            GameEngine.getInstance().replayEngine.loadReplay(replay.name)
+                            engine.replayEngine.loadReplay(replay.name)
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (failure: Throwable) {

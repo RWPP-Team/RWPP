@@ -4,6 +4,7 @@ kotlin = "2.4.21"
 coroutines = "1.11.0"
 ksp = "2.3.10"
 agp = "9.1.1"
+dokka = "2.3.1"
 buildconfig = "6.1.2"
 asm = "9.11.1"
 r8 = "9.1.56"
@@ -106,4 +107,5 @@ kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "ko
 compose-multiplatform = { id = "org.jetbrains.compose", version.ref = "compose" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 buildconfig = { id = "com.github.gmazzo.buildconfig", version.ref = "buildconfig" }
+dokka = { id = "org.jetbrains.dokka", version.ref = "dokka" }
 allopen = { id = "org.jetbrains.kotlin.plugin.allopen", version.ref = "kotlin" }

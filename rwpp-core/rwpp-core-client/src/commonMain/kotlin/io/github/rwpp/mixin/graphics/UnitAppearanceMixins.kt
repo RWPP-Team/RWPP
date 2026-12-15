@@ -35,7 +35,10 @@ object UnitAppearanceTeamColorSourceMixin {
         source: BitmapOrTexture, mode: TeamColorMode, lazy: Boolean,
         original: Operation<Array<BitmapOrTexture>>
     ): Array<BitmapOrTexture> =
-        original.call(source, mode, lazy).also { UnitAppearanceRenderBridge.registerTeamColorSources(source, mode, it) }
+        original.call(source, mode, lazy).also {
+            UnitAppearanceRenderBridge.registerTeamColorSources(source, mode, it)
+            io.github.rwpp.api.extension.WorldGraphicsBridge.onTeamColorVariantsCreated(source, mode, it)
+        }
 }
 
 @AsmMixin("com/corrodinggames/rts/game/RWGameEngine")

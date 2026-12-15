@@ -56,6 +56,7 @@ listOf(
     "rwpp-extension-theme-librocket",
     "rwpp-extension-theme-gemini",
     "rwpp-extension-mapeditor",
+    "rwpp-extension-graphics",
 ).forEach { includeModule(it, "extensions/$it") }
 
 pluginManagement {

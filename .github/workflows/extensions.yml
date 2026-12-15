@@ -283,23 +283,32 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-37.0 build-tools;36.0.0'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Stage latest modular RWPP APIs, UI APIs, and BOM
+      - name: Stage latest modular RWPP APIs, UI APIs, BOM, and Dokka KDoc
         env:
           ORG_GRADLE_PROJECT_rwmlVersion: ${{ vars.RWML_VERSION }}
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
           set -euo pipefail
-          (cd .ci/release && ./gradlew --no-daemon publishAllModulesToLocalMavenStaging)
-      - name: Replace RWPP artifacts with latest-only packages and force-push single commit
+          tasks=(publishAllModulesToLocalMavenStaging)
+          if grep -q 'dokka' .ci/release/build.gradle.kts; then
+            tasks+=(:dokkaGeneratePublicationHtml)
+          fi
+          (cd .ci/release && ./gradlew --no-daemon "${tasks[@]}")
+      - name: Replace RWPP artifacts and KDoc with latest-only pages and force-push single commit
         run: |
           set -euo pipefail
+          kdoc_args=()
+          if [[ -f .ci/release/build/dokka/html/index.html ]]; then
+            kdoc_args=(--kdoc .ci/release/build/dokka/html)
+          fi
           python3 .github/scripts/publish-maven-pages.py sync \
             --staging .ci/release/build/maven-staging \
             --target .ci/maven-repo \
             --versions .ci/release/gradle/module-versions.properties \
-            --domain "$MAVEN_DOMAIN"
+            --domain "$MAVEN_DOMAIN" \
+            "${kdoc_args[@]}"
           python3 .github/scripts/publish-maven-pages.py deploy \
             --repo .ci/maven-repo \
             --branch "$MAVEN_BRANCH" \
-            --message "Publish RWPP Maven packages $RELEASE_TAG (latest only)"
+            --message "Publish RWPP Maven packages & KDoc $RELEASE_TAG (latest only)"

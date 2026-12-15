@@ -27,7 +27,7 @@ RWPP adds an Aero client for desktop and Android to Rusted Warfare. Starting wit
 |--------|------|
 | `rwpp-api/` | Modular public game, world, sandbox, UI, Aero, and extension APIs + `rwpp-api-bom` |
 | `rwpp-core/` | Core Aero client, engine, network, world graphics, and AOI implementation ([rwpp-core/README.md](rwpp-core/README.md)) |
-| `extensions/` | Unified client packaging shell (`rwpp-extension-client`) and official extensions (`diplomacy`, `latejoin`, `mapeditor`, `theme-gemini`, `theme-librocket`) |
+| `extensions/` | Unified client packaging shell (`rwpp-extension-client`) and official extensions (`diplomacy`, `latejoin`, `mapeditor`, `graphics`, `theme-gemini`, `theme-librocket`) |
 
 See [RWPP exclusive rooms and AOI](docs/rwpp-room-features.md) for hosting and extension development.
 
@@ -41,7 +41,7 @@ See [RWPP exclusive rooms and AOI](docs/rwpp-room-features.md) for hosting and e
 
 ## Usage
 
-Use **Settings → Client** to configure gameplay, tactical, and rendering options, the in-game **HUD Editor** to arrange desktop and Android touch widgets (including individual quick action buttons, zoom, and placement prompts), **Extensions** to inspect loaded extensions and extension pages (such as the TMX Map Editor), and **Resource Browser** to find mods and maps. [Client guide](https://rwpp-team.top/rwpp/features/)
+Use **Settings → Client** to configure gameplay, tactical, and rendering options, the in-game **HUD Editor** to arrange desktop and Android touch widgets (including individual quick action buttons, zoom, placement prompts, and event notification lock), **Extensions** to inspect loaded extensions and extension pages (such as the TMX Map Editor), and **Resource Browser** to browse and download maps from the RCN Map Library. [Client guide](https://rwpp-team.top/rwpp/features/)
 
 ## Build
 
@@ -49,7 +49,7 @@ With JDK 25, run `./gradlew :verifyJvmExtensionPack` for local desktop builds. W
 
 ## Extensions
 
-Add the RWPP Maven repository (`https://maven.rwpp-team.top`), declare matching `rwml-core` (`1.0.5`) and `game-lib` (`1.0.3`) as `compileOnly`, and import `io.github.rwpp-team:rwpp-api-bom:2.1.1` with the specific `rwpp-api-*` modules you need (such as `rwpp-api-game`, `rwpp-api-event`, `rwpp-api-ui-aero`, or `rwpp-api-ui-navigation`). Declare `dependsOn=io.github.rwpp>=2.1.1` in `META-INF/extension.properties`. [Project structure](docs/PROJECT-STRUCTURE.md)
+Add the RWPP Maven repository (`https://maven.rwpp-team.top`), declare matching `rwml-core` (`1.0.5`) and `game-lib` (`1.0.3`) as `compileOnly`, and import `io.github.rwpp-team:rwpp-api-bom:2.1.1` with the specific `rwpp-api-*` modules you need (such as `rwpp-api-game`, `rwpp-api-event`, `rwpp-api-extension`, `rwpp-api-ui-aero`, or `rwpp-api-ui-navigation`). Declare `dependsOn=io.github.rwpp>=2.1.1` in `META-INF/extension.properties`. [API Reference (KDoc)](https://maven.rwpp-team.top/kdoc/) · [Project structure](docs/PROJECT-STRUCTURE.md)
 
 ## Credits
 

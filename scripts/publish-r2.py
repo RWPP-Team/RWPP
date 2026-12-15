@@ -162,20 +162,29 @@ def signed_headers(
     return headers
 
 
+ARCHIVE_CACHE_CONTROL = "public, max-age=31536000, immutable"
+REGISTRY_CACHE_CONTROL = "public, max-age=60, must-revalidate"
+
+
 def s3_request(
     method: str,
     key: str,
     body: bytes | None = None,
     content_type: str | None = None,
+    cache_control: str | None = None,
     attempts: int = 3,
 ) -> tuple[int, bytes]:
     canonical_uri = "/" + BUCKET + "/" + urllib.parse.quote(key, safe="/")
     payload = body if body is not None else b""
     payload_hash = hashlib.sha256(payload).hexdigest()
-    extra = {"Content-Type": content_type} if content_type else None
+    extra: dict[str, str] = {}
+    if content_type:
+        extra["Content-Type"] = content_type
+    if cache_control:
+        extra["Cache-Control"] = cache_control
     last_error: Exception | None = None
     for attempt in range(attempts):
-        headers = signed_headers(method, canonical_uri, "", payload_hash, extra)
+        headers = signed_headers(method, canonical_uri, "", payload_hash, extra or None)
         request = urllib.request.Request(
             ENDPOINT + canonical_uri,
             data=body,
@@ -506,17 +515,35 @@ def main() -> int:
     for name, path in fragments.items():
         status, body = s3_request("HEAD", f"extensions/{name}")
         if status == 404:
-            status, body = s3_request("PUT", f"extensions/{name}", path.read_bytes(), "application/java-archive")
+            status, body = s3_request(
+                "PUT",
+                f"extensions/{name}",
+                path.read_bytes(),
+                "application/java-archive",
+                cache_control=ARCHIVE_CACHE_CONTROL,
+            )
             ok(status, body, f"upload {name}")
         else:
             ok(status, body, f"check {name}")
 
     for path, size in upload_archives:
-        status, body = s3_request("PUT", f"extensions/{path.name}", path.read_bytes(), "application/java-archive")
+        status, body = s3_request(
+            "PUT",
+            f"extensions/{path.name}",
+            path.read_bytes(),
+            "application/java-archive",
+            cache_control=ARCHIVE_CACHE_CONTROL,
+        )
         ok(status, body, f"upload {path.name}")
         print(f"PUT extensions/{path.name}: {size} bytes HTTP {status}")
 
-    status, body = s3_request("PUT", registry_key, payload, "application/json")
+    status, body = s3_request(
+        "PUT",
+        registry_key,
+        payload,
+        "application/json",
+        cache_control=REGISTRY_CACHE_CONTROL,
+    )
     ok(status, body, f"write {registry_key}")
     wanted = hashlib.sha256(payload).hexdigest()
     status, readback = s3_request("GET", registry_key)

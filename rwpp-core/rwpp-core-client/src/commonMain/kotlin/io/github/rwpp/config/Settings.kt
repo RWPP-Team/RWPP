@@ -70,17 +70,6 @@ data class Settings(
     @Volatile var playMusicToEnd: Boolean = false,
     @Volatile var showCollisionBoxes: Boolean = false,
     @Volatile var showPerformanceUsage: Boolean = false,
-    var enhancedWorldRendering: Boolean = false,
-    var worldScreenSpaceReflections: Boolean = true,
-    var worldScreenSpaceRayTracing: Boolean = true,
-    var worldRayTraceSteps: Int = 6,
-    var worldLightingStrength: Float = 1f,
-    var worldWaterWaveStrength: Float = 1f,
-    var worldSurfaceHighlights: Boolean = true,
-    var worldDynamicBloom: Boolean = true,
-    var worldWetGroundStrength: Float = 1f,
-    /** User-supplied community controller; never loaded or launched automatically. */
-    var communityDlss5Directory: String = "",
     /** User multiplier applied after AeroScaledContainer fits the UI to the current window size. */
     var globalUiScale: Float = 1f,
     var aeroOrderEffects: Boolean = false,
@@ -91,6 +80,8 @@ data class Settings(
     /** Mod-defined resources render inside the status readout; this hides the rows. */
     var hudCustomResources: Boolean = true,
     var hudCreditsScale: Float = 1f,
+    /** Highlight credits in prominent green with progressive place-value carry flash animations. */
+    var hudCreditsFlashEffect: Boolean = true,
     /** Mod resource rows relative to the credit readout: "above" or "below". */
     var hudCustomResourcesPosition: String = "below",
     /** Mod resource rows arrangement: "vertical" or "horizontal". */
@@ -98,6 +89,8 @@ data class Settings(
     var hudChatShowTeam: Boolean = false,
     var hudChatShowSpawn: Boolean = false,
     var hudChatShowTimestamp: Boolean = false,
+    /** Disable clicking event notifications to jump the camera. */
+    var hudEventsLocked: Boolean = false,
     /** Use each player's configured team color for unit markers on the Aero minimap. */
     var minimapUsePlayerColors: Boolean = false,
     @Volatile var unitMapColorMode: UnitMapColorMode = UnitMapColorMode.PLAYER,

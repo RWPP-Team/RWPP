@@ -8,7 +8,7 @@
 package io.github.rwpp.mixin.graphics
 
 import com.corrodinggames.rts.game.units.OrderableUnit
-import io.github.rwpp.graphics.replacesNativeProjectedShadow
+import io.github.rwpp.graphics.WorldGraphicsEnhancements
 import io.github.rwpp.logic.GameVisualSettings
 
 @kim.der.relaycn.asm.api.annotation.AsmMixin("com/corrodinggames/rts/game/units/OrderableUnit")
@@ -19,6 +19,6 @@ object WorldProjectedShadowMixin {
     )
     fun shadow(callback: kim.der.relaycn.asm.api.annotation.CallbackInfo, self: Any) {
         if (GameVisualSettings.get()?.drawUnitShadows == false) callback.setReturnValue(false)
-        else if (replacesNativeProjectedShadow(self as OrderableUnit)) callback.setReturnValue(true)
+        else if (WorldGraphicsEnhancements.replacesNativeProjectedShadow(self as OrderableUnit)) callback.setReturnValue(true)
     }
 }

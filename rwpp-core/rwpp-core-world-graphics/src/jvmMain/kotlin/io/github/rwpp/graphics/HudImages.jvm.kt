@@ -45,8 +45,15 @@ actual fun withNativeHudCanvas(draw: (com.corrodinggames.rts.gameFramework.rende
     try {
         val canvas = original.createBitmapCanvas(image) as com.corrodinggames.rts.java.JavaCanvas
         target = canvas
+        // Never allow nested BitmapOrTextureAlias FBO switches inside this 96x96 HUD icon FBO:
+        // uploading a newly encountered small sprite into the shared 1024x1024 atlas mid-draw
+        // switches active FBO/GL state and corrupts the console icon into a white block.
+        canvas.textureAtlas = null
         check(canvas.slickGraphics is FBOGraphics) { "Native HUD image framebuffer unavailable" }
         engine.graphics = canvas
+        org.newdawn.slick.opengl.TextureImpl.unbind()
+        com.corrodinggames.rts.java.JavaCanvas.lastBoundGraphics = null
+        canvas.makeCurrent()
         canvas.setPorterDuffMode(0, android.graphics.PorterDuff.Mode.CLEAR)
         draw(canvas)
         canvas.flushBitmap()

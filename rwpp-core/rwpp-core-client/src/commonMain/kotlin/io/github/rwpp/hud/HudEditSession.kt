@@ -46,6 +46,7 @@ internal class HudEditSession(components: List<HudComponentState>, settings: Set
         saved(settings::hudChatShowTeam),
         saved(settings::hudChatShowSpawn),
         saved(settings::hudChatShowTimestamp),
+        saved(settings::hudEventsLocked),
         saved(settings::hudCustomResources),
         saved(settings::hudCustomResourcesPosition),
         saved(settings::hudCustomResourcesLayout),

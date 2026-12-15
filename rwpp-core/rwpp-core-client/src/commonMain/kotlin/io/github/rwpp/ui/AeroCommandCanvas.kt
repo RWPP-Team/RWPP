@@ -7,9 +7,15 @@
 
 package io.github.rwpp.ui
 import io.github.rwpp.api.ui.aero.AeroButton
+import io.github.rwpp.api.ui.core.AeroUiSettings
 import io.github.rwpp.api.ui.core.WindowManager
 import io.github.rwpp.api.ui.core.hudPanelAlpha
 import io.github.rwpp.api.ui.hud.isHudSecondaryPress
+import io.github.rwpp.api.ui.theme.LocalRwppThemeClock
+import io.github.rwpp.api.ui.theme.LocalRwppThemeStyle
+import io.github.rwpp.api.ui.theme.ThemeControlDrawContext
+import io.github.rwpp.api.ui.theme.ThemePanelDrawContext
+import io.github.rwpp.api.ui.theme.ThemeScrollbarDrawContext
 
 
 import androidx.compose.animation.core.animateFloat
@@ -1040,6 +1046,9 @@ internal fun CommandSurface(
     val geometry = remember { CommandGeometry() }
     val text = rememberTextMeasurer()
     val colors = MaterialTheme.colorScheme
+    val themeStyle = LocalRwppThemeStyle.current
+    val themeClock = LocalRwppThemeClock.current
+    val themeAnimations = AeroUiSettings.animationsEnabled
     val unavailableImageFilter = remember {
         ColorFilter.colorMatrix(
             ColorMatrix().apply { setToSaturation(0f) }
@@ -1349,42 +1358,138 @@ internal fun CommandSurface(
             }
         }) {
         val snapshot = frame.value
-        geometry.updateLayout(snapshot, size.width, size.height, 4.dp.toPx(), 64.dp.roundToPx(), 4.dp.roundToPx(), scrollbarWidth.toPx())
+        val themeAnimatedNow = animations && themeAnimations
+        val themeTimeSeconds = if (themeAnimatedNow && (themeStyle.panel.animated || themeStyle.button.animated || themeStyle.scrollbar.animated)) {
+            themeClock.timeSeconds
+        } else 0f
+        val panelStyle = themeStyle.panel
+        val buttonStyle = themeStyle.button
+        val scrollbarStyle = themeStyle.scrollbar
+        val hasCustomPanelTheme = panelStyle.backgroundPainter != null || panelStyle.foregroundPainter != null || panelStyle.borderBrush != null
+        val hasCustomButtonTheme = buttonStyle.buttonBackgroundPainter != null || buttonStyle.foregroundOverlayPainter != null
+        val hasCustomScrollbarTheme = scrollbarStyle.trackPainter != null || scrollbarStyle.thumbPainter != null
+        val effectiveScrollbarWidth = if (!touch && hasCustomScrollbarTheme) maxOf(scrollbarWidth.toPx(), 10.dp.toPx()) else scrollbarWidth.toPx()
+        geometry.updateLayout(snapshot, size.width, size.height, 4.dp.toPx(), 64.dp.roundToPx(), 4.dp.roundToPx(), effectiveScrollbarWidth)
         visibility?.ids = geometry.visibleIds()
-        // Shared cut-corner silhouette: console frame, buttons and badges all clip to it.
-        fun cutCorner(origin: Offset, extent: Size): Path {
-            val cut = minOf(8.dp.toPx(), extent.height / 3)
+
+        fun outlinePath(shape: Shape, origin: Offset, extent: Size): Path {
+            val outline = shape.createOutline(extent, layoutDirection, this)
             return Path().apply {
-                moveTo(origin.x + cut, origin.y); lineTo(origin.x + extent.width, origin.y)
-                lineTo(origin.x + extent.width, origin.y + extent.height - cut)
-                lineTo(origin.x + extent.width - cut, origin.y + extent.height)
-                lineTo(origin.x, origin.y + extent.height); lineTo(origin.x, origin.y + cut); close()
+                when (outline) {
+                    is Outline.Generic -> addPath(outline.path, origin)
+                    is Outline.Rounded -> addRoundRect(
+                        androidx.compose.ui.geometry.RoundRect(
+                            left = origin.x + outline.roundRect.left,
+                            top = origin.y + outline.roundRect.top,
+                            right = origin.x + outline.roundRect.right,
+                            bottom = origin.y + outline.roundRect.bottom,
+                            topLeftCornerRadius = outline.roundRect.topLeftCornerRadius,
+                            topRightCornerRadius = outline.roundRect.topRightCornerRadius,
+                            bottomRightCornerRadius = outline.roundRect.bottomRightCornerRadius,
+                            bottomLeftCornerRadius = outline.roundRect.bottomLeftCornerRadius,
+                        )
+                    )
+                    is Outline.Rectangle -> addRect(outline.rect.translate(origin))
+                }
             }
         }
-        fun panel(origin: Offset, extent: Size, accent: Color, active: Boolean = false) {
-            val cut = minOf(8.dp.toPx(), extent.height / 3)
-            val path = cutCorner(origin, extent)
-            drawPath(
-                path, Brush.verticalGradient(
+
+        fun withBoundedRegion(origin: Offset, extent: Size, block: DrawScope.() -> Unit) {
+            if (extent.width <= 0f || extent.height <= 0f) return
+            val prevSize = drawContext.size
+            drawContext.canvas.save()
+            drawContext.canvas.translate(origin.x, origin.y)
+            drawContext.size = extent
+            try {
+                block()
+            } finally {
+                drawContext.size = prevSize
+                drawContext.canvas.restore()
+            }
+        }
+
+        val consolePath = outlinePath(themeStyle.shapes.panel, Offset.Zero, size)
+        val panelTopAlpha = hudPanelAlpha(panelStyle.topAlpha)
+        val panelBottomAlpha = hudPanelAlpha(panelStyle.bottomAlpha)
+        val panelDrawCtx = ThemePanelDrawContext(
+            borderColor = colors.primary,
+            accentColor = colors.primary,
+            secondaryColor = colors.secondary,
+            tertiaryColor = colors.tertiary,
+            surfaceColor = colors.surface,
+            alpha = panelBottomAlpha,
+            timeSeconds = if (panelStyle.animated && themeAnimatedNow) themeTimeSeconds else 0f,
+            animationsEnabled = themeAnimatedNow,
+        )
+        clipPath(consolePath) {
+            drawRect(
+                Brush.verticalGradient(
                     listOf(
-                        colors.surfaceContainerHigh.copy(alpha = hudPanelAlpha(0.93f)),
-                        colors.surfaceContainerLowest.copy(alpha = hudPanelAlpha(0.9f))
-                    ), origin.y, origin.y + extent.height
+                        (panelStyle.surfaceTopColor ?: colors.surfaceContainerHigh).copy(alpha = panelTopAlpha),
+                        (panelStyle.surfaceBottomColor ?: colors.surfaceContainerLowest).copy(alpha = panelBottomAlpha),
+                    ),
+                    startY = 0f,
+                    endY = size.height,
                 )
             )
-            drawPath(path, accent.copy(alpha = if (active) 0.85f else 0.35f), style = Stroke(1.dp.toPx()))
+            panelStyle.backgroundPainter?.invoke(this, panelDrawCtx)
+        }
+        val panelBorderBrush = panelStyle.borderBrush?.invoke(colors.primary)
+        val panelStroke = Stroke(panelStyle.borderWidth.toPx())
+        if (panelBorderBrush != null) {
+            drawPath(consolePath, panelBorderBrush, style = panelStroke)
+        } else {
+            drawPath(consolePath, colors.primary.copy(alpha = 0.42f), style = panelStroke)
+        }
+        if (!hasCustomPanelTheme) {
+            val cut = minOf(8.dp.toPx(), size.height / 3f)
             drawLine(
-                accent,
-                origin + Offset(cut, 0f),
-                origin + Offset(minOf(extent.width * 0.35f, 40.dp.toPx()), 0f),
-                2.dp.toPx()
+                colors.primary,
+                Offset(cut, 0f),
+                Offset(minOf(size.width * 0.35f, 40.dp.toPx()), 0f),
+                2.dp.toPx(),
             )
         }
-        panel(Offset.Zero, size, colors.primary)
 
         // BattleInterface.renderActionBar paints a translucent solid, then a border that pulses
-        // while the action is usable. Reproduced here so a modded action looks the same.
-        fun actionBackground(origin: Offset, extent: Size, button: CommandButton, hovered: Boolean) {
+        // while the action is usable. Reproduced here so a modded action looks the same while
+        // still adopting the active RWPP theme's button surface and silhouette.
+        fun actionBackground(origin: Offset, extent: Size, button: CommandButton, hovered: Boolean, isPressed: Boolean) {
+            if (hasCustomButtonTheme) {
+                val bgPainter = buttonStyle.buttonBackgroundPainter
+                if (bgPainter != null) {
+                    val controlCtx = ThemeControlDrawContext(
+                        accentColor = colors.primary,
+                        secondaryColor = colors.secondary,
+                        tertiaryColor = colors.tertiary,
+                        borderColor = if (button.restricted) shortageColor else colors.outline.copy(alpha = 0.55f),
+                        surfaceColor = colors.surface,
+                        isHovered = hovered && !isPressed,
+                        isPressed = isPressed,
+                        isSelected = button.active,
+                        isDanger = button.restricted,
+                        enabled = !button.dimmed && !button.restricted,
+                        timeSeconds = if (buttonStyle.animated && themeAnimatedNow) themeTimeSeconds else 0f,
+                        animationsEnabled = themeAnimatedNow,
+                    )
+                    withBoundedRegion(origin, extent) {
+                        bgPainter.invoke(this, controlCtx)
+                    }
+                    // Keep action buttons subtly darker when unaffordable/dimmed or highlighted when active.
+                    if (button.restricted) {
+                        drawRect(Color(150, 22, 28, 155), origin, extent)
+                        return
+                    }
+                    val usable = button.usable || button.category == SpecialActionCategory.infoOnlyStockpile
+                    when {
+                        button.demoBlocked -> drawRect(Color(180, 90, 90, 95), origin, extent)
+                        !usable -> drawRect(Color(140, 48, 48, 82), origin, extent)
+                        button.active -> drawRect(Color(75, 200, 110, 72), origin, extent)
+                        button.dimmed -> drawRect(Color.Black.copy(alpha = 0.34f), origin, extent)
+                    }
+                    return
+                }
+            }
             if (button.restricted) {
                 drawRect(Color(145, 25, 30, 180), origin, extent)
                 return
@@ -1402,7 +1507,7 @@ internal fun CommandSurface(
             drawRect(fill, origin, extent)
         }
 
-        fun actionBorder(origin: Offset, extent: Size, button: CommandButton) {
+        fun actionBorder(path: Path, button: CommandButton, hovered: Boolean, isPressed: Boolean) {
             // Only the hint pulse is white and animated. Affordability selects the fill, never the
             // border, exactly as renderActionBar keeps var53 and var58 separate.
             val color = when {
@@ -1412,9 +1517,12 @@ internal fun CommandSurface(
                     val pulse = kotlin.math.abs(kotlin.math.cos(borderPulseState.value * kotlin.math.PI.toFloat()))
                     Color(255, 255, 255, (100 + 150 * pulse).toInt().coerceIn(0, 255))
                 }
+                hasCustomButtonTheme && (hovered || isPressed || button.active) -> colors.primary.copy(alpha = 0.78f)
+                hasCustomButtonTheme -> colors.outline.copy(alpha = 0.42f)
                 else -> Color(0, 0, 0, 100)
             }
-            drawRect(color, origin, extent, style = Stroke(1.dp.toPx()))
+            val width = if (hasCustomButtonTheme) buttonStyle.borderWidth.toPx().coerceAtMost(1.5.dp.toPx()) else 1.dp.toPx()
+            drawPath(path, color, style = Stroke(width))
         }
 
         fun actionCaptionColor(button: CommandButton, fallback: Color): Color {
@@ -1464,8 +1572,11 @@ internal fun CommandSurface(
                 val origin = Offset(r.x.toFloat(), y)
                 val extent = Size(r.width.toFloat(), r.height.toFloat())
                 val cut = minOf(8.dp.toPx(), extent.height / 3)
-                clipPath(cutCorner(origin, extent)) {
-                    val activeFeedback = i == if (pressed) pressedIndex else hoveredIndex
+                val buttonPath = outlinePath(themeStyle.shapes.control, origin, extent)
+                clipPath(buttonPath) {
+                    val isButtonPressed = pressed && i == pressedIndex
+                    val isButtonHovered = !pressed && i == hoveredIndex
+                    val activeFeedback = isButtonPressed || isButtonHovered
                     withTransform({
                         if (activeFeedback) scale(
                             buttonScale,
@@ -1473,7 +1584,7 @@ internal fun CommandSurface(
                             origin + Offset(extent.width / 2f, extent.height / 2f)
                         )
                     }) {
-                        actionBackground(origin, extent, button, activeFeedback)
+                        actionBackground(origin, extent, button, isButtonHovered, isButtonPressed)
                         if (button.cooldown > 0f) {
                             val remainingWidth = extent.width * button.cooldown.coerceIn(0f, 1f)
                             // The native remaining-time ratio decreases to zero. Keep the red fill
@@ -1485,9 +1596,8 @@ internal fun CommandSurface(
                             )
                         }
                         if (button.queued > 0) {
-                            // The Aero queue badge keeps its accent outline so a queued count stays
-                            // readable against the native translucent fill.
-                            drawRect(colors.primary.copy(alpha = 0.75f), origin, extent, style = Stroke(1.dp.toPx()))
+                            // Keep an accent outline so a queued count stays readable against any theme fill.
+                            drawPath(buttonPath, colors.primary.copy(alpha = 0.78f), style = Stroke(1.25.dp.toPx()))
                         }
                         if (button.glyph != null) {
                             drawHudActionGlyph(button.glyph, origin, extent)
@@ -1520,8 +1630,27 @@ internal fun CommandSurface(
                                 Size(extent.width * progress, 2.dp.toPx())
                             )
                         }
-                        if (activeFeedback && !button.restricted) drawRect(colors.primary.copy(alpha = feedback), origin, extent)
-                        actionBorder(origin, extent, button)
+                        if (activeFeedback && !button.restricted) drawRect(colors.primary.copy(alpha = feedback * if (hasCustomButtonTheme) 0.55f else 1f), origin, extent)
+                        buttonStyle.foregroundOverlayPainter?.let { overlay ->
+                            val overlayCtx = ThemeControlDrawContext(
+                                accentColor = colors.primary,
+                                secondaryColor = colors.secondary,
+                                tertiaryColor = colors.tertiary,
+                                borderColor = if (button.restricted) shortageColor else colors.outline.copy(alpha = 0.55f),
+                                surfaceColor = colors.surface,
+                                isHovered = isButtonHovered,
+                                isPressed = isButtonPressed,
+                                isSelected = button.active,
+                                isDanger = button.restricted,
+                                enabled = !button.dimmed && !button.restricted,
+                                timeSeconds = if (buttonStyle.animated && themeAnimatedNow) themeTimeSeconds else 0f,
+                                animationsEnabled = themeAnimatedNow,
+                            )
+                            withBoundedRegion(origin, extent) {
+                                overlay.invoke(this, overlayCtx)
+                            }
+                        }
+                        actionBorder(buttonPath, button, isButtonHovered, isButtonPressed)
                         if (button.restricted) {
                             val corner = origin + Offset(extent.width - 14.dp.toPx(), 5.dp.toPx())
                             val side = 8.dp.toPx()
@@ -1608,18 +1737,65 @@ internal fun CommandSurface(
             }
         }
         geometry.scrollbar(minimumThumb.toPx())?.let { scrollbar ->
-            val barWidth = (if (touch) 4.dp else 2.dp).toPx()
-            val barX = size.width - if (touch) (geometry.scrollbarHitWidth + barWidth) / 2 else 3.dp.toPx()
-            drawRect(
-                colors.outlineVariant.copy(alpha = 0.35f),
-                Offset(barX, scrollbar.trackTop),
-                Size(barWidth, scrollbar.trackHeight)
-            )
-            drawRect(
-                colors.primary.copy(alpha = 0.9f),
-                Offset(barX, scrollbar.thumbTop),
-                Size(barWidth, scrollbar.thumbHeight)
-            )
+            val barWidth = when {
+                hasCustomScrollbarTheme -> (if (touch) 8.dp else 6.dp).toPx()
+                touch -> 4.dp.toPx()
+                else -> 2.dp.toPx()
+            }
+            val barX = size.width - if (touch) (geometry.scrollbarHitWidth + barWidth) / 2f else (barWidth + 2.dp.toPx())
+            if (hasCustomScrollbarTheme) {
+                val trackCtx = ThemeScrollbarDrawContext(
+                    accentColor = colors.primary,
+                    secondaryColor = colors.secondary,
+                    tertiaryColor = colors.tertiary,
+                    borderColor = colors.outlineVariant.copy(alpha = 0.55f),
+                    surfaceColor = colors.surface,
+                    isVertical = true,
+                    isHighlighted = false,
+                    isSelected = false,
+                    timeSeconds = if (scrollbarStyle.animated && themeAnimatedNow) themeTimeSeconds else 0f,
+                    animationsEnabled = themeAnimatedNow,
+                )
+                scrollbarStyle.trackPainter?.let { painter ->
+                    withBoundedRegion(Offset(barX, scrollbar.trackTop), Size(barWidth, scrollbar.trackHeight)) {
+                        painter.invoke(this, trackCtx)
+                    }
+                } ?: drawRect(
+                    colors.outlineVariant.copy(alpha = 0.35f),
+                    Offset(barX, scrollbar.trackTop),
+                    Size(barWidth, scrollbar.trackHeight)
+                )
+                scrollbarStyle.thumbPainter?.let { painter ->
+                    val thumbOrigin = Offset(barX, scrollbar.thumbTop)
+                    val thumbSize = Size(barWidth, scrollbar.thumbHeight)
+                    val thumbShape = scrollbarStyle.thumbShape ?: themeStyle.shapes.compact
+                    clipPath(outlinePath(thumbShape, thumbOrigin, thumbSize)) {
+                        withBoundedRegion(thumbOrigin, thumbSize) {
+                            painter.invoke(this, trackCtx.copy(isHighlighted = true))
+                        }
+                    }
+                } ?: drawRect(
+                    colors.primary.copy(alpha = 0.9f),
+                    Offset(barX, scrollbar.thumbTop),
+                    Size(barWidth, scrollbar.thumbHeight)
+                )
+            } else {
+                drawRect(
+                    colors.outlineVariant.copy(alpha = 0.35f),
+                    Offset(barX, scrollbar.trackTop),
+                    Size(barWidth, scrollbar.trackHeight)
+                )
+                drawRect(
+                    colors.primary.copy(alpha = 0.9f),
+                    Offset(barX, scrollbar.thumbTop),
+                    Size(barWidth, scrollbar.thumbHeight)
+                )
+            }
+        }
+        panelStyle.foregroundPainter?.let { fg ->
+            clipPath(consolePath) {
+                fg.invoke(this, panelDrawCtx.copy(alpha = panelBottomAlpha * 0.85f))
+            }
         }
     }
 }

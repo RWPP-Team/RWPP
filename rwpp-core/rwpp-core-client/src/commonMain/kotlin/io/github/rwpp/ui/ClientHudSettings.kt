@@ -41,6 +41,12 @@ internal fun ClientHudSettings(settings: Settings) {
                 settings.hideOriginalCredits,
             ) { settings.hideOriginalCredits = it }
             AeroSettingToggle(
+                label = readI18n("rwpp.hud.editor.settings.creditsFlashEffect"),
+                defaultValue = settings.hudCreditsFlashEffect,
+                subLabel = readI18n("rwpp.hud.editor.settings.creditsFlashEffect.hint"),
+                onCheckedChange = { settings.hudCreditsFlashEffect = it },
+            )
+            AeroSettingToggle(
                 label = readI18n("rwpp.settings.enhancedReinforceTroops"),
                 defaultValue = settings.enhancedReinforceTroops,
                 subLabel = readI18n("rwpp.settings.enhancedReinforceTroops.hint"),
@@ -292,6 +298,14 @@ internal fun ClientHudSettings(settings: Settings) {
                 readI18n("rwpp.hud.editor.settings.chatTimestamp"),
                 settings.hudChatShowTimestamp
             ) { settings.hudChatShowTimestamp = it }
+        }
+        AeroSettingGroup("EVENTS") {
+            AeroSettingToggle(
+                label = readI18n("rwpp.hud.editor.settings.eventsLocked"),
+                defaultValue = settings.hudEventsLocked,
+                subLabel = readI18n("rwpp.hud.editor.settings.eventsLocked.hint"),
+                onCheckedChange = { settings.hudEventsLocked = it },
+            )
         }
 
     }

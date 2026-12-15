@@ -10,7 +10,9 @@
 package io.github.rwpp.ui
 
 import android.app.Activity
+import android.content.ComponentCallbacks2
 import android.content.Context
+import android.content.res.Configuration
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -252,6 +254,25 @@ class RwppUiFramework : UiFramework {
                 setContent { MainComposeContent(safeInsets = true) }
             }
             val restoreKeys = installVolumeKeyMapping(activity)
+            val appContext = activity.applicationContext
+            val memoryCallbacks = object : ComponentCallbacks2 {
+                override fun onTrimMemory(level: Int) {
+                    if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW || level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
+                        io.github.rwpp.mixin.android.AndroidMemoryOptimizer.trimCaches(
+                            aggressive = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                                level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
+                        )
+                    }
+                }
+
+                override fun onConfigurationChanged(newConfig: Configuration) = Unit
+
+                @Deprecated("Deprecated in Android API 34")
+                override fun onLowMemory() {
+                    io.github.rwpp.mixin.android.AndroidMemoryOptimizer.trimCaches(aggressive = true)
+                }
+            }
+            appContext.registerComponentCallbacks(memoryCallbacks)
             AndroidUiRuntime.install(
                 host,
                 surface,
@@ -279,6 +300,7 @@ class RwppUiFramework : UiFramework {
                 AndroidUiRuntime.openGameScreen()
             }
             val closeHandle = surface.onClose {
+                runCatching { appContext.unregisterComponentCallbacks(memoryCallbacks) }
                 gameScreenHandle.close()
                 io.github.rwpp.api.game.AndroidGameScreens.open = null
                 io.github.rwpp.api.game.AndroidGameScreens.close = null
@@ -291,6 +313,7 @@ class RwppUiFramework : UiFramework {
             try {
                 surface.attach(composeView)
             } catch (failure: Throwable) {
+                runCatching { appContext.unregisterComponentCallbacks(memoryCallbacks) }
                 closeHandle.close()
                 restoreKeys()
                 AndroidExtensionPageHost.uninstall(activity)

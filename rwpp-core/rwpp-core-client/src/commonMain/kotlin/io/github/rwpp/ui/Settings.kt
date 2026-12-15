@@ -35,6 +35,7 @@ import io.github.rwpp.logic.config.SettingsEditSession
 import io.github.rwpp.api.ui.platform.BackHandler
 import io.github.rwpp.api.ui.navigation.LocalScreenNavigator
 import io.github.rwpp.api.ui.navigation.Screen
+import io.github.rwpp.api.ui.navigation.SettingsSections
 import io.github.rwpp.sound.Sounds
 import io.github.rwpp.api.ui.core.WindowManager
 import io.github.rwpp.api.ui.theme.RwppThemeDefinition
@@ -82,6 +83,15 @@ class SettingsScreen(
         val originalTheme = remember { UI.selectedColorSchemeName }
         val originalBackground = remember { UI.backgroundImagePath }
         val originalLanguage = remember { Rwml.get().ui().messages().language() }
+        val extensionSections by SettingsSections.sections.collectAsState()
+        val capturedSections = remember { mutableSetOf<String>() }
+        LaunchedEffect(extensionSections) {
+            for (section in extensionSections) {
+                if (capturedSections.add(section.id)) {
+                    section.onCapture?.invoke()
+                }
+            }
+        }
 
         var backgroundImagePath by remember { mutableStateOf(settings.backgroundImagePath ?: "") }
         val originalBackgroundInput = remember { backgroundImagePath }
@@ -104,12 +114,20 @@ class SettingsScreen(
             UI.backgroundImagePath = originalBackground
             val messages = Rwml.get().ui().messages()
             if (messages.language() != originalLanguage) messages.language(originalLanguage)
+            for (section in extensionSections) {
+                runCatching { section.onDiscard?.invoke() }
+            }
         }
 
         fun saveAndReturn() {
             if (finished) return
             settings.backgroundImagePath = backgroundImagePath
-            runCatching { configIO.saveAllConfig() }.onSuccess {
+            runCatching {
+                configIO.saveAllConfig()
+                for (section in extensionSections) {
+                    section.onSave?.invoke()
+                }
+            }.onSuccess {
                 finished = true
                 showExitPrompt = false
                 UI.backgroundImagePath = backgroundImagePath
@@ -135,7 +153,8 @@ class SettingsScreen(
         fun requestReturn() {
             if (editSession.hasChanges() || backgroundImagePath != originalBackgroundInput ||
                 gameScreen.dataList.toList() != originalHudComponents ||
-                Rwml.get().ui().messages().language() != originalLanguage
+                Rwml.get().ui().messages().language() != originalLanguage ||
+                extensionSections.any { it.hasChanges?.invoke() == true }
             ) showExitPrompt = true
             else discardAndReturn()
         }
@@ -274,17 +293,6 @@ class SettingsScreen(
                                             onCheckedChange = { settings.removeDrawLimit = it })
                                         SettingsSwitchRW("showFps")
                                         GameVisualPreferences(settings)
-                                        AeroSettingToggle(
-                                            readI18n("rwpp.settings.enhancedWorldRendering"),
-                                            settings.enhancedWorldRendering,
-                                            onCheckedChange = { settings.enhancedWorldRendering = it })
-                                        if (appContext.isAndroid()) {
-                                            Text(
-                                                readI18n("rwpp.settings.experimentalOpenGlWarning"),
-                                                color = MaterialTheme.colorScheme.error,
-                                                style = MaterialTheme.typography.bodySmall,
-                                            )
-                                        }
                                         SettingsSwitchRW("showUnitWaypoints")
                                         SettingsSwitchRW("showHp", labelKey = "alwayUnitHealth")
                                         SettingsSwitchRW("showUnitIcons", labelKey = "unitIcons")
@@ -338,119 +346,11 @@ class SettingsScreen(
                                                 }
                                             )
                                         }
-                                        AeroSettingGroup(
-                                            title = "SCREEN-SPACE LIGHTING",
-                                            tag = "SSR / RT",
-                                        ) {
-                                            Text(
-                                                readI18n("rwpp.settings.enhancedWorldLightingHint"),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                style = MaterialTheme.typography.bodySmall,
-                                            )
-                                            AeroSettingToggle(
-                                                label = readI18n("rwpp.settings.waterWetGroundReflections"),
-                                                defaultValue = settings.worldScreenSpaceReflections,
-                                                subLabel = readI18n("rwpp.settings.worldImageReflectionsHint"),
-                                                onCheckedChange = { settings.worldScreenSpaceReflections = it },
-                                            )
-                                            AeroSettingToggle(
-                                                label = readI18n("rwpp.settings.screenSpaceRayTracing"),
-                                                defaultValue = settings.worldScreenSpaceRayTracing,
-                                                subLabel = readI18n("rwpp.settings.screenSpaceRayTracingHint"),
-                                                onCheckedChange = { settings.worldScreenSpaceRayTracing = it },
-                                            )
-                                            var rayTraceSteps by remember {
-                                                mutableIntStateOf(
-                                                    settings.worldRayTraceSteps.coerceIn(
-                                                        2,
-                                                        8
-                                                    )
-                                                )
+                                        val graphicsExtensionSections = extensionSections.filter { it.category == "graphics" }
+                                        for (section in graphicsExtensionSections) {
+                                            key(section.id) {
+                                                section.content()
                                             }
-                                            AeroSettingSlider(
-                                                label = readI18n("rwpp.settings.reflectionRaySteps"),
-                                                value = rayTraceSteps / 8f,
-                                                onValueChange = {
-                                                    rayTraceSteps = ((it * 4f).roundToInt() * 2).coerceIn(2, 8)
-                                                    settings.worldRayTraceSteps = rayTraceSteps
-                                                },
-                                                valueRange = 0.25f..1f,
-                                                valueFormat = { "${((it * 4f).roundToInt() * 2).coerceIn(2, 8)}" },
-                                            )
-                                            Text(
-                                                readI18n("rwpp.settings.worldLightingDescription"),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                style = MaterialTheme.typography.bodySmall,
-                                            )
-                                            AeroSettingToggle(
-                                                label = readI18n("rwpp.settings.groundWetSurfaceHighlights"),
-                                                defaultValue = settings.worldSurfaceHighlights,
-                                                subLabel = readI18n("rwpp.settings.originalSpriteShadingHint"),
-                                                onCheckedChange = { settings.worldSurfaceHighlights = it },
-                                            )
-                                            AeroSettingToggle(
-                                                label = readI18n("rwpp.settings.sceneHighlightBloom"),
-                                                defaultValue = settings.worldDynamicBloom,
-                                                onCheckedChange = { settings.worldDynamicBloom = it },
-                                            )
-                                            var wetStrength by remember {
-                                                mutableFloatStateOf(
-                                                    settings.worldWetGroundStrength.coerceIn(
-                                                        0f,
-                                                        2f
-                                                    )
-                                                )
-                                            }
-                                            AeroSettingSlider(
-                                                label = readI18n("rwpp.settings.wetGroundReflectionStrength"),
-                                                value = wetStrength,
-                                                onValueChange = {
-                                                    wetStrength =
-                                                        it.coerceIn(0f, 2f); settings.worldWetGroundStrength =
-                                                    wetStrength
-                                                },
-                                                valueRange = 0f..2f,
-                                                valueFormat = { "${(it * 100f).roundToInt()}%" },
-                                            )
-                                            var lightingStrength by remember {
-                                                mutableFloatStateOf(
-                                                    settings.worldLightingStrength.coerceIn(
-                                                        0f,
-                                                        3f
-                                                    )
-                                                )
-                                            }
-                                            var waveStrength by remember {
-                                                mutableFloatStateOf(
-                                                    settings.worldWaterWaveStrength.coerceIn(
-                                                        0f,
-                                                        1.5f
-                                                    )
-                                                )
-                                            }
-                                            AeroSettingSlider(
-                                                label = readI18n("rwpp.settings.waterWaveStrength"),
-                                                value = waveStrength,
-                                                onValueChange = {
-                                                    waveStrength = it.coerceIn(0f, 1.5f)
-                                                    settings.worldWaterWaveStrength = waveStrength
-                                                },
-                                                valueRange = 0f..1.5f,
-                                                valueFormat = { "${(it * 100f).roundToInt()}%" },
-                                            )
-                                            AeroSettingSlider(
-                                                label = readI18n("rwpp.settings.sunlightHighlightIntensity"),
-                                                value = lightingStrength,
-                                                onValueChange = {
-                                                    lightingStrength = it.coerceIn(0f, 3f)
-                                                    settings.worldLightingStrength = lightingStrength
-                                                },
-                                                valueRange = 0f..3f,
-                                                valueFormat = { "${(it * 100f).roundToInt()}%" },
-                                            )
-                                        }
-                                        if (appContext.isDesktop()) {
-                                            CommunityDlss5Settings(settings)
                                         }
                                     }
 

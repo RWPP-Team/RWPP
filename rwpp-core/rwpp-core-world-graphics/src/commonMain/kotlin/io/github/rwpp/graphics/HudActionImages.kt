@@ -91,6 +91,13 @@ object ActionImages {
     private val visiblePending = LinkedHashMap<HudIconKey, HudIconRequest>()
     private var generation = 0L
 
+    /** Keep Android's HUD icon cache compact (~3.5 MB max) so large mods have ample Java heap. */
+    private val maxCachedImages: Int
+        get() = if (runCatching { com.corrodinggames.rts.gameFramework.GameEngine.isDesktopVersion() }.getOrDefault(true)) 256 else 96
+
+    private val maxPendingRequests: Int
+        get() = if (runCatching { com.corrodinggames.rts.gameFramework.GameEngine.isDesktopVersion() }.getOrDefault(true)) 256 else 128
+
     @JvmOverloads
     fun load(action: SpecialAction, target: GameUnit, visible: Boolean = false): ImageBitmap? =
         request(action.hudIconRequest(target), visible)
@@ -113,7 +120,8 @@ object ActionImages {
                 visiblePending.putIfAbsent(key, request)
             } else if (key !in visiblePending) pending.putIfAbsent(key, request)
         }
-        while (pending.size + visiblePending.size > 512) {
+        val pendingCap = maxPendingRequests
+        while (pending.size + visiblePending.size > pendingCap) {
             if (pending.isNotEmpty()) pending.remove(pending.keys.first())
             else visiblePending.remove(visiblePending.keys.first())
         }
@@ -145,8 +153,17 @@ object ActionImages {
                 // inputs, never a timer/frame retry. Native version changes produce a new recipe.
                 inFlight.remove(request.key)
                 images[request.key] = image
-                while (images.size > 512) images.remove(images.keys.first())
+                val cacheCap = maxCachedImages
+                while (images.size > cacheCap) images.remove(images.keys.first())
             }
+        }
+    }
+
+    fun trimTo(limit: Int) = synchronized(lock) {
+        val target = limit.coerceAtLeast(0)
+        while (images.size > target) images.remove(images.keys.first())
+        if (target == 0) {
+            pending.clear()
         }
     }
 

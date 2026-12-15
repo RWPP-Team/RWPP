@@ -10,19 +10,29 @@ package io.github.rwpp.graphics
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import com.corrodinggames.rts.game.Team
+import com.corrodinggames.rts.game.map.Map as NativeMap
+import com.corrodinggames.rts.game.units.OrderableUnit
 import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.render.BitmapOrTexture
+import com.corrodinggames.rts.gameFramework.render.CanvasLike
 import com.corrodinggames.rts.gameFramework.render.GraphicsEngine
+import com.corrodinggames.rts.gameFramework.utility.GameObjectList
+import io.github.rwpp.AppContext
+import io.github.rwpp.api.extension.ConnectedWorldSlice
+import io.github.rwpp.api.extension.WorldGraphicsBridge
+import io.github.rwpp.api.extension.WorldGraphicsHost
 import io.github.rwpp.appKoin
 import io.github.rwpp.config.Settings
+import io.github.rwpp.game.camera.ConnectedMapDraw
+import io.github.rwpp.game.replay.aeroPresentationTeam
+import io.github.rwpp.logic.GameVisualSettings
 
-internal expect fun drawNativeWorld(engine: Any, canvas: Any?, frameDelta: Float)
-internal expect fun drawNativeMap(map: com.corrodinggames.rts.game.map.Map, frameDelta: Float)
 internal expect fun clipNativeConnectedWorld(graphics: GraphicsEngine, bounds: RectF)
 
 internal object WorldTextureFrame {
     private val filtered = ThreadLocal.withInitial { false }
-    fun isFiltered(): Boolean = filtered.get()
+    fun isFiltered(): Boolean = filtered.get() == true
     fun <T> draw(smooth: Boolean, block: () -> T): T {
         val previous = filtered.get()
         filtered.set(smooth)
@@ -34,15 +44,55 @@ internal object WorldTextureFrame {
     }
 }
 
-
 internal data class WorldRenderFlagState(
     val extraShadows: Boolean,
     val fancyWater: Boolean,
     val clouds: Boolean,
-    val antiAlias: Boolean
+    val antiAlias: Boolean,
 )
 
-/** Shared lifetime logic is used by both native renderers; platform hooks provide field access. */
+private object ClientWorldGraphicsHost : WorldGraphicsHost {
+    override fun presentationTeam(engine: GameEngine): Team? = aeroPresentationTeam(engine)
+
+    override fun drawUnitShadowsEnabled(): Boolean = GameVisualSettings.get()?.drawUnitShadows != false
+
+    override fun visibleObjects(engine: GameEngine): GameObjectList =
+        (engine as NativeWorldAccess).rwppVisibleObjects()
+
+    override fun drawNativeWorld(engine: GameEngine, canvas: CanvasLike?, frameDelta: Float) =
+        invokeNativeWorld(engine, canvas, frameDelta)
+
+    override fun clipConnectedWorld(graphics: GraphicsEngine, bounds: RectF) =
+        clipNativeConnectedWorld(graphics, bounds)
+
+    override fun currentConnectedMapSlice(): ConnectedWorldSlice? {
+        val slice = ConnectedMapDraw.currentSlice ?: return null
+        return ConnectedWorldSlice(
+            left = slice.left,
+            top = slice.top,
+            right = slice.right,
+            bottom = slice.bottom,
+            width = slice.width,
+            height = slice.height,
+            index = ConnectedMapDraw.sliceIndex,
+        )
+    }
+
+    override fun copyNativePaint(target: Paint, source: Paint) =
+        io.github.rwpp.graphics.copyNativePaint(target, source)
+
+    override fun enableNativePaintFiltering(paint: Paint) =
+        io.github.rwpp.graphics.enableNativePaintFiltering(paint)
+
+    override fun <T> withFilteredPaint(original: Paint?, configure: (Paint) -> Unit, block: (Paint) -> T): T =
+        WorldFilteredPaints.draw(original, configure = configure, block = block)
+
+    override fun isDesktopPlatform(): Boolean = runCatching { appKoin.get<AppContext>().isDesktop() }.getOrDefault(false)
+
+    override fun isAndroidPlatform(): Boolean = runCatching { appKoin.get<AppContext>().isAndroid() }.getOrDefault(false)
+}
+
+/** Shared lifetime logic for native world draws; delegates optional lighting/HD hooks to [WorldGraphicsBridge]. */
 internal object WorldGraphicsEnhancements {
     @Volatile
     private var cachedSettings: Settings? = null
@@ -51,32 +101,24 @@ internal object WorldGraphicsEnhancements {
         cachedSettings ?: appKoin.get<Settings>().also { cachedSettings = it }
     }
 
-    internal fun isEnhancedWorldRenderingEnabled(): Boolean = settings().enhancedWorldRendering
-    internal fun isScreenSpaceReflectionsEnabled(): Boolean = settings().worldScreenSpaceReflections
-    internal fun isScreenSpaceRayTracingEnabled(): Boolean = settings().worldScreenSpaceRayTracing
-    internal fun screenSpaceRayTraceSteps(): Int = settings().worldRayTraceSteps.coerceIn(2, 8)
-    internal fun worldLightingStrength(): Float = settings().worldLightingStrength.coerceIn(0f, 3f)
-    internal fun waterWaveStrength(): Float = settings().worldWaterWaveStrength.coerceIn(0f, 1.5f)
-    internal fun surfaceHighlightsEnabled(): Boolean = settings().worldSurfaceHighlights
-    internal fun dynamicBloomEnabled(): Boolean = settings().worldDynamicBloom
-    internal fun wetGroundStrength(): Float = settings().worldWetGroundStrength.coerceIn(0f, 2f)
+    internal fun installBridgeHost() {
+        WorldGraphicsBridge.host = ClientWorldGraphicsHost
+    }
 
     internal fun <T> withWorldQualityFlags(
         enhanced: Boolean,
         smoothTextures: Boolean,
         read: () -> WorldRenderFlagState,
         write: (WorldRenderFlagState) -> Unit,
-        draw: () -> T
+        draw: () -> T,
     ): T {
         if (!enhanced && !smoothTextures) return draw()
         val original = read()
         val quality = original.copy(
             extraShadows = original.extraShadows || enhanced,
             fancyWater = original.fancyWater || enhanced,
-            // Clouds use the game's wrapped-tile renderer, which has a fixed 2,000-tile
-            // failsafe. Enhanced lighting should not silently turn this separate option on.
             clouds = original.clouds,
-            antiAlias = original.antiAlias || enhanced || smoothTextures
+            antiAlias = original.antiAlias || enhanced || smoothTextures,
         )
         return try {
             write(quality)
@@ -90,7 +132,7 @@ internal object WorldGraphicsEnhancements {
         engine: GameEngine,
         enhanced: Boolean,
         smoothTextures: Boolean,
-        draw: () -> T
+        draw: () -> T,
     ): T {
         val nativeSettings = engine.settings
         return withWorldQualityFlags(
@@ -101,7 +143,7 @@ internal object WorldGraphicsEnhancements {
                     extraShadows = nativeSettings.renderExtraShadows,
                     fancyWater = nativeSettings.renderFancyWater,
                     clouds = nativeSettings.renderClouds,
-                    antiAlias = nativeSettings.renderAntiAlias
+                    antiAlias = nativeSettings.renderAntiAlias,
                 )
             },
             write = { flags ->
@@ -110,7 +152,7 @@ internal object WorldGraphicsEnhancements {
                 nativeSettings.renderClouds = flags.clouds
                 nativeSettings.renderAntiAlias = flags.antiAlias
             },
-            draw = draw
+            draw = draw,
         )
     }
 
@@ -118,23 +160,43 @@ internal object WorldGraphicsEnhancements {
         if (enabled) WorldFilteredPaints.draw(paint, block = draw) else draw(paint)
 
     internal fun withEnhancedWorldDraw(engine: Any, canvas: Any?, frameDelta: Float) {
+        if (WorldGraphicsBridge.host == null) installBridgeHost()
         val gameEngine = engine as GameEngine
         val currentSettings = settings()
-        withNativeWorldQuality(gameEngine, currentSettings.enhancedWorldRendering, currentSettings.smoothGameTextures) {
+        val hook = WorldGraphicsBridge.renderHook
+        val enhanced = hook?.isEnhancedWorldRenderingEnabled() == true
+        withNativeWorldQuality(gameEngine, enhanced, currentSettings.smoothGameTextures) {
             WorldTextureFrame.draw(currentSettings.smoothGameTextures) {
-                drawNativeWorld(engine, canvas, frameDelta)
+                if (hook != null) {
+                    hook.drawWorld(gameEngine, canvas, frameDelta) {
+                        invokeNativeWorld(engine, canvas, frameDelta)
+                    }
+                } else {
+                    invokeNativeWorld(engine, canvas, frameDelta)
+                }
             }
         }
     }
+
+    internal fun drawNativeMap(map: NativeMap, frameDelta: Float) {
+        val hook = WorldGraphicsBridge.renderHook
+        if (hook != null) {
+            hook.drawMap(map, frameDelta) { map.drawMap(frameDelta) }
+        } else {
+            map.drawMap(frameDelta)
+        }
+    }
+
+    internal fun replacesNativeProjectedShadow(unit: OrderableUnit): Boolean =
+        WorldGraphicsBridge.renderHook?.replacesNativeProjectedShadow(unit) == true
 
     internal fun drawFilteredMapTile(
         graphics: GraphicsEngine,
         texture: BitmapOrTexture,
         source: Rect,
         destination: RectF,
-        paint: Paint
+        paint: Paint,
     ) {
-        // CanvasDirect applies the filter once at the final bitmap call, including cached tiles.
         if (!settings().smoothGameTextures || WorldTextureFrame.isFiltered() &&
             graphics.currentCanvas is com.corrodinggames.rts.gameFramework.render.CanvasDirect
         ) {
