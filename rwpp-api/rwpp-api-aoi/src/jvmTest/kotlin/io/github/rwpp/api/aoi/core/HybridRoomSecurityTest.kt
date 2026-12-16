@@ -260,6 +260,63 @@ class HybridRoomSecurityTest {
         assertEquals(listOf(1L, 30L), nativeTicks)
     }
 
+    @Test
+    fun `reverse move command round-trips wire and group codecs and executes with full authority checks`() {
+        val engine = TestEngine()
+        val room = HybridRoom(engine)
+        val units = room.join(1, 1).upserts
+        val own = units.single { it.ownerTeam == 1 }.handle
+        val enemy = units.single { it.ownerTeam == 2 }.handle
+
+        val reverse = ClientCommand(
+            sequence = 0,
+            executeTick = 2,
+            kind = CommandKind.REVERSE_MOVE,
+            unitHandles = listOf(own),
+            x = 120f,
+            y = 240f,
+            queued = true,
+            cancelDuplicate = true,
+        )
+        val decodedClient = WireCodec.decodeClient(WireCodec.encodeCommand(reverse))
+        assertEquals(ClientMessage.Command(reverse), decodedClient)
+
+        val groupTick = GroupTick(
+            tick = 2,
+            timeMillis = 200,
+            randomSeed = 7,
+            commands = listOf(
+                GroupCommand(
+                    playerId = 1,
+                    sequence = 0,
+                    team = 1,
+                    unitIds = listOf(10L),
+                    kind = CommandKind.REVERSE_MOVE,
+                    x = 120f,
+                    y = 240f,
+                    queued = true,
+                    cancelDuplicate = true,
+                ),
+            ),
+        )
+        val assembler = GroupTickAssembler()
+        val decodedGroup = GroupProtocol.encode(groupTick).mapNotNull(assembler::accept).single()
+        assertEquals(groupTick, decodedGroup)
+
+        assertTrue(room.submit(1, reverse))
+        assertFalse(room.submit(1, reverse.copy(sequence = 1, targetHandle = enemy)))
+        assertFalse(room.submit(1, reverse.copy(sequence = 1, actionId = "forged")))
+        assertTrue(room.submit(1, reverse.copy(sequence = 1, unitHandles = listOf(enemy))))
+        room.advance()
+        val receipts = room.advance().single().receipts
+        assertEquals(listOf(CommandReceipt(0, true), CommandReceipt(1, false)), receipts)
+        assertEquals(1, engine.commands.size)
+        assertEquals(CommandKind.REVERSE_MOVE, engine.commands.single().kind)
+        assertEquals(120f, engine.commands.single().x)
+        assertEquals(240f, engine.commands.single().y)
+        assertTrue(engine.commands.single().queued)
+    }
+
     private fun move(sequence: Long, handle: Int) =
         ClientCommand(sequence, 2, CommandKind.MOVE, listOf(handle), 10f, 10f)
 

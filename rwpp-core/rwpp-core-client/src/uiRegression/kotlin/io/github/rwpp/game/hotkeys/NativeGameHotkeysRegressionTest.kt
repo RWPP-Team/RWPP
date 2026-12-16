@@ -58,7 +58,8 @@ class NativeGameHotkeysRegressionTest {
                 "rwpp low health",
                 "rwpp auto load",
                 "rwpp building planning",
-                "rwpp reclaim selection"
+                "rwpp reclaim selection",
+                "rwpp reverse move"
             )) {
                 io.github.rwpp.logic.hotkeys.hotkeyActionLabel(action, translate)
             }
@@ -82,6 +83,7 @@ class NativeGameHotkeysRegressionTest {
             "rwpp_building_planning" to "ALT+B",
             "rwpp_reclaim_selection" to "ALT+R",
             "rwpp_hold_fire" to "ALT+F",
+            "rwpp_reverse_move" to "F",
         )
         tacticalDefaults.forEach { (key, binding) ->
             val button = buttons.single { it.settingsKey == key }

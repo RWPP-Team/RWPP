@@ -7,6 +7,8 @@
 
 package io.github.rwpp.game.nativeaccess
 
+import java.util.concurrent.ConcurrentLinkedQueue
+
 /** Setter for the frame accumulator that bounds the native replay update loop. */
 internal interface NativeReplaySeekAccess {
     fun rwppPendingGameStepTime(value: Float)
@@ -14,4 +16,10 @@ internal interface NativeReplaySeekAccess {
 
 internal interface NativeReplayFileNameAccess {
     fun rwppReplayFileName(): String?
+}
+
+internal interface NativeReplayWriterAccess {
+    fun rwppPendingCommands(): ConcurrentLinkedQueue<*>?
+    fun rwppWriterRunning(): Boolean
+    fun rwppWriterStopped(): Boolean
 }

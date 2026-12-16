@@ -797,7 +797,7 @@ class RwGameAdapter(
             units.add(unit)
         }
         return when (command.kind) {
-            CommandKind.MOVE, CommandKind.ATTACK_MOVE, CommandKind.PATROL -> withinMap(command.x, command.y)
+            CommandKind.MOVE, CommandKind.REVERSE_MOVE, CommandKind.ATTACK_MOVE, CommandKind.PATROL -> withinMap(command.x, command.y)
 
             CommandKind.ATTACK -> {
                 val targetId = command.targetId ?: return false
@@ -895,7 +895,7 @@ class RwGameAdapter(
         } else {
             null
         }
-        if (command.kind == CommandKind.MOVE) {
+        if (command.kind == CommandKind.MOVE || command.kind == CommandKind.REVERSE_MOVE) {
             require(command.x.isFinite() && command.y.isFinite())
             require(
                 command.x >= 0 && command.y >= 0 &&

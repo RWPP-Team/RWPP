@@ -119,6 +119,7 @@ internal object WorldCombatVfxSprites {
             val pixels = cachedPixels ?: generateAtlasPixels().also { cachedPixels = it }
             runCatching { graphics.flushBitmap() }
             val texture = graphics.createImageImpl(ATLAS_WIDTH, ATLAS_HEIGHT, true)
+            texture.hasTransparency = true
             texture.ensurePixelData()
             for (y in 0 until ATLAS_HEIGHT) {
                 val row = y * ATLAS_WIDTH
@@ -131,8 +132,13 @@ internal object WorldCombatVfxSprites {
             cachedGraphics = graphics
             cachedTexture = texture
             texture
-        }.onFailure {
+        }.onFailure { err ->
             failed = true
+            runCatching {
+                com.corrodinggames.rts.gameFramework.GameEngine.logWarning(
+                    "RWPP combat VFX atlas init failed: ${err.message}",
+                )
+            }
         }.getOrNull()
     }
 

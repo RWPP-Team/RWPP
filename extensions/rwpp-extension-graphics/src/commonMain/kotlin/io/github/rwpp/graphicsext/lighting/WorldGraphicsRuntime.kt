@@ -53,6 +53,20 @@ internal expect fun enableCrispMipmapsForTexture(
     preserveSilhouette: Boolean = true,
 )
 internal expect fun trimWorldGraphicsBackendMemory(aggressive: Boolean)
+internal expect fun isPaintAlreadySmooth(paint: Paint): Boolean
+internal expect fun drawAndroidWrappedFastPath(
+    graphics: GraphicsEngine,
+    texture: BitmapOrTexture,
+    left: Float,
+    top: Float,
+    right: Float,
+    bottom: Float,
+    paint: Paint?,
+    offsetX: Float,
+    offsetY: Float,
+    spacingX: Int,
+    spacingY: Int,
+): Boolean
 
 internal object WorldGraphicsEnhancements {
     internal fun isEnhancedWorldRenderingEnabled(): Boolean = GraphicsExtensionSettings.enhancedWorldRendering

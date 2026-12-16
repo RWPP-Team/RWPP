@@ -15,20 +15,28 @@ import android.graphics.RectF
 import com.corrodinggames.rts.gameFramework.render.BitmapOrTexture
 import com.corrodinggames.rts.gameFramework.render.GraphicsEngine
 import com.corrodinggames.rts.gameFramework.utility.AssetInputStream
+import io.github.rwpp.graphicsext.lighting.drawAndroidWrappedFastPath
 import io.github.rwpp.graphicsext.textures.WorldHdTextures
 import kim.der.relaycn.asm.api.annotation.AsmInject
 import kim.der.relaycn.asm.api.annotation.AsmMixin
 import kim.der.relaycn.asm.api.annotation.CallbackInfo
 import kim.der.relaycn.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.ModifyReturnValue
 import kim.der.relaycn.asm.api.annotation.Operation
 import kim.der.relaycn.asm.api.annotation.WrapMethod
 import java.io.InputStream
 
 /**
- * Registers vanilla drawables / asset textures and performs draw-time HD sprite substitution
- * for Android's GraphicsEngineAndroid across all canvas backends (CanvasDirect, CanvasDirectGL,
- * CanvasRecorder). Keeps GraphicsEngineAndroid out of all method/lambda descriptors to avoid
- * recursive defineClass LinkageError during mixin validation.
+ * Registers vanilla drawables / asset textures, accelerates Android tiled/wrapped draws via GPU
+ * `BitmapShader(REPEAT)` + `1x1` dummy-tile fast-skip (eliminating 4,000/frame `tileImage hit limit`
+ * CPU loops from `water_layer1`/`water_layer2`), and performs draw-time HD sprite substitution for
+ * `GraphicsEngineAndroid`.
+ *
+ * Uses `@WrapMethod` on `loadImage(IZ)` so `registerVanillaDrawable` always observes the original
+ * game `com.corrodinggames.rts.R.drawable.*` ID before RWML's `GraphicsEngineAndroidMixin` remaps
+ * `resId` for host APK resources, and `@ModifyReturnValue` on `loadImageFromStream` so it composes
+ * cleanly in any registration order with RWPP's `AndroidBitmapDecodeOomMixin` (`@WrapOperation`).
+ * Keeps `GraphicsEngineAndroid` out of all descriptors.
  */
 @AsmMixin("com/corrodinggames/rts/gameFramework/render/GraphicsEngineAndroid")
 object WorldHdTextureAndroidMixin {
@@ -46,21 +54,22 @@ object WorldHdTextureAndroidMixin {
         WorldHdTextures.registerVanillaDrawable(resId, it)
     }
 
-    @WrapMethod(
+    @ModifyReturnValue(
         method = "loadImageFromStream(Ljava/io/InputStream;Z)Lcom/corrodinggames/rts/gameFramework/render/BitmapOrTexture;",
         require = 1,
     )
     fun registerHdAsset(
+        result: BitmapOrTexture?,
         stream: InputStream?,
         hasAlpha: Boolean,
-        original: Operation<BitmapOrTexture?>,
     ): BitmapOrTexture? {
-        val assetPath = (stream as? AssetInputStream)?.getPath()
-        return original.call(stream, hasAlpha)?.also { loaded ->
+        if (result != null) {
+            val assetPath = (stream as? AssetInputStream)?.getPath()
             if (!assetPath.isNullOrBlank()) {
-                WorldHdTextures.onAssetTextureLoaded(assetPath, loaded)
+                WorldHdTextures.onAssetTextureLoaded(assetPath, result)
             }
         }
+        return result
     }
 
     private inline fun replace(
@@ -77,6 +86,76 @@ object WorldHdTextureAndroidMixin {
             replacing.set(false)
         }
         if (handled) callback.cancel()
+    }
+
+    @AsmInject(
+        method = "drawImageTiled(Lcom/corrodinggames/rts/gameFramework/render/BitmapOrTexture;Landroid/graphics/Rect;Landroid/graphics/Paint;IIII)V",
+        target = InjectionPoint.HEAD,
+        cancellable = true,
+        require = 1,
+    )
+    fun tiled(
+        callback: CallbackInfo,
+        self: Any,
+        texture: BitmapOrTexture,
+        destination: Rect,
+        paint: Paint?,
+        offsetX: Int,
+        offsetY: Int,
+        spacingX: Int,
+        spacingY: Int,
+    ) {
+        if (drawAndroidWrappedFastPath(
+                self as GraphicsEngine,
+                texture,
+                destination.left.toFloat(),
+                destination.top.toFloat(),
+                destination.right.toFloat(),
+                destination.bottom.toFloat(),
+                paint,
+                offsetX.toFloat(),
+                offsetY.toFloat(),
+                spacingX,
+                spacingY,
+            )
+        ) {
+            callback.cancel()
+        }
+    }
+
+    @AsmInject(
+        method = "drawImageWrapped(Lcom/corrodinggames/rts/gameFramework/render/BitmapOrTexture;Landroid/graphics/RectF;Landroid/graphics/Paint;FFII)V",
+        target = InjectionPoint.HEAD,
+        cancellable = true,
+        require = 1,
+    )
+    fun wrapped(
+        callback: CallbackInfo,
+        self: Any,
+        texture: BitmapOrTexture,
+        destination: RectF,
+        paint: Paint?,
+        offsetX: Float,
+        offsetY: Float,
+        spacingX: Int,
+        spacingY: Int,
+    ) {
+        if (drawAndroidWrappedFastPath(
+                self as GraphicsEngine,
+                texture,
+                destination.left,
+                destination.top,
+                destination.right,
+                destination.bottom,
+                paint,
+                offsetX,
+                offsetY,
+                spacingX,
+                spacingY,
+            )
+        ) {
+            callback.cancel()
+        }
     }
 
     @AsmInject(
@@ -128,5 +207,22 @@ object WorldHdTextureAndroidMixin {
         paint: Paint?,
     ) {
         replace(callback, self) { g -> WorldHdTextures.drawRectF(g, texture, source, destination, paint) }
+    }
+
+    @AsmInject(
+        method = "drawImageSoftware(Lcom/corrodinggames/rts/gameFramework/render/BitmapOrTexture;Landroid/graphics/Rect;Landroid/graphics/Rect;Landroid/graphics/Paint;)V",
+        target = InjectionPoint.HEAD,
+        cancellable = true,
+        require = 1,
+    )
+    fun software(
+        callback: CallbackInfo,
+        self: Any,
+        texture: BitmapOrTexture,
+        source: Rect,
+        destination: Rect,
+        paint: Paint?,
+    ) {
+        replace(callback, self) { g -> WorldHdTextures.drawSoftware(g, texture, source, destination, paint) }
     }
 }

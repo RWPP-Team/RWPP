@@ -1,0 +1,31 @@
+RWPP World Soundscape & Expanded RTS SFX Attribution
+
+1. OpenHV (https://github.com/OpenHV/OpenHV)
+   - CC0 1.0:
+     * weapon_plasma_burst.ogg (plasma_machine_gun.ogg)
+     * ability_blink.ogg (Quedicemipez__teleportation.ogg)
+     * unit_weld_1.ogg (weld1.ogg)
+     * unit_weld_2.ogg (weld2.ogg)
+   - CC-BY 3.0:
+     * weapon_torpedo.ogg (torpedo_murraysortz.ogg by MurraySortz)
+   - CC-BY 4.0:
+     * weapon_plasma_cannon.ogg (pulsegun_silverillusionist.ogg by SilverIllusionist)
+     * weapon_flamethrower.ogg (flame_newlocknew.ogg by Newlocknew)
+     * weapon_laser_defense.ogg (laserblaster_newlocknew.ogg by Newlocknew)
+     * combat_water_splash.ogg (big-water-splash1_cgeffex.ogg by CGEffex)
+     * move_naval_wake.ogg (small-water-splash2_siliconesound.ogg by SiliconeSound)
+
+2. Warzone 2100 (https://github.com/Warzone2100/warzone2100, GPL-2.0-or-later / CC0)
+   * weapon_aa_beam.ogg (weapons/bemlsr.ogg)
+   * weapon_bomb_drop.ogg (weapons/hwtzflgt.ogg)
+   * combat_shield_hit.ogg (misc/shield-hit.ogg)
+   * move_tank_tread.ogg (vehicle/tread.ogg)
+   * move_mech_step.ogg (vehicle/cyber-move.ogg)
+   * move_heavy_mech.ogg (vehicle/con-move.ogg)
+   * move_hover_glide.ogg (vehicle/hovmove.ogg)
+   * move_jet_flight.ogg (vehicle/vtol-move.ogg)
+   * move_rotor_hover.ogg (vehicle/thover.ogg)
+   * bldg_extractor.ogg (building/oilpump.ogg)
+   * bldg_power_hum.ogg (building/powerhum.ogg)
+   * bldg_factory_steam.ogg (building/steam.ogg)
+   * bldg_radar_ecm.ogg (building/ecmtower.ogg)

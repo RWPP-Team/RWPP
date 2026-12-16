@@ -39,10 +39,10 @@ object WorldPostSamplerLogMixin {
             target = "com/corrodinggames/rts/gameFramework/render/PaintGLShader.logShader(Ljava/lang/String;)V"
         ), require = 1
     )
-    fun samplerLog(shader: PaintGLShader, message: String) {
+    fun samplerLog(shader: Any, message: String) {
         // Filter at the native uploader call site: shader subclasses and early-loaded native
         // shader instances also pass through it. Keep errors and missing-uniform diagnostics.
-        if (!message.startsWith("Updating texture to:")) shader.logShader(message)
+        if (!message.startsWith("Updating texture to:")) (shader as PaintGLShader).logShader(message)
     }
 }
 
@@ -57,10 +57,11 @@ object WorldDisplacementSamplerMixin {
         target = InjectionPoint.HEAD,
         require = 1
     )
-    fun refreshScreenBaseSampler(callback: CallbackInfo, self: Any, shader: PaintGLShader) {
+    fun refreshScreenBaseSampler(callback: CallbackInfo, self: Any, shader: Any) {
         // The native uploader only binds dirty textures. Unit 1 is context state: terrain,
         // material and effect passes can replace its binding while screenBase itself stays the same.
-        for (value in shader.values) {
+        val nativeShader = shader as PaintGLShader
+        for (value in nativeShader.values) {
             if (value.shaderName == "screenBase" && value.texture != null && !value.textureSizeUniform) {
                 value.dirty = true
                 break
@@ -73,14 +74,15 @@ object WorldDisplacementSamplerMixin {
         target = InjectionPoint.RETURN,
         require = 1
     )
-    fun bindSamplers(callback: CallbackInfo, self: Any, shader: PaintGLShader) {
-        if ((shader.fragmentSource !== WorldPostShaderSources.DESKTOP_DISPLACEMENT_FRAGMENT_SHADER &&
-                shader.fragmentSource !== WorldPostShaderSources.DISPLACEMENT_FRAGMENT_SHADER) ||
-            shader.errorState != 0 || shader.programId == 0
+    fun bindSamplers(callback: CallbackInfo, self: Any, shader: Any) {
+        val nativeShader = shader as PaintGLShader
+        if ((nativeShader.fragmentSource !== WorldPostShaderSources.DESKTOP_DISPLACEMENT_FRAGMENT_SHADER &&
+                nativeShader.fragmentSource !== WorldPostShaderSources.DISPLACEMENT_FRAGMENT_SHADER) ||
+            nativeShader.errorState != 0 || nativeShader.programId == 0
         ) return
         var unit = 1
         try {
-            for (value in shader.values) {
+            for (value in nativeShader.values) {
                 val texture = value.texture ?: continue
                 if (value.textureSizeUniform) continue
                 val loaded: Any = texture.loadedImage

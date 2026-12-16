@@ -1,0 +1,3 @@
+OpenHV RTS Sound Effects Pack
+Source: https://github.com/OpenHV/OpenHV (referenced via openhv.rwres)
+License: GPL-3.0 / CC-BY-SA (see OpenHV upstream repository for individual audio author credits)

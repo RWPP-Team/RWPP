@@ -24,25 +24,25 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.corrodinggames.rts.gameFramework.InputControllerButton
-import io.github.rwpp.api.coroutines.GameMainDispatcher
-import io.github.rwpp.api.coroutines.GameScope
 import io.github.rwpp.api.i18n.readI18n
 import io.github.rwpp.config.Settings
 import io.github.rwpp.game.hotkeys.NativeGameHotkeys
+import io.github.rwpp.logic.hotkeys.HotkeyConflictReport
 import io.github.rwpp.logic.hotkeys.hotkeyActionLabel
-import io.github.rwpp.api.ui.aero.AeroSciFiTheme
+import io.github.rwpp.api.ui.aero.AeroButton
 import io.github.rwpp.api.ui.aero.AeroSettingGroup
 import io.github.rwpp.api.ui.aero.AeroTextField
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import io.github.rwpp.api.ui.theme.LocalRwppThemeStyle
 
 private val captureKeys: Map<Key, String> = buildMap {
     listOf(
@@ -88,28 +88,98 @@ internal fun capturedHotkey(key: Key, ctrl: Boolean, shift: Boolean, alt: Boolea
 }
 
 @Composable
-internal fun HotkeySettings(settings: Settings) {
-    var buttons by remember { mutableStateOf(emptyList<InputControllerButton>()) }
-    LaunchedEffect(Unit) {
-        buttons = withContext(GameMainDispatcher) {
-            NativeGameHotkeys.buttons().also { NativeGameHotkeys.apply(settings) }
-        }
-    }
+internal fun HotkeySettings(
+    settings: Settings,
+    buttons: List<InputControllerButton>,
+    slotsByAction: Map<String, List<String>>,
+    conflictReport: HotkeyConflictReport,
+    onHotkeysChanged: () -> Unit,
+) {
     MouseControlPreferences(settings)
     var search by remember { mutableStateOf("") }
-    var bindingsRevision by remember { mutableIntStateOf(0) }
+    var showConflictsOnly by remember { mutableStateOf(false) }
+    LaunchedEffect(conflictReport.hasConflicts) {
+        if (!conflictReport.hasConflicts) showConflictsOnly = false
+    }
+    val buttonByKey = remember(buttons) { buttons.associateBy { it.settingsKey } }
+    val errorColor = MaterialTheme.colorScheme.error
+    val controlShape = LocalRwppThemeStyle.current.shapes.control
+
     AeroSettingGroup("HOTKEYS", "KEYBOARD") {
         Text(
             readI18n("rwpp.hotkeys.hint"),
             color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp
         )
+        if (conflictReport.hasConflicts) {
+            val binding1Label = readI18n("rwpp.hotkeys.binding1")
+            val binding2Label = readI18n("rwpp.hotkeys.binding2")
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(controlShape)
+                    .background(errorColor.copy(alpha = 0.08f))
+                    .border(1.5.dp, errorColor, controlShape)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = readI18n("rwpp.hotkeys.conflictTitle", conflictReport.conflictCount),
+                        color = errorColor,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    AeroButton(
+                        text = readI18n(
+                            if (showConflictsOnly) "rwpp.hotkeys.showAll" else "rwpp.hotkeys.conflictOnly"
+                        ),
+                        onClick = { showConflictsOnly = !showConflictsOnly },
+                        isDanger = true,
+                        modifier = Modifier.width(136.dp),
+                    )
+                }
+                conflictReport.groups.take(5).forEach { group ->
+                    val actionsSummary = group.slots.groupBy { it.actionKey }.entries.joinToString(" / ") { (actionKey, slots) ->
+                        val name = buttonByKey[actionKey]?.let { hotkeyActionLabel(it.displayName) } ?: actionKey
+                        if (slots.size > 1) {
+                            val slotNames = slots.joinToString(" / ") { slot ->
+                                if (slot.slot == 0) binding1Label else binding2Label
+                            }
+                            "$name ($slotNames)"
+                        } else {
+                            name
+                        }
+                    }
+                    Text(
+                        text = readI18n("rwpp.hotkeys.conflictItem", group.displayChord, actionsSummary),
+                        color = errorColor,
+                        fontSize = 12.sp,
+                        fontFamily = FontFamily.Monospace,
+                    )
+                }
+                if (conflictReport.groups.size > 5) {
+                    Text(
+                        text = readI18n("rwpp.hotkeys.conflictMore", conflictReport.groups.size - 5),
+                        color = errorColor.copy(alpha = 0.85f),
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+        }
         PortableConfigActions(
             "rwpp-hotkeys.toml", MapSerializer(String.serializer(), String.serializer()),
             snapshot = {
                 buttons.associate { button ->
-                    button.settingsKey to (settings.hotkeyBindings[button.settingsKey]
-                        ?: NativeGameHotkeys.bindingSlots(button.inputBindings.indices.map { button.getBindingLabelAt(it) })
-                            .filter(String::isNotBlank).joinToString(","))
+                    val currentSlots = slotsByAction[button.settingsKey]
+                        ?: NativeGameHotkeys.editableBindingSlots(
+                            button.inputBindings.indices.map { button.getBindingLabelAt(it) }
+                        )
+                    button.settingsKey to currentSlots.filter(String::isNotBlank).joinToString(",")
                 }
             },
             apply = { imported ->
@@ -118,8 +188,7 @@ internal fun HotkeySettings(settings: Settings) {
                             NativeGameHotkeys.validNativeHotkeyBindings(value)
                 })
                 settings.hotkeyBindings = imported
-                bindingsRevision++
-                GameScope.launch { NativeGameHotkeys.apply(settings) }
+                onHotkeysChanged()
             },
         )
         AeroTextField(search, { search = it }, readI18n("rwpp.hotkeys.search"), Modifier.fillMaxWidth())
@@ -128,30 +197,37 @@ internal fun HotkeySettings(settings: Settings) {
             Text(readI18n("rwpp.hotkeys.binding1"), Modifier.width(140.dp))
             Text(readI18n("rwpp.hotkeys.binding2"), Modifier.width(140.dp))
         }
-        buttons.filter {
-            search.isBlank() || hotkeyActionLabel(it.displayName).contains(search, true) ||
-                    it.displayName.contains(search, true)
+        buttons.filter { button ->
+            val matchesConflict = !showConflictsOnly || conflictReport.isActionConflicting(button.settingsKey)
+            val matchesSearch = search.isBlank() || hotkeyActionLabel(button.displayName).contains(search, true) ||
+                button.displayName.contains(search, true)
+            matchesConflict && matchesSearch
         }.forEach { button ->
             key(button.settingsKey) {
-                val initial = settings.hotkeyBindings[button.settingsKey]?.split(',')
-                    ?: button.inputBindings.indices.map { button.getBindingLabelAt(it) }
-                var bindings by remember(bindingsRevision) { mutableStateOf(NativeGameHotkeys.bindingSlots(initial)) }
+                val bindings = slotsByAction[button.settingsKey] ?: listOf("", "")
+                val actionConflicting = conflictReport.isActionConflicting(button.settingsKey)
                 Row(
                     Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(hotkeyActionLabel(button.displayName), Modifier.weight(1f), fontSize = 12.sp)
+                    Text(
+                        text = hotkeyActionLabel(button.displayName),
+                        modifier = Modifier.weight(1f),
+                        fontSize = 12.sp,
+                        color = if (actionConflicting) errorColor else Color.Unspecified,
+                    )
                     repeat(2) { slot ->
                         fun save(value: String) {
-                            bindings = bindings.toMutableList().also { it[slot] = value }
-                            settings.hotkeyBindings += (button.settingsKey to bindings.filter(String::isNotBlank)
+                            val updated = bindings.toMutableList().also { it[slot] = value }
+                            settings.hotkeyBindings += (button.settingsKey to updated.filter(String::isNotBlank)
                                 .joinToString(","))
-                            GameScope.launch { NativeGameHotkeys.apply(settings) }
+                            onHotkeysChanged()
                         }
                         HotkeyBindingField(
                             binding = bindings[slot],
                             prompt = readI18n("rwpp.hotkeys.pressKey"),
                             modifier = Modifier.width(132.dp),
+                            isConflict = conflictReport.isConflicting(button.settingsKey, slot),
                             onBindingChanged = ::save,
                         )
                     }
@@ -172,6 +248,7 @@ internal fun HotkeyBindingField(
     binding: String,
     prompt: String,
     modifier: Modifier = Modifier,
+    isConflict: Boolean = false,
     onBindingChanged: (String) -> Unit,
     onCaptureChanged: (Boolean) -> Unit = {},
 ) {
@@ -179,8 +256,26 @@ internal fun HotkeyBindingField(
     val focusManager = LocalFocusManager.current
     val focusRequester = remember { FocusRequester() }
     val interactionSource = remember { MutableInteractionSource() }
-    val shape = io.github.rwpp.api.ui.theme.LocalRwppThemeStyle.current.shapes.control
+    val shape = LocalRwppThemeStyle.current.shapes.control
     val accentColor = MaterialTheme.colorScheme.primary
+    val errorColor = MaterialTheme.colorScheme.error
+    val borderColor = when {
+        isConflict -> errorColor
+        focused -> accentColor
+        else -> MaterialTheme.colorScheme.outlineVariant
+    }
+    val borderWidth = if (isConflict) 2.dp else 1.dp
+    val backgroundColor = when {
+        isConflict && focused -> errorColor.copy(alpha = 0.16f)
+        isConflict -> errorColor.copy(alpha = 0.10f)
+        focused -> accentColor.copy(alpha = 0.08f)
+        else -> MaterialTheme.colorScheme.surfaceContainer
+    }
+    val textColor = when {
+        focused -> if (isConflict) errorColor else accentColor
+        isConflict -> errorColor
+        else -> MaterialTheme.colorScheme.onSurface
+    }
 
     fun endCapture() {
         if (focused) {
@@ -214,11 +309,8 @@ internal fun HotkeyBindingField(
         modifier = modifier
             .height(38.dp)
             .clip(shape)
-            .background(
-                if (focused) accentColor.copy(alpha = 0.08f)
-                else MaterialTheme.colorScheme.surfaceContainer
-            )
-            .border(1.dp, if (focused) accentColor else MaterialTheme.colorScheme.outlineVariant, shape)
+            .background(backgroundColor)
+            .border(borderWidth, borderColor, shape)
             .focusRequester(focusRequester)
             .onFocusChanged { state ->
                 if (focused != state.isFocused) {
@@ -234,7 +326,7 @@ internal fun HotkeyBindingField(
     ) {
         Text(
             text = if (focused) prompt else binding.ifBlank { "—" },
-            color = if (focused) accentColor else MaterialTheme.colorScheme.onSurface,
+            color = textColor,
             fontSize = 13.sp,
             fontFamily = FontFamily.Monospace,
             maxLines = 1,

@@ -13,6 +13,7 @@ import com.corrodinggames.rts.R
 import com.corrodinggames.rts.gameFramework.render.BitmapOrTexture
 import com.corrodinggames.rts.gameFramework.render.PaintGLShader
 import com.corrodinggames.rts.gameFramework.render.UniquePaint
+import io.github.rwpp.graphicsext.lighting.AndroidLightingHelpers
 import io.github.rwpp.graphicsext.lighting.DesktopWorldPostShaderEnhancements
 import io.github.rwpp.graphicsext.lighting.WorldCanvasShaderSources
 import io.github.rwpp.graphicsext.lighting.WorldCombatParticles
@@ -274,6 +275,36 @@ class WorldGraphicsExtensionTest : DesktopComposeGraphicsTest() {
     }
 
     @Test
+    fun hdTexturesPreserveVanillaHasTransparencyFlagForAndroidSoftwareBlits() {
+        // Mirrors ScorchMark.loadTextures(): loadImage() registers the vanilla drawable first,
+        // then sets hasTransparency = true before drawImageSoftware() lazily loads the HD texture.
+        val cases = listOf(
+            Triple(R.drawable.scorch_mark, "rwpp/hd_sprites/scorch_mark.png", Pair(200 to 40, 800 to 160)),
+            Triple(R.drawable.scorch_mark_nuke, "rwpp/hd_sprites/scorch_mark_nuke.png", Pair(180 to 160, 720 to 640)),
+            Triple(R.drawable.blood_mark, "rwpp/hd_sprites/blood_mark.png", Pair(200 to 40, 800 to 160)),
+        )
+        WorldHdTextures.enabledOverride = true
+        for ((drawableId, expectedPath, dims) in cases) {
+            val (vanillaDims, hdDims) = dims
+            val vanilla = fakeTexture(vanillaDims.first, vanillaDims.second)
+            val hd = fakeTexture(hdDims.first, hdDims.second)
+            assertFalse(hd.hasTransparency, "Synthetic HD texture starts with default hasTransparency=false")
+            WorldHdTextures.registerVanillaDrawable(drawableId, vanilla)
+            vanilla.hasTransparency = true
+            WorldHdTextures.resourceLoaderOverride = { _, path ->
+                if (path == expectedPath) hd else null
+            }
+            val resolved = WorldHdTextures.resolveForDraw(vanilla, null)
+            assertNotNull(resolved, "Expected HD entry for $expectedPath")
+            assertSame(hd, resolved.hdTexture)
+            assertTrue(
+                hd.hasTransparency,
+                "$expectedPath must inherit hasTransparency=true so GraphicsEngineAndroid.drawImageSoftware alpha-blends craters/wrecks",
+            )
+        }
+    }
+
+    @Test
     fun smoothHdPaintEnablesAntiAliasWithoutMutatingCallerOrDroppingShaders() {
         val caller = Paint().apply {
             setAntiAlias(false)
@@ -321,6 +352,9 @@ class WorldGraphicsExtensionTest : DesktopComposeGraphicsTest() {
             WorldCanvasShaderSources.TERRAIN,
             WorldCanvasShaderSources.POST,
             WorldCanvasShaderSources.POST_DISPLACEMENT,
+            WorldCanvasShaderSources.TERRAIN_MOBILE,
+            WorldCanvasShaderSources.POST_MOBILE,
+            WorldCanvasShaderSources.POST_DISPLACEMENT_MOBILE,
             WorldCanvasShaderSources.SHADOW,
             WorldCanvasShaderSources.UNIT_MASK,
             WorldCanvasShaderSources.BACKGROUND,
@@ -340,11 +374,41 @@ class WorldGraphicsExtensionTest : DesktopComposeGraphicsTest() {
             listOf(
                 "loadImage" to "(IZ)Lcom/corrodinggames/rts/gameFramework/render/BitmapOrTexture;" to "registerHdDrawable",
                 "loadImageFromStream" to "(Ljava/io/InputStream;Z)Lcom/corrodinggames/rts/gameFramework/render/BitmapOrTexture;" to "registerHdAsset",
+                "drawImageTiled" to "(Lcom/corrodinggames/rts/gameFramework/render/BitmapOrTexture;Landroid/graphics/Rect;Landroid/graphics/Paint;IIII)V" to "tiled",
+                "drawImageWrapped" to "(Lcom/corrodinggames/rts/gameFramework/render/BitmapOrTexture;Landroid/graphics/RectF;Landroid/graphics/Paint;FFII)V" to "wrapped",
                 "drawImageTopLeft" to "(Lcom/corrodinggames/rts/gameFramework/render/BitmapOrTexture;FFLandroid/graphics/Paint;)V" to "topLeft",
                 "drawImage" to "(Lcom/corrodinggames/rts/gameFramework/render/BitmapOrTexture;Landroid/graphics/Rect;Landroid/graphics/Rect;Landroid/graphics/Paint;)V" to "rect",
                 "drawImage" to "(Lcom/corrodinggames/rts/gameFramework/render/BitmapOrTexture;Landroid/graphics/Rect;Landroid/graphics/RectF;Landroid/graphics/Paint;)V" to "rectF",
+                "drawImageSoftware" to "(Lcom/corrodinggames/rts/gameFramework/render/BitmapOrTexture;Landroid/graphics/Rect;Landroid/graphics/Rect;Landroid/graphics/Paint;)V" to "software",
             ),
         )
+        // Verify WorldHdTextureAndroidMixin composes cleanly in BOTH registration orders with a
+        // @WrapOperation mixin on GraphicsEngineAndroid.loadImageFromStream (like AndroidBitmapDecodeOomMixin).
+        val geaTarget = "com/corrodinggames/rts/gameFramework/render/GraphicsEngineAndroid"
+        val geaBytes = requireNotNull(javaClass.classLoader.getResourceAsStream("$geaTarget.class")).use { it.readBytes() }
+        for (order in listOf(
+            listOf(WorldHdTextureAndroidMixin::class.java, FakeDecodeStreamWrapOpMixin::class.java),
+            listOf(FakeDecodeStreamWrapOpMixin::class.java, WorldHdTextureAndroidMixin::class.java),
+        )) {
+            AsmRegistry.clear()
+            try {
+                order.forEach { AsmRegistry.register(it) }
+                val transformed = AsmProcessor().transform(geaTarget, geaBytes, javaClass.classLoader)
+                val node = ClassNode()
+                ClassReader(transformed).accept(node, ClassReader.EXPAND_FRAMES)
+                val method = node.methods.single {
+                    it.name == "loadImageFromStream" &&
+                        it.desc == "(Ljava/io/InputStream;Z)Lcom/corrodinggames/rts/gameFramework/render/BitmapOrTexture;"
+                }
+                val hdOwner = WorldHdTextureAndroidMixin::class.java.name.replace('.', '/')
+                val calls = method.instructions.toArray()
+                    .filterIsInstance<MethodInsnNode>()
+                    .count { it.owner == hdOwner && it.name == "registerHdAsset" }
+                assertTrue(calls > 0, "registerHdAsset must remain woven regardless of mixin order $order")
+            } finally {
+                AsmRegistry.clear()
+            }
+        }
         assertSimpleHook("com/corrodinggames/rts/gameFramework/GameEngine", DesktopWorldPostProcessingMixin::class.java, "canUseShaderEffects", "enableSupportedPostProcessing")
         assertSimpleHook("com/corrodinggames/rts/game/RWGameEngine", DesktopWorldPostImageMixin::class.java, "setupPostprocessing", "prepareWorldPostProcessing")
         assertSimpleHook("com/corrodinggames/rts/game/RWGameEngine", WorldProjectedShadowFrameMixin::class.java, "drawGame", "clearCoveredUnits")
@@ -377,6 +441,61 @@ class WorldGraphicsExtensionTest : DesktopComposeGraphicsTest() {
         assertInterfaceAdded("com/corrodinggames/rts/gameFramework/render/PaintGLShader", NativePaintShaderPathAccessMixin::class.java, "io/github/rwpp/graphicsext/lighting/NativePaintShaderPathAccess")
         assertInterfaceAdded("com/corrodinggames/rts/game/map/MapLayerBuffer", NativeMapBufferAccessMixin::class.java, "io/github/rwpp/graphicsext/lighting/NativeMapBufferAccess")
         assertInterfaceAdded("com/corrodinggames/rts/game/RWGameEngine", NativeDesktopWorldAccessMixin::class.java, "io/github/rwpp/graphicsext/lighting/NativeDesktopWorldAccess")
+
+        // Guard against recursive JVMTI ClassFileLoadHook skips: no graphics mixin handler method
+        // descriptor may reference another mixin-targeted game class (e.g. Unit -> Projectile or
+        // EffectEngine -> EffectObject), which would force that class to load untransformed while
+        // the outer ClassFileTransformer call is still in progress.
+        val forbiddenCrossTargets = setOf(
+            "com/corrodinggames/rts/game/Projectile",
+            "com/corrodinggames/rts/game/units/Unit",
+            "com/corrodinggames/rts/game/units/OrderableUnit",
+            "com/corrodinggames/rts/game/units/custom/CustomUnit",
+            "com/corrodinggames/rts/game/units/buildings/Building",
+            "com/corrodinggames/rts/game/units/buildings/LaserDefence",
+            "com/corrodinggames/rts/game/units/land/Builder",
+            "com/corrodinggames/rts/game/units/land/ExperimentalHoverTank",
+            "com/corrodinggames/rts/gameFramework/GameEngine",
+            "com/corrodinggames/rts/game/RWGameEngine",
+            "com/corrodinggames/rts/gameFramework/effects/EffectEngine",
+            "com/corrodinggames/rts/gameFramework/effects/EffectObject",
+            "com/corrodinggames/rts/gameFramework/render/PaintGLShader",
+            "com/corrodinggames/rts/java/JavaCanvas",
+            "com/corrodinggames/rts/game/map/MapTile",
+        )
+        val graphicsMixins = listOf(
+            WorldProjectileVfxMixin::class.java,
+            WorldChromaticExplosionEffectMixin::class.java,
+            WorldHeatShimmerLayerMixin::class.java,
+            WorldLaserDefenceInterceptMixin::class.java,
+            WorldFactoryDoorBuildingMixin::class.java,
+            WorldFactoryDoorCustomUnitMixin::class.java,
+            WorldShieldDamageHookMixin::class.java,
+            WorldExperimentalHoverTankShieldMixin::class.java,
+            WorldMechFactoryNativeDoorSuppressMixin::class.java,
+            WorldTurretHeatMixin::class.java,
+            WorldFixedBodyHeatOrderableUnitMixin::class.java,
+            WorldBuildBeamMixin::class.java,
+            DesktopWorldPostProcessingMixin::class.java,
+            DesktopWorldPostImageMixin::class.java,
+            WorldPostSamplerLogMixin::class.java,
+            WorldDisplacementSamplerMixin::class.java,
+            WorldTerrainMutationMixin::class.java,
+        )
+        for (mixin in graphicsMixins) {
+            val path = mixin.name.replace('.', '/') + ".class"
+            val bytes = requireNotNull(javaClass.classLoader.getResourceAsStream(path)).use { it.readBytes() }
+            val node = ClassNode()
+            ClassReader(bytes).accept(node, 0)
+            for (m in node.methods) {
+                for (forbidden in forbiddenCrossTargets) {
+                    assertFalse(
+                        m.desc.contains("L$forbidden;"),
+                        "Mixin ${mixin.name}.${m.name}${m.desc} must not reference mixin-targeted class $forbidden in its descriptor (use Any/Any? to avoid recursive untransformed loading)",
+                    )
+                }
+            }
+        }
     }
 
     @Test
@@ -994,6 +1113,68 @@ class WorldGraphicsExtensionTest : DesktopComposeGraphicsTest() {
         } finally {
             AsmRegistry.clear()
         }
+    }
+
+    @Test
+    fun androidLightingHelpersCapResolutionsEncodeLinearMasksAndBakeSoftShadows() {
+        // Internal smooth masks (sprite coverage / displacement) cap cleanly while preserving aspect ratio.
+        assertEquals(720 to 324, AndroidLightingHelpers.computeCappedSize(2800, 1260, AndroidLightingHelpers.MAX_SPRITE_MASK_LONG_EDGE))
+        assertEquals(480 to 216, AndroidLightingHelpers.computeCappedSize(2800, 1260, AndroidLightingHelpers.MAX_DISPLACEMENT_LONG_EDGE))
+        assertEquals(640 to 360, AndroidLightingHelpers.computeCappedSize(640, 360, AndroidLightingHelpers.MAX_SPRITE_MASK_LONG_EDGE))
+
+        // Whole-map terrain mask picks the highest power-of-2 sub-tile resolution fitting <= 512.
+        assertEquals(4, AndroidLightingHelpers.wholeMapMaskResolution(100, 100))
+        assertEquals(2, AndroidLightingHelpers.wholeMapMaskResolution(200, 200))
+        assertEquals(1, AndroidLightingHelpers.wholeMapMaskResolution(350, 350))
+
+        // Linear terrain mask pixels are 100% opaque (A=255) so FILTER_MODE_LINEAR never suffers premul corruption.
+        val landShore = AndroidLightingHelpers.encodeLinearTerrainMaskPixel(water = 0f, coast = -1.5f, cliff = false)
+        assertEquals(255, (landShore ushr 24) and 0xFF)
+        assertEquals(0, (landShore ushr 16) and 0xFF)
+        assertEquals(255, landShore and 0xFF)
+        val cliffWater = AndroidLightingHelpers.encodeLinearTerrainMaskPixel(water = 1f, coast = 6f, cliff = true)
+        assertEquals(255, (cliffWater ushr 24) and 0xFF)
+        assertEquals(255, (cliffWater ushr 16) and 0xFF)
+        assertEquals(255, (cliffWater ushr 8) and 0xFF)
+        assertEquals(38, cliffWater and 0xFF)
+        assertEquals(0, AndroidLightingHelpers.encodeLavaAlphaByte(0f).toInt() and 0xFF)
+        assertEquals(255, AndroidLightingHelpers.encodeLavaAlphaByte(1f).toInt() and 0xFF)
+
+        // Soft shadow baking adds padded penumbra around opaque unit center while leaving corners clean.
+        val srcW = 12
+        val srcH = 12
+        val sprite = IntArray(srcW * srcH) { i ->
+            val x = i % srcW
+            val y = i / srcH
+            if (x in 4..7 && y in 4..7) -0x1000000 or 0x00808080 else 0
+        }
+        val baked = AndroidLightingHelpers.bakeSoftShadowAlpha(sprite, srcW, srcH, isBuilding = false)
+        assertEquals(srcW + 4, baked.width)
+        assertEquals(srcH + 4, baked.height)
+        val centerA = baked.alphaBytes[(5 + baked.pad) * baked.width + (5 + baked.pad)].toInt() and 0xFF
+        val penumbraA = baked.alphaBytes[(5 + baked.pad) * baked.width + (3 + baked.pad)].toInt() and 0xFF
+        val cornerA = baked.alphaBytes[0].toInt() and 0xFF
+        assertTrue(centerA >= 240, "Shadow interior must stay opaque, got $centerA")
+        assertTrue(penumbraA in 10..200, "Shadow edge must have soft penumbra, got $penumbraA")
+        assertEquals(0, cornerA, "Outer corner must stay completely transparent")
+    }
+
+    @kim.der.relaycn.asm.api.annotation.AsmMixin("com/corrodinggames/rts/gameFramework/render/GraphicsEngineAndroid")
+    private object FakeDecodeStreamWrapOpMixin {
+        @kim.der.relaycn.asm.api.annotation.WrapOperation(
+            method = "loadImageFromStream(Ljava/io/InputStream;Z)Lcom/corrodinggames/rts/gameFramework/render/BitmapOrTexture;",
+            at = kim.der.relaycn.asm.api.annotation.At(
+                kim.der.relaycn.asm.api.annotation.InjectionPoint.INVOKE,
+                target = "android/graphics/BitmapFactory.decodeStream(Ljava/io/InputStream;Landroid/graphics/Rect;Landroid/graphics/BitmapFactory\$Options;)Landroid/graphics/Bitmap;",
+            ),
+            require = 1,
+        )
+        fun wrapDecode(
+            stream: java.io.InputStream?,
+            pad: Rect?,
+            opts: android.graphics.BitmapFactory.Options?,
+            original: kim.der.relaycn.asm.api.annotation.Operation<android.graphics.Bitmap?>,
+        ): android.graphics.Bitmap? = original.call(stream, pad, opts)
     }
 
     private class NativePostShader : PaintGLShader() {

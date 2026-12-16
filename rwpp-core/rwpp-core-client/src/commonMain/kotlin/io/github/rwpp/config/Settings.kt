@@ -68,6 +68,12 @@ data class Settings(
     var terrainEdgeBuildingPreferenceVersion: Int = 0,
     @Volatile var sandboxForceBuild: Boolean = false,
     @Volatile var playMusicToEnd: Boolean = false,
+    /** Replace vanilla `R.raw.*` game SFX with modern OpenHV RTS sound effects. */
+    @Volatile var enhancedGameSounds: Boolean = true,
+    /** Enrich vanilla with missing unit weapon SFX, building hums, unit locomotion & map ambience. */
+    @Volatile var enhancedWorldAmbience: Boolean = true,
+    /** Volume multiplier for spatial environment, building idle & unit locomotion soundscape. */
+    @Volatile var worldAmbienceVolume: Float = 0.75f,
     @Volatile var showCollisionBoxes: Boolean = false,
     @Volatile var showPerformanceUsage: Boolean = false,
     /** User multiplier applied after AeroScaledContainer fits the UI to the current window size. */

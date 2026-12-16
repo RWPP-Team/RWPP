@@ -21,7 +21,7 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
-internal enum class AeroOrderKind { MOVE, ATTACK, PATROL, GUARD, BUILD, REPAIR, RECLAIM, RALLY }
+internal enum class AeroOrderKind { MOVE, REVERSE_MOVE, ATTACK, PATROL, GUARD, BUILD, REPAIR, RECLAIM, RALLY }
 
 internal fun aeroOrderKind(type: String): AeroOrderKind? = when (type.lowercase()) {
     "move", "loadinto", "loadup", "unloadat", "touchtarget" -> AeroOrderKind.MOVE

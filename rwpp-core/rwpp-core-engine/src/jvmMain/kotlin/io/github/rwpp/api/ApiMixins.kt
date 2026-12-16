@@ -15,6 +15,9 @@ import io.github.rwpp.api.mixin.game.NativeEngineLifecycleMixin
 import io.github.rwpp.api.mixin.game.NativeReplayLifecycleMixin
 import io.github.rwpp.api.mixin.game.DiplomacyCombatUnitMixin
 import io.github.rwpp.api.mixin.game.DiplomacyProjectileMixin
+import io.github.rwpp.api.mixin.game.OrderableUnitReverseMoveMixin
+import io.github.rwpp.api.mixin.game.WaypointActionIdAccessorMixin
+import io.github.rwpp.api.mixin.game.WaypointReverseMoveMixin
 import io.github.rwpp.api.mixin.game.ai.AiControllerHooks
 import io.github.rwpp.api.mixin.game.ai.AiTeamLifecycleHooks
 import io.github.rwpp.api.mixin.game.ai.AiUnitMixActionSnapshotMixin
@@ -69,5 +72,8 @@ object ApiMixins {
         PayloadCapabilityMixin::class.java,
         StatsHistoryLoadMixin::class.java,
         NativeStatsHistoryAccessMixin::class.java,
+        WaypointActionIdAccessorMixin::class.java,
+        WaypointReverseMoveMixin::class.java,
+        OrderableUnitReverseMoveMixin::class.java,
     )
 }

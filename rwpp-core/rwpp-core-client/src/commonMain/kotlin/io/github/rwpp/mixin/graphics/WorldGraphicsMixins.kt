@@ -38,13 +38,15 @@ object WorldGraphicsDrawMixin {
         require = 1
     )
     fun drawWorld(self: Any, canvas: Any?, frameDelta: Float) {
-        withAeroPresentationTeam(self as GameEngine) {
-            ConnectedMapDraw.draw(self, roomMapEdges(self), frameDelta) { delta ->
-                WorldGraphicsEnhancements.withEnhancedWorldDraw(self, canvas, delta)
+        val engine = self as GameEngine
+        io.github.rwpp.game.hotkeys.SelectionCameraFollowController.stepBeforeRender(engine)
+        withAeroPresentationTeam(engine) {
+            ConnectedMapDraw.draw(engine, roomMapEdges(engine), frameDelta) { delta ->
+                WorldGraphicsEnhancements.withEnhancedWorldDraw(engine, canvas, delta)
             }
             flushPendingHudFrame()
-            NativeWorldPresentation.capture(self)
-            io.github.rwpp.ui.drawNativeWorldCanvases(self)
+            NativeWorldPresentation.capture(engine)
+            io.github.rwpp.ui.drawNativeWorldCanvases(engine)
         }
     }
 

@@ -11,6 +11,12 @@ package io.github.rwpp.game.hotkeys
 
 import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.api.coroutines.GameScope
+import io.github.rwpp.appKoin
+import io.github.rwpp.config.Settings
+import io.github.rwpp.game.camera.overscrollCameraAxis
+import io.github.rwpp.game.camera.roomMapEdges
+import io.github.rwpp.game.camera.wrapMapPosition
+import io.github.rwpp.logic.selection.SelectionCameraSmoother
 import io.github.rwpp.logic.selection.SelectionFollowSession
 import kotlinx.coroutines.launch
 import com.corrodinggames.rts.game.units.Unit as GameUnit
@@ -35,6 +41,8 @@ object SelectionCameraFollowController {
     private var capturedEngine: GameEngine? = null
     private var capturedMap: Any? = null
     private var lastSimulationTick = 0
+    private var inputBlocked = false
+    private val smoother = SelectionCameraSmoother()
 
     /** Probeable snapshot with native object IDs and current unit type. */
     val status: SelectionCameraFollowStatus get() = publishedStatus
@@ -65,6 +73,7 @@ object SelectionCameraFollowController {
         if (anchor == null) {
             session = null
             rollovers = 0
+            smoother.reset()
             publishedStatus = SelectionCameraFollowStatus(
                 capturedUnitIds = captured.map { it.id },
                 reason = "no_living_selection",
@@ -76,17 +85,49 @@ object SelectionCameraFollowController {
         capturedMap = engine.map
         lastSimulationTick = engine.simulationTick
         rollovers = 0
+        inputBlocked = false
+        smoother.reset()
         publish(next, anchor, active = true, reason = "following")
     }
 
-    /** Called alongside native hotkey polling on the game dispatcher. */
+    /**
+     * Called alongside native hotkey polling at frame start to keep follow session state and
+     * input-blocking state synchronized. Actual camera motion runs right before world rendering
+     * via [stepBeforeRender] so camera movement never lags or sawtooths against simulation ticks.
+     */
     internal fun updateOnGameThread(engine: GameEngine, blocked: Boolean) {
-        val captured = session ?: return
-        if (capturedEngine !== engine || capturedMap !== engine.map || engine.simulationTick < lastSimulationTick) {
-            stopOnGameThread("session_changed")
+        inputBlocked = blocked
+        val anchor = refreshSessionAnchor(engine, blocked) ?: return
+        if (blocked) {
+            smoother.pauseTiming()
             return
         }
-        if (blocked) return
+        // Keep anchor metadata refreshed immediately even on frames that skip rendering.
+        if (engine.skipNextRender) {
+            stepCameraTowards(engine, anchor, System.nanoTime())
+        }
+    }
+
+    /**
+     * Called once per rendered frame right before native `drawGame`, after all simulation ticks
+     * and AOI guest projections for the current frame have updated unit positions.
+     */
+    internal fun stepBeforeRender(engine: GameEngine) {
+        if (session == null) return
+        val anchor = refreshSessionAnchor(engine, inputBlocked) ?: return
+        stepCameraTowards(engine, anchor, System.nanoTime())
+    }
+
+    private fun refreshSessionAnchor(engine: GameEngine, blocked: Boolean): GameUnit? {
+        val captured = session ?: return null
+        if (capturedEngine !== engine || capturedMap !== engine.map || engine.simulationTick < lastSimulationTick) {
+            stopOnGameThread("session_changed")
+            return null
+        }
+        if (blocked) {
+            smoother.pauseTiming()
+            return null
+        }
         lastSimulationTick = engine.simulationTick
         val oldAnchor = captured.currentAnchor
         val anchor = captured.refreshAnchor(::isAliveFollowTarget)
@@ -98,12 +139,14 @@ object SelectionCameraFollowController {
             capturedMap = null
             lastSimulationTick = 0
             rollovers = 0
+            inputBlocked = false
+            smoother.reset()
             publishedStatus = SelectionCameraFollowStatus(
                 capturedUnitIds = capturedIds,
                 rolloverCount = finalRollovers,
                 reason = "no_living_members",
             )
-            return
+            return null
         }
 
         val changed = oldAnchor !== anchor
@@ -114,10 +157,52 @@ object SelectionCameraFollowController {
             active = true,
             reason = if (oldAnchor == null) "following" else "anchor_changed"
         )
+        return anchor
+    }
 
-        // Native cinematic easing intentionally stops short and moves too slowly to lock a fast
-        // unit. Center through the supported API each frame, then retain native map bounds.
-        engine.centerCameraOn(anchor.x, anchor.y)
+    private fun stepCameraTowards(engine: GameEngine, anchor: GameUnit, nowNanos: Long) {
+        val zoom = engine.zoomScale.takeIf { it.isFinite() && it > 0.05f } ?: 1f
+        val rawTargetX = anchor.x - engine.gameAreaWorldWidth / 2f
+        val rawTargetY = anchor.y - engine.viewHeight / 2f
+        val map = engine.map
+        val edges = roomMapEdges(engine)
+        val overscrollMargin = runCatching { appKoin.get<Settings>() }.getOrNull()
+            ?.takeIf { it.allowCameraOverscroll }
+            ?.cameraOverscrollPixels
+            ?.coerceIn(0f, 800f)
+            ?.div(zoom)
+            ?: 0f
+
+        val periodX = if (map != null && edges.horizontal) map.pixelWidth else 0f
+        val periodY = if (map != null && edges.vertical) map.pixelHeight else 0f
+        val targetX = when {
+            map == null -> rawTargetX
+            edges.horizontal -> wrapMapPosition(rawTargetX, map.pixelWidth)
+            else -> overscrollCameraAxis(rawTargetX, map.pixelWidth, engine.gameAreaWorldWidth, overscrollMargin)
+        }
+        val targetY = when {
+            map == null -> rawTargetY
+            edges.vertical -> wrapMapPosition(rawTargetY, map.pixelHeight)
+            else -> overscrollCameraAxis(rawTargetY, map.pixelHeight, engine.viewHeight, overscrollMargin)
+        }
+
+        // Prevent residual manual pan or native camera follow inertia from fighting smooth follow.
+        engine.cameraPanVelocityX = 0f
+        engine.cameraPanVelocityY = 0f
+        engine.cameraVelocityX = 0f
+        engine.cameraVelocityY = 0f
+
+        val next = smoother.stepRealtime(
+            currentX = engine.cameraWorldX,
+            currentY = engine.cameraWorldY,
+            targetX = targetX,
+            targetY = targetY,
+            nowNanos = nowNanos,
+            zoom = zoom,
+            periodX = periodX,
+            periodY = periodY,
+        )
+        engine.setCamera(next.x, next.y)
         engine.clampCamera()
     }
 
@@ -127,6 +212,8 @@ object SelectionCameraFollowController {
         capturedMap = null
         lastSimulationTick = 0
         rollovers = 0
+        inputBlocked = false
+        smoother.reset()
         publishedStatus = SelectionCameraFollowStatus(reason = reason)
     }
 

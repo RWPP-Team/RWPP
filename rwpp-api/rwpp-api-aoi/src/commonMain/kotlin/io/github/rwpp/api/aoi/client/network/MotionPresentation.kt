@@ -75,7 +75,7 @@ class MotionPresentation(private val team: Int, private val tickHz: Int, private
     fun predict(intent: CommandIntent, submission: CommandSubmission, now: Long) {
         // A fresh unsupported order supersedes previous movement without predicting combat/economy.
         intent.unitHandles.forEach(::retire)
-        if (intent.kind !in setOf(CommandKind.MOVE, CommandKind.STOP) ||
+        if (intent.kind !in setOf(CommandKind.MOVE, CommandKind.REVERSE_MOVE, CommandKind.STOP) ||
             !intent.x.isFinite() || !intent.y.isFinite() || orders.size >= 128
         ) {
             return
@@ -112,7 +112,7 @@ class MotionPresentation(private val team: Int, private val tickHz: Int, private
             if (order != null) {
                 x = track.x
                 y = track.y
-                if (order.intent.kind == CommandKind.MOVE) {
+                if (order.intent.kind == CommandKind.MOVE || order.intent.kind == CommandKind.REVERSE_MOVE) {
                     val dx = order.intent.x - x
                     val dy = order.intent.y - y
                     val distance = hypot(dx.toDouble(), dy.toDouble())

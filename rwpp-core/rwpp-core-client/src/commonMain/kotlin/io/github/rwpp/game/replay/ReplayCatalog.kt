@@ -10,9 +10,12 @@ package io.github.rwpp.game.replay
 import io.github.rwpp.api.game.map.GameMap
 import io.github.rwpp.api.game.map.NetworkMap
 import io.github.rwpp.api.game.map.Replay
+import io.github.rwpp.api.game.map.extractReplayLocalDateTime
+import io.github.rwpp.api.game.map.parseReplayLocalDateTime
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
+import java.time.ZoneId
 import java.util.*
 
 data class ParsedReplayItem(
@@ -25,6 +28,8 @@ data class ParsedReplayItem(
     val versionStr: String,
     val dateTimeStr: String,
     val date: LocalDate? = null,
+    val dateTime: LocalDateTime? = null,
+    val timestampMillis: Long? = null,
 )
 
 internal data class ReplayBatchSelection(
@@ -46,9 +51,6 @@ internal data class ReplayBatchSelection(
         selectedNames = (selectedNames - deletedNames).intersect(remainingNames),
     )
 }
-
-@Suppress("ConstantLocale")
-private val DATE_TIME_FORMATTER = DateTimeFormatter.ofPattern("d MMM yyyy HH.mm.ss", Locale.getDefault())
 
 private val replayNameRegex = """^(.*?)(?:\s*\[([^\[\]]+)])?\s*\(([^()]+)\)$""".toRegex()
 
@@ -73,10 +75,18 @@ private fun MutableMap<String, GameMap>.putIfCatalogKeyMissing(key: String, valu
 private fun String.replayLookupKey(): String = trim().lowercase(Locale.ROOT)
 
 /** Parse the native replay filename and match its map without depending on the Compose selection screen. */
-internal fun parseReplay(replay: Replay, availableMaps: List<GameMap>): ParsedReplayItem =
-    parseReplay(replay, ReplayMapLookup(availableMaps))
+internal fun parseReplay(
+    replay: Replay,
+    availableMaps: List<GameMap>,
+    fileLastModifiedMillis: Long? = null,
+): ParsedReplayItem = parseReplay(replay, ReplayMapLookup(availableMaps), fileLastModifiedMillis)
 
-internal fun parseReplay(replay: Replay, mapLookup: ReplayMapLookup): ParsedReplayItem {
+internal fun parseReplay(
+    replay: Replay,
+    mapLookup: ReplayMapLookup,
+    fileLastModifiedMillis: Long? = null,
+    zoneId: ZoneId = ZoneId.systemDefault(),
+): ParsedReplayItem {
     val rawName = replay.displayName()
     val id = replay.id
     val cleanName = rawName.removeSuffix(".replay").trim()
@@ -94,6 +104,15 @@ internal fun parseReplay(replay: Replay, mapLookup: ReplayMapLookup): ParsedRepl
     }
 
     val matchedMap = mapLookup.find(extractedMapName) ?: NetworkMap(extractedMapName)
+    val parsedFromName = parseReplayLocalDateTime(dateTimeStr)
+        ?: extractReplayLocalDateTime(rawName)
+        ?: extractReplayLocalDateTime(replay.name)
+    val fallbackMillis = fileLastModifiedMillis?.takeIf { it > 0L }
+    val resolvedDateTime = parsedFromName
+        ?: fallbackMillis?.let { Instant.ofEpochMilli(it).atZone(zoneId).toLocalDateTime() }
+    val resolvedTimestampMillis = parsedFromName?.atZone(zoneId)?.toInstant()?.toEpochMilli()
+        ?: replay.timestampMillis
+        ?: fallbackMillis
 
     return ParsedReplayItem(
         rawReplay = replay,
@@ -104,14 +123,30 @@ internal fun parseReplay(replay: Replay, mapLookup: ReplayMapLookup): ParsedRepl
         playerCountStr = playerCountStr,
         versionStr = versionStr,
         dateTimeStr = dateTimeStr,
-        date = parseReplayDate(dateTimeStr),
+        date = resolvedDateTime?.toLocalDate(),
+        dateTime = resolvedDateTime,
+        timestampMillis = resolvedTimestampMillis,
     )
 }
 
-private fun parseReplayDate(value: String): LocalDate? = try {
-    LocalDateTime.parse(value.trim(), DATE_TIME_FORMATTER).toLocalDate()
-} catch (_: Exception) {
-    null
+internal fun sortReplays(items: List<ParsedReplayItem>, sortIndex: Int): List<ParsedReplayItem> = when (sortIndex) {
+    0 -> items.sortedWith(
+        compareByDescending<ParsedReplayItem> { it.timestampMillis ?: Long.MIN_VALUE }
+            .thenByDescending { it.id }
+    )
+
+    1 -> items.sortedWith(
+        compareBy<ParsedReplayItem> { it.timestampMillis ?: Long.MAX_VALUE }
+            .thenBy { it.id }
+    )
+
+    2 -> items.sortedWith(
+        compareBy<ParsedReplayItem> { it.mapName.lowercase(Locale.ROOT) }
+            .thenByDescending { it.timestampMillis ?: Long.MIN_VALUE }
+            .thenByDescending { it.id }
+    )
+
+    else -> items
 }
 
 private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)

@@ -145,9 +145,11 @@ internal object DesktopComposeRuntime {
                                     appKoin.get<GameScreen>().showPauseMenu ||
                                     appKoin.get<GameScreen>().isEditMode ||
                                     appKoin.get<GameScreen>().sandboxEditorDialogOpen ||
+                                    appKoin.get<GameScreen>().endGameSummaryOpen ||
                                     isShowSendMessageDialog
                         override fun allowsNativeOverlayHotkeys(): Boolean =
                             !GameUiPauseState.blocked && !UI.showPlayerList &&
+                                    !appKoin.get<GameScreen>().endGameSummaryOpen &&
                                     UI.dialogContent == null && UI.briefing == null &&
                                     UI.warning == null && UI.question == null
                     }

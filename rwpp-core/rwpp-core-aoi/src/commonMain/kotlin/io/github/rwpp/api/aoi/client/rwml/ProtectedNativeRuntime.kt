@@ -54,7 +54,7 @@ internal object ProtectedNativeRuntime {
     const val REPLICATION_TICK_HZ = 60
     private const val REPLICATION_UPDATE_HZ = 15
     private const val REPLICATION_BUDGET = 128 * 1024
-    private const val NATIVE_ROOM_PROTOCOL_VERSION = 10
+    private const val NATIVE_ROOM_PROTOCOL_VERSION = 11
     private const val FILTERED_SYNC = 1
     private const val LOCKSTEP_SYNC = 4
     private const val RESYNC_RETRY_NANOS = 2_000_000_000L
@@ -798,7 +798,8 @@ internal object ProtectedNativeRuntime {
                 target == null || native.isUnfinishedBuilding(room.resolveHandle(team, target))
             }
             RwppCommandOperation.TargetedSalvo, RwppCommandOperation.RallyRoute,
-            RwppCommandOperation.TransportLoad, RwppCommandOperation.HoldFire -> true
+            RwppCommandOperation.TransportLoad, RwppCommandOperation.HoldFire,
+            RwppCommandOperation.ReverseMove -> true
         }
     }
 

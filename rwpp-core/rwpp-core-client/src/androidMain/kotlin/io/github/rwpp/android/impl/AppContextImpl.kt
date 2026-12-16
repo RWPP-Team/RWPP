@@ -210,6 +210,10 @@ class AppContextImpl : BaseAppContextImpl() {
     override fun exit() {
         try {
             val engine = runCatching { GameEngine.getInstance() }.getOrNull()
+            runCatching {
+                val replay = engine?.replayEngine
+                if (replay != null && replay.isRecordingReplay) replay.stop()
+            }
             runCatching { get<ConfigIO>().saveAllConfig() }.onFailure {
                 io.github.rwpp.api.logging.logger().error("Could not save client configuration before exit", it)
             }

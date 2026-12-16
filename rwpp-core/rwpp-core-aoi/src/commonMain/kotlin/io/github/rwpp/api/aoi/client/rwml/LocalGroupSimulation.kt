@@ -316,7 +316,8 @@ class LocalGroupSimulation(private val engine: RWGameEngine, private val project
         }
         val speculativePaths = if (SessionMode.nativeGuest && anchors.isNotEmpty()) buildSet {
             for ((sequence, order) in pending) {
-                if (order.intent.kind != CommandKind.MOVE || order.intent.queued || sequence !in anchors ||
+                if ((order.intent.kind != CommandKind.MOVE && order.intent.kind != CommandKind.REVERSE_MOVE) ||
+                    order.intent.queued || sequence !in anchors ||
                     sequence in rejectedPredictions || sequence in predictedSequencesThisFrame
                 ) continue
                 for (handle in order.intent.unitHandles) {
@@ -428,7 +429,8 @@ class LocalGroupSimulation(private val engine: RWGameEngine, private val project
                     // Keep existing admitted units moving while a short native move prediction
                     // crosses a split or merge. The host supplies the new baseline with its reply.
                     val intent = pending[sequence]?.intent
-                    val canContinue = SessionMode.nativeGuest && intent?.kind == CommandKind.MOVE && !intent.queued &&
+                    val canContinue = SessionMode.nativeGuest &&
+                        (intent?.kind == CommandKind.MOVE || intent?.kind == CommandKind.REVERSE_MOVE) && !intent.queued &&
                         frame.tick - anchor.tick <= MAX_TOPOLOGY_PREDICTION_TICKS &&
                         anchor.components.values.none { it.teamCredits.isNotEmpty() }
                     if (!canContinue) anchor.components.values.forEach { component ->

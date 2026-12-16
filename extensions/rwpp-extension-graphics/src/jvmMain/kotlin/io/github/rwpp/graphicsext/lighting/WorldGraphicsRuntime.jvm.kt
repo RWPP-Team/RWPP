@@ -579,3 +579,19 @@ internal actual fun replacesNativeProjectedShadowBackend(unit: OrderableUnit): B
 internal actual fun trimWorldGraphicsBackendMemory(aggressive: Boolean) {
     WorldCombatParticles.clear()
 }
+
+internal actual fun isPaintAlreadySmooth(paint: android.graphics.Paint): Boolean = false
+
+internal actual fun drawAndroidWrappedFastPath(
+    graphics: GraphicsEngine,
+    texture: BitmapOrTexture,
+    left: Float,
+    top: Float,
+    right: Float,
+    bottom: Float,
+    paint: android.graphics.Paint?,
+    offsetX: Float,
+    offsetY: Float,
+    spacingX: Int,
+    spacingY: Int,
+): Boolean = false

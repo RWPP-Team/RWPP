@@ -26,10 +26,15 @@ import io.github.rwpp.game.camera.connectedMapPeriods
 import io.github.rwpp.game.graphics.AeroOrderClick
 import io.github.rwpp.game.graphics.AeroOrderClicks
 
-internal fun DrawScope.drawAeroOrderPulse(point: Offset, age: Float, color: Color) {
+internal fun DrawScope.drawAeroOrderPulse(point: Offset, age: Float, color: Color, reverse: Boolean = false) {
     val progress = age.coerceIn(0f, 1f)
     val tint = color.copy(alpha = 1f - progress)
-    drawCircle(tint, (4f + progress * 10f).dp.toPx(), point, style = Stroke(2.dp.toPx()))
+    if (reverse) {
+        drawCircle(tint, (12f - progress * 7f).dp.toPx(), point, style = Stroke(2.dp.toPx()))
+        drawCircle(tint.copy(alpha = (1f - progress) * 0.65f), (5f + progress * 11f).dp.toPx(), point, style = Stroke(1.25.dp.toPx()))
+    } else {
+        drawCircle(tint, (4f + progress * 10f).dp.toPx(), point, style = Stroke(2.dp.toPx()))
+    }
     val arm = 3.dp.toPx()
     drawLine(tint, point - Offset(arm, 0f), point + Offset(arm, 0f), 1.dp.toPx())
     drawLine(tint, point - Offset(0f, arm), point + Offset(0f, arm), 1.dp.toPx())
@@ -76,7 +81,12 @@ internal fun GameScreen.AeroOrderClickEffects() {
             current.periods.forEachSegment(location, location, view) { copy, _ ->
                 val point = Offset((copy.x - camera.x) * zoom * size.width / current.width,
                     (copy.y - camera.y) * zoom * size.height / current.height)
-                drawAeroOrderPulse(point, (current.now - click.time) / 700f, if (click.attack) attack else accent)
+                val clickColor = when {
+                    click.reverse -> Color(0xff4ee6ff)
+                    click.attack -> attack
+                    else -> accent
+                }
+                drawAeroOrderPulse(point, (current.now - click.time) / 700f, clickColor, reverse = click.reverse)
             }
         }
     }

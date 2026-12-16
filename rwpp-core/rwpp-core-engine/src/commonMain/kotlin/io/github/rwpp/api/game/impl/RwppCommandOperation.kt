@@ -20,7 +20,7 @@ import java.util.WeakHashMap
 
 /** Identifies one RWPP gesture or automatic operation across its native commands. */
 enum class RwppCommandOperation(val maxOrders: Int) {
-    Production(32), AssistedMove(29), TargetedSalvo(1), RallyRoute(29), ConstructionAssist(32), TransportLoad(32), HoldFire(1);
+    Production(32), AssistedMove(29), TargetedSalvo(1), RallyRoute(29), ConstructionAssist(32), TransportLoad(32), HoldFire(1), ReverseMove(1);
 
     fun track(commands: List<CommandControllerCommand>) {
         if (commands.isEmpty()) return
@@ -93,6 +93,7 @@ data class RwppOperationPacket(
             RwppCommandOperation.HoldFire -> first.kind == CommandKind.ATTACK_MODE && first.isPositionOrder() &&
                 first.x == 0f && first.y == 0f &&
                 (first.attackMode == AttackMode.holdFire.ordinal || first.attackMode == AttackMode.onlyInRange.ordinal)
+            RwppCommandOperation.ReverseMove -> first.kind == CommandKind.REVERSE_MOVE && first.isPositionOrder()
         }
     }
 

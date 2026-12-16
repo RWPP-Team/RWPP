@@ -258,6 +258,7 @@ internal class WorldDynamicLightSet {
                 name == "light_50" -> KIND_LIGHT_GLOW
                 name.startsWith("explode_big") -> KIND_EXPLOSION
                 name == "fire" || name == "flame" -> KIND_FLAME
+                name == "shockwave_large" -> KIND_SHOCKWAVE_LARGE
                 name.startsWith("shockwave") -> KIND_SHOCKWAVE
                 else -> KIND_NONE
             }
@@ -274,6 +275,19 @@ internal class WorldDynamicLightSet {
             val strip = fx.stripIndex
             val kind = if (strip in stripKinds.indices) stripKinds[strip] else KIND_NONE
             if (kind == KIND_NONE && fx.lightingColorFilter == null) continue
+            if ((kind == KIND_SHOCKWAVE || kind == KIND_SHOCKWAVE_LARGE) &&
+                WorldCombatParticles.isNonExplosionShockwaveEffect(
+                    isShockwaveStrip = kind == KIND_SHOCKWAVE,
+                    isShockwaveLargeStrip = kind == KIND_SHOCKWAVE_LARGE,
+                    layer = fx.layer,
+                    lifeMax = fx.lifeMax,
+                    alpha = fx.alpha,
+                    scaleTo = fx.scaleTo,
+                    hasLightingFilter = fx.lightingColorFilter != null,
+                )
+            ) {
+                continue
+            }
 
             val lifeRatio = if (fx.lifeMax > 0.001f) (fx.life / fx.lifeMax).coerceIn(0f, 1f) else 0.7f
             val fade = if (fx.fadeOut) lifeRatio * lifeRatio else lifeRatio.coerceAtLeast(0.35f)
@@ -293,7 +307,7 @@ internal class WorldDynamicLightSet {
                     val intensity = (0.34f * fade * alpha).coerceAtMost(0.46f)
                     submit(fx.x, fx.y, fx.height, radius, intensity, 1.0f, 0.50f, 0.12f)
                 }
-                KIND_SHOCKWAVE -> {
+                KIND_SHOCKWAVE, KIND_SHOCKWAVE_LARGE -> {
                     val radius = (82f + scale * 40f).coerceAtMost(195f)
                     val intensity = (0.56f * fade * alpha).coerceAtMost(0.72f)
                     resolveColorInto(fx.color, 1.0f, 0.80f, 0.44f)
@@ -372,6 +386,7 @@ internal class WorldDynamicLightSet {
         const val KIND_EXPLOSION = 2
         const val KIND_FLAME = 3
         const val KIND_SHOCKWAVE = 4
+        const val KIND_SHOCKWAVE_LARGE = 5
         const val MERGE_RADIUS_SQ = 22f * 22f
     }
 }

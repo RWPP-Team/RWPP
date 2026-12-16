@@ -39,6 +39,7 @@ import io.github.rwpp.config.HudComponentData
 import io.github.rwpp.game.building.BuildingPlanningController
 import io.github.rwpp.game.hotkeys.NativeGameHotkeys
 import io.github.rwpp.game.hotkeys.NativeTacticalActions
+import io.github.rwpp.game.hotkeys.ReverseMoveController
 import io.github.rwpp.game.hotkeys.SelectionCameraFollowController
 import io.github.rwpp.game.hud.NativeTouchControlBounds
 import io.github.rwpp.game.hud.NativeTouchHudLayout
@@ -144,6 +145,15 @@ internal enum class TouchQuickButton(
         icon = Icons.Default.Delete,
         defaultRelativeX = 0.26f,
         defaultRelativeY = 0.78f,
+    ),
+    REVERSE_MOVE(
+        hudId = "touch_btn_reverse_move",
+        displayNameKey = "rwpp.hud.component.touchBtn.reverseMove",
+        labelKey = "rwpp.tactical.reverseMoveShort",
+        descriptionKey = "rwpp.hotkeys.action.rwppReverseMove",
+        icon = Icons.Default.KeyboardArrowLeft,
+        defaultRelativeX = 0.34f,
+        defaultRelativeY = 0.78f,
     );
 
     companion object {
@@ -201,15 +211,19 @@ internal fun GameScreen.AeroTouchQuickButton(button: TouchQuickButton) {
             when (button) {
                 TouchQuickButton.FOLLOW -> SelectionCameraFollowController.status.active
                 TouchQuickButton.PLANNING_TOGGLE -> BuildingPlanningController.snapshot.enabled
+                TouchQuickButton.REVERSE_MOVE -> ReverseMoveController.isActive()
                 else -> false
             }
         )
     }
-    if (button == TouchQuickButton.FOLLOW || button == TouchQuickButton.PLANNING_TOGGLE) {
+    if (button == TouchQuickButton.FOLLOW || button == TouchQuickButton.PLANNING_TOGGLE ||
+        button == TouchQuickButton.REVERSE_MOVE
+    ) {
         OnGameUpdate {
             val next = when (button) {
                 TouchQuickButton.FOLLOW -> SelectionCameraFollowController.status.active
                 TouchQuickButton.PLANNING_TOGGLE -> BuildingPlanningController.snapshot.enabled
+                TouchQuickButton.REVERSE_MOVE -> ReverseMoveController.isActive()
                 else -> false
             }
             if (active != next) active = next
@@ -234,6 +248,7 @@ internal fun GameScreen.AeroTouchQuickButton(button: TouchQuickButton) {
                         TouchQuickButton.PLANNING_TOGGLE -> GameScope.launch { BuildingPlanningController.toggleMode() }
                         TouchQuickButton.SELECT_BLUEPRINT -> GameScope.launch { BuildingPlanningController.beginBlueprintSelection() }
                         TouchQuickButton.RECLAIM -> GameScope.launch { BuildingPlanningController.beginReclaimSelection() }
+                        TouchQuickButton.REVERSE_MOVE -> GameScope.launch { ReverseMoveController.toggleTargeting() }
                     }
                 },
             )

@@ -12,8 +12,6 @@ package io.github.rwpp.graphicsext.mixin
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
-import com.corrodinggames.rts.game.map.MapLayer
-import com.corrodinggames.rts.game.map.MapTile
 import com.corrodinggames.rts.gameFramework.render.BitmapOrTexture
 import com.corrodinggames.rts.gameFramework.render.GraphicsEngine
 import io.github.rwpp.graphicsext.lighting.DesktopWorldTerrainMaterials
@@ -39,18 +37,5 @@ object WorldTerrainCacheMaterialMixin {
     )
     fun drawTerrain(graphics: GraphicsEngine, texture: BitmapOrTexture, source: Rect, target: RectF, paint: Paint) {
         DesktopWorldTerrainMaterials.drawCachedTerrain(graphics, texture, source, target, paint)
-    }
-}
-
-/** Normal map edits flow through MapLayer.setTile; mark only terrain layers used by the mask. */
-@AsmMixin("com/corrodinggames/rts/game/map/MapLayer")
-object WorldTerrainMutationMixin {
-    @AsmInject(
-        method = "setTile(IILcom/corrodinggames/rts/game/map/MapTile;Z)V",
-        target = InjectionPoint.HEAD,
-        require = 1
-    )
-    fun markTerrainMutation(callback: CallbackInfo, self: Any, x: Int, y: Int, tile: MapTile?, randomVariant: Boolean) {
-        DesktopWorldTerrainMaterials.markTerrainTileChanged(self as MapLayer, x, y)
     }
 }

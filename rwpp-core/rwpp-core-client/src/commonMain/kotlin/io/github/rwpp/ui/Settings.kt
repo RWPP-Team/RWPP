@@ -22,8 +22,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import io.github.rwml.api.Rwml
 import io.github.rwpp.AppContext
 import io.github.rwpp.api.ui.core.LocalWindowManager
@@ -79,6 +82,39 @@ class SettingsScreen(
         val restoreHotkeys = remember {
             synchronized(engine.gameUpdateLock) { NativeGameHotkeys.captureBindings() }
         }
+        val hotkeyButtons = remember {
+            synchronized(engine.gameUpdateLock) { NativeGameHotkeys.buttons() }
+        }
+        var hotkeySlots by remember {
+            mutableStateOf(
+                synchronized(engine.gameUpdateLock) {
+                    NativeGameHotkeys.effectiveBindingSlots(hotkeyButtons, settings)
+                }
+            )
+        }
+        val hotkeyConflicts = remember(hotkeySlots) {
+            NativeGameHotkeys.detectConflicts(hotkeySlots)
+        }
+        val items = remember {
+            listOf(
+                "graphics",
+                "appearance",
+                "gameplay",
+                "hotkeys",
+                "audio",
+                "networking",
+                "developer",
+                "rwpp-client",
+                "rwpp-theme",
+            )
+        }
+        val hotkeysTabIndex = remember(items) { items.indexOf("hotkeys").coerceAtLeast(0) }
+        fun applyHotkeyChanges() {
+            hotkeySlots = synchronized(engine.gameUpdateLock) {
+                NativeGameHotkeys.apply(settings)
+                NativeGameHotkeys.effectiveBindingSlots(hotkeyButtons, settings)
+            }
+        }
         val originalHudComponents = remember { gameScreen.dataList.toList() }
         val originalTheme = remember { UI.selectedColorSchemeName }
         val originalBackground = remember { UI.backgroundImagePath }
@@ -121,6 +157,11 @@ class SettingsScreen(
 
         fun saveAndReturn() {
             if (finished) return
+            if (hotkeyConflicts.hasConflicts) {
+                showExitPrompt = false
+                selectedItem = hotkeysTabIndex
+                return
+            }
             settings.backgroundImagePath = backgroundImagePath
             runCatching {
                 configIO.saveAllConfig()
@@ -165,6 +206,12 @@ class SettingsScreen(
             onSave = ::saveAndReturn,
             onDiscard = ::discardAndReturn,
             onContinue = { showExitPrompt = false },
+            saveEnabled = !hotkeyConflicts.hasConflicts,
+            saveBlockedMessage = if (hotkeyConflicts.hasConflicts) {
+                readI18n("rwpp.hotkeys.conflictSaveBlocked", hotkeyConflicts.conflictCount)
+            } else {
+                null
+            },
         )
         DisposableEffect(editSession) {
             onDispose {
@@ -173,18 +220,6 @@ class SettingsScreen(
                 }
             }
         }
-
-        val items = listOf(
-            "graphics",
-            "appearance",
-            "gameplay",
-            "hotkeys",
-            "audio",
-            "networking",
-            "developer",
-            "rwpp-client",
-            "rwpp-theme"
-        )
 
         val tabLabels = remember(items) {
             items.map { itemKey ->
@@ -236,6 +271,7 @@ class SettingsScreen(
                             text = readI18n("rwpp.common.exitAndSave"),
                             onClick = ::saveAndReturn,
                             clickSound = Sounds.closePopup,
+                            enabled = !hotkeyConflicts.hasConflicts,
                             modifier = Modifier.width(130.dp).padding(start = 8.dp),
                         )
                     }
@@ -249,6 +285,36 @@ class SettingsScreen(
                         onTabSelected = { selectedItem = it },
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    if (hotkeyConflicts.hasConflicts && items[activeItem] != "hotkeys") {
+                        val errorColor = MaterialTheme.colorScheme.error
+                        val bannerShape = io.github.rwpp.api.ui.theme.LocalRwppThemeStyle.current.shapes.control
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(bannerShape)
+                                .background(errorColor.copy(alpha = 0.08f))
+                                .border(1.5.dp, errorColor, bannerShape)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = readI18n("rwpp.hotkeys.conflictSaveBlocked", hotkeyConflicts.conflictCount),
+                                color = errorColor,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f),
+                            )
+                            AeroButton(
+                                text = readI18n("rwpp.hotkeys.viewHotkeys"),
+                                onClick = { selectedItem = hotkeysTabIndex },
+                                isDanger = true,
+                                modifier = Modifier.width(132.dp),
+                            )
+                        }
+                    }
 
                     AeroDivider(modifier = Modifier.padding(vertical = 10.dp))
 
@@ -270,7 +336,13 @@ class SettingsScreen(
 
                                 when (activeCategory) {
                                     "appearance" -> UnitAppearancePreferences(settings)
-                                    "hotkeys" -> HotkeySettings(settings)
+                                    "hotkeys" -> HotkeySettings(
+                                        settings = settings,
+                                        buttons = hotkeyButtons,
+                                        slotsByAction = hotkeySlots,
+                                        conflictReport = hotkeyConflicts,
+                                        onHotkeysChanged = ::applyHotkeyChanges,
+                                    )
                                     "graphics" -> AeroSettingGroup(
                                         title = "GRAPHICS",
                                         tag = "DISPLAY"
@@ -479,6 +551,35 @@ class SettingsScreen(
                                         SettingsSliderRW("gameVolume")
                                         SettingsSliderRW("interfaceVolume")
                                         SettingsSliderRW("musicVolume")
+                                        AeroSettingToggle(
+                                            label = readI18n("rwpp.settings.enhancedGameSounds"),
+                                            defaultValue = settings.enhancedGameSounds,
+                                            subLabel = readI18n("rwpp.settings.enhancedGameSounds.hint"),
+                                            onCheckedChange = { settings.enhancedGameSounds = it },
+                                        )
+                                        var enhancedWorldAmbience by remember { mutableStateOf(settings.enhancedWorldAmbience) }
+                                        var worldAmbienceVolume by remember { mutableStateOf(settings.worldAmbienceVolume.coerceIn(0f, 1.5f)) }
+                                        AeroSettingToggle(
+                                            label = readI18n("rwpp.settings.enhancedWorldAmbience"),
+                                            defaultValue = enhancedWorldAmbience,
+                                            subLabel = readI18n("rwpp.settings.enhancedWorldAmbience.hint"),
+                                            onCheckedChange = {
+                                                enhancedWorldAmbience = it
+                                                settings.enhancedWorldAmbience = it
+                                            },
+                                        )
+                                        if (enhancedWorldAmbience) {
+                                            AeroSettingSlider(
+                                                value = worldAmbienceVolume,
+                                                onValueChange = {
+                                                    worldAmbienceVolume = it
+                                                    settings.worldAmbienceVolume = it
+                                                },
+                                                label = readI18n("rwpp.settings.worldAmbienceVolume"),
+                                                valueRange = 0f..1.5f,
+                                                valueFormat = { "${(it * 100f).toInt()}%" },
+                                            )
+                                        }
                                         MusicPreferences(settings)
                                     }
 

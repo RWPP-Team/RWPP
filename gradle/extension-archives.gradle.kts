@@ -153,6 +153,15 @@ val verifyExtension: (File, Boolean) -> Unit = { archive, android ->
         check(zip.getEntry("composeResources/io.github.rwpp.generated/drawable/logo.png") != null) { "Missing client composeResources" }
         check(zip.getEntry("composeResources/io.github.rwpp.api.ui.aero.generated/drawable/metal.png") != null) { "Missing aero composeResources" }
         check(zip.getEntry("composeResources/io.github.rwpp.api.ui.theme.generated/font/Valorax-lg25V.otf") != null) { "Missing theme composeResources" }
+        for (requiredSound in listOf(
+            "rwpp/sounds/openhv/attack.wav",
+            "rwpp/sounds/openhv/lighting_burst.ogg",
+            "rwpp/sounds/openhv/nuke_explode.ogg",
+            "rwpp/sounds/soundscape/move_tank_tread.ogg",
+            "rwpp/sounds/soundscape/weapon_plasma_cannon.ogg",
+        )) {
+            check(zip.getEntry(requiredSound) != null) { "Missing client sound resource $requiredSound in $archive" }
+        }
 
         val service = checkNotNull(zip.getEntry("META-INF/services/org.slf4j.spi.SLF4JServiceProvider"))
         val provider = zip.getInputStream(service).reader(Charsets.UTF_8).use { it.readText().trim() }
@@ -353,6 +362,8 @@ val aeroAndroidComposeAssets: Provider<Directory> =
     project(":rwpp-api-ui-aero").layout.buildDirectory.dir("generated/assets/copyReleaseComposeResourcesToAndroidAssets")
 val clientAndroidComposeAssets: Provider<Directory> =
     project(":rwpp-core-client").layout.buildDirectory.dir("generated/assets/copyReleaseComposeResourcesToAndroidAssets")
+val clientCommonResources: File =
+    project(":rwpp-core-client").file("src/commonMain/resources")
 
 val androidProgram: TaskProvider<Jar> = tasks.register<Jar>("rwppAndroidProgramJar") {
     group = "build"
@@ -461,6 +472,7 @@ val rwppAndroidExtensionJar: TaskProvider<Jar> = tasks.register<Jar>("rwppAndroi
     from(descriptorDirectory)
     from(androidServicesDirectory)
     from(clientAndroidComposeAssets)
+    from(clientCommonResources) { exclude("META-INF/extension.properties") }
     from(themeAndroidComposeAssets)
     from(aeroAndroidComposeAssets)
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
@@ -480,6 +492,7 @@ val generateAndroidExtensionPartsManifest = tasks.register("generateAndroidExten
         ":rwpp-api-ui-aero:copyReleaseComposeResourcesToAndroidAssets"
     )
     inputs.files(androidRuntimeJars, androidRuntimeAars)
+    inputs.dir(clientCommonResources)
     inputs.file(rootProject.file("gradle/module-versions.properties"))
     inputs.property("version", provider { project.version.toString() })
     outputs.file(androidPartsManifestFile)
@@ -493,7 +506,10 @@ val generateAndroidExtensionPartsManifest = tasks.register("generateAndroidExten
             "extensionAndroidRuntimeClasspath",
             listOf("jar", "android-classes-jar"),
             mapOf(
-                "rwpp-core-client" to collectDirEntries(clientAndroidComposeAssets.get().asFile),
+                "rwpp-core-client" to (
+                    collectDirEntries(clientAndroidComposeAssets.get().asFile) +
+                        collectDirEntries(clientCommonResources)
+                    ),
                 "rwpp-api-ui-theme" to collectDirEntries(themeAndroidComposeAssets.get().asFile),
                 "rwpp-api-ui-aero" to collectDirEntries(aeroAndroidComposeAssets.get().asFile)
             )

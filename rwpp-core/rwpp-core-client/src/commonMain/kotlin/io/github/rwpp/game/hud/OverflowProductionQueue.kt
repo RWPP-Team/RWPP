@@ -88,17 +88,12 @@ internal object OverflowProductionQueue {
 
     fun canAdd(action: SpecialAction, units: List<GameUnit>, nativeAvailable: Boolean, unlocked: Boolean): Boolean {
         if (!manages(action)) return nativeAvailable
-        val stockpile = stockpileAction(action) != null
-        if (!stockpile && nativeAvailable) return true
+        if (nativeAvailable) return true
         if (!unlocked) return false
         val enhancedProduction = enhanced
         return owners(action, units).any { owner ->
             val owned = resolveQueueAction(owner, action.storedActionId) ?: return@any false
-            if (stockpile) {
-                hasStockpileRoom(owner, owned) && canEnqueueStockpile(admission(owner, owned), canWaitForStockpile(owner))
-            } else {
-                canEnqueue(admission(owner, owned), enhancedProduction)
-            }
+            canEnqueue(admission(owner, owned), enhancedProduction)
         }
     }
 
@@ -109,7 +104,7 @@ internal object OverflowProductionQueue {
 
     /** A read-only snapshot of waiting orders for the current selection. Caller holds the game update lock. */
     fun selectedWaitingOrders(engine: GameEngine, selection: List<GameUnit>): Map<String, Int> {
-        if ((!enabled && !enhanced) || map !== engine.map || team !== engine.playerTeam ||
+        if (!enabled || map !== engine.map || team !== engine.playerTeam ||
             pending.isEmpty() || selection.isEmpty()
         ) return emptyMap()
         val counts = linkedMapOf<String, Int>()
@@ -127,7 +122,7 @@ internal object OverflowProductionQueue {
     }
 
     fun pendingCountForFactory(unit: GameUnit): Int =
-        if ((!enabled && !enhanced) || unit !is OrderableUnit) 0 else pending[unit]?.size ?: 0
+        if (!enabled || unit !is OrderableUnit) 0 else pending[unit]?.size ?: 0
 
     internal fun canEnqueue(state: Admission, enhancedProduction: Boolean): Boolean =
         when (state) {
@@ -136,30 +131,21 @@ internal object OverflowProductionQueue {
             Admission.Blocked -> false
         }
 
-    internal fun canEnqueueStockpile(state: Admission, waitingEnabled: Boolean): Boolean =
-        state == Admission.Ready || waitingEnabled && canEnqueue(state, enhancedProduction = true)
-
     internal fun canSubmitNextOrder(enhancedProduction: Boolean, nativeQueueEmpty: Boolean): Boolean =
         !enhancedProduction || nativeQueueEmpty
-
-    private fun canWaitForStockpile(owner: OrderableUnit): Boolean =
-        enabled || enhanced && (pending[owner]?.isNotEmpty() == true || !(owner as FactoryInterface).isQueueEmpty)
 
     fun enqueue(engine: GameEngine, action: SpecialAction, units: List<OrderableUnit>): Boolean {
         if (!manages(action) || !syncSession(engine)) return false
         val enhancedProduction = enhanced
-        val stockpile = stockpileAction(action) != null
         val assignOne = action.isUnitSpecificAction
         val candidates = owners(action, units).filter { canControl(engine, it) }.mapNotNull { owner ->
             val owned = resolveQueueAction(owner, action.storedActionId) ?: return@mapNotNull null
-            if (stockpile && !hasStockpileRoom(owner, owned)) return@mapNotNull null
             owner to admission(owner, owned)
         }
-        val ready = !stockpile && !enhancedProduction && candidates.any { it.second == Admission.Ready }
-        val waiting = candidates.filter { (owner, state) ->
-            if (stockpile) canEnqueueStockpile(state, canWaitForStockpile(owner)) else canEnqueue(state, enhancedProduction)
+        val ready = !enhancedProduction && candidates.any { it.second == Admission.Ready }
+        val waiting = candidates.filter { (_, state) ->
+            canEnqueue(state, enhancedProduction)
         }.map { it.first }
-        if (stockpile && waiting.isEmpty()) return true
         if (waiting.isEmpty() || assignOne && ready) return false
         val ui = engine.interfaceEngine
         val batch = hudQueueBatch(action.canQueueMultiple(), ui.isShiftKeyDown(engine), ui.isCtrlKeyDown(engine))
@@ -182,7 +168,7 @@ internal object OverflowProductionQueue {
                 val id = action.storedActionId
                 val queue = pending.getOrPut(owner) { ArrayDeque() }
                 // A non-repeatable action can occupy at most one future slot on this unit.
-                if (!stockpile && !action.canQueueMultiple() && id in queue) continue
+                if (!action.canQueueMultiple() && id in queue) continue
                 if (queue.size == LIMIT) full = true else queue.addLast(id)
             }
         }
@@ -315,7 +301,7 @@ internal object OverflowProductionQueue {
             while (requests.isNotEmpty()) {
                 val id = requests.first()
                 val action = resolveQueueAction(owner, id)
-                if (action == null || !waitingEnabled && stockpileAction(action) == null) {
+                if (action == null || !waitingEnabled) {
                     requests.removeFirst()
                     markChanged()
                     continue
@@ -554,7 +540,7 @@ internal object OverflowProductionQueue {
             for (token in tokens) {
                 val id = ActionId.getOrCreate(token)
                 val action = resolveQueueAction(owner, id) ?: continue
-                if (stockpileAction(action) == null && !action.canQueueMultiple() && id in queue) continue
+                if (!action.canQueueMultiple() && id in queue) continue
                 queue.addLast(id)
             }
             if (queue.isNotEmpty()) pending[owner] = queue
@@ -631,7 +617,7 @@ internal object OverflowProductionQueue {
     private fun syncSession(engine: GameEngine): Boolean {
         val currentMap = engine.map
         val currentTeam = engine.playerTeam
-        val active = (enabled || enhanced) && currentMap != null && currentMap.mapLoaded && currentTeam != null &&
+        val active = enabled && currentMap != null && currentMap.mapLoaded && currentTeam != null &&
                 !engine.replayEngine.isPlayingReplay && !isAeroLiveObserver(engine)
         if (!active || map !== currentMap || team !== currentTeam) {
             // A reconnect resync or a reload replaces the map and every unit reference. Persist
@@ -645,21 +631,21 @@ internal object OverflowProductionQueue {
     }
 
     private fun manages(action: SpecialAction): Boolean =
-        (enabled || enhanced && stockpileAction(action) != null) && isProductionAction(action)
+        enabled && isProductionAction(action)
 
     private fun isProductionAction(action: SpecialAction): Boolean =
         (action.actionType == ActionType.none || action.actionType == ActionType.popupQueue) &&
             !isExcludedSpecialProduction(owner = null, action = action)
 
     /**
-     * Legacy hardcoded launchers and special queue actions without a supported ammo limit
-     * use their native queues.
+     * Nuke/anti-nuke silos and special stockpile/ammo actions bypass the waiting queue so each
+     * click submits directly to the native build queue without deferred waiting.
      */
     internal fun isExcludedSpecialProduction(owner: OrderableUnit?, action: SpecialAction): Boolean {
         val nativeAction = (action as? IndirectedAction)?.wrappedAction ?: action
         val effectiveOwner = (action as? IndirectedAction)?.targetUnit ?: owner
         if (effectiveOwner is NukeLauncher || effectiveOwner is AntiNukeLauncher) return true
-        if (stockpileAction(nativeAction) != null) return false
+        if (isStockpileProductionAction(nativeAction)) return true
         return isExcludedSpecialProduction(
             category = runCatching { nativeAction.actionCategory }.getOrNull(),
             producesUnitType = runCatching { nativeAction.unitType != null }.getOrDefault(false),
@@ -673,23 +659,11 @@ internal object OverflowProductionQueue {
         canQueueMultiple: Boolean,
     ): Boolean = category == SpecialActionCategory.queueUnit && !producesUnitType && !canQueueMultiple
 
-    private fun stockpileAction(action: SpecialAction): ExtraAction? {
-        val nativeAction = (action as? IndirectedAction)?.wrappedAction ?: action
-        val extra = nativeAction as? ExtraAction ?: return null
-        val config = extra.config
-        val limit = config.isActive as? AmmoIncludingQueuedBoolean ?: return null
-        return extra.takeIf {
-            extra.delayedLinkedUnitType == null && config.allowMultipleInQueue &&
-                limit.lessThan > 0f && (config.addResources?.ammo ?: 0) > 0
-        }
-    }
-
-    private fun hasStockpileRoom(owner: OrderableUnit, action: SpecialAction): Boolean {
-        val config = stockpileAction(action)?.config ?: return false
-        val limit = config.isActive as AmmoIncludingQueuedBoolean
-        val waiting = pending[owner]?.count { it == action.storedActionId } ?: 0
-        // The engine's value already includes stockpiled ammo and the native queue.
-        return limit.getValue(owner) + waiting * config.addResources.ammo < limit.lessThan
+    private fun isStockpileProductionAction(action: SpecialAction): Boolean {
+        val extra = action as? ExtraAction ?: return false
+        if (extra.delayedLinkedUnitType != null || extra.canQueueMultiple()) return false
+        val config = extra.config ?: return false
+        return (config.addResources?.ammo ?: 0) > 0 || config.isActive is AmmoIncludingQueuedBoolean
     }
 
     internal enum class Admission { Ready, Resources, Waiting, Blocked }

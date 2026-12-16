@@ -19,6 +19,28 @@ internal data class ReplayTimelineMetadata(
     val commandCount: Int,
 )
 
+internal enum class ReplayIntegrityStatus {
+    HEALTHY,
+    MISSING_FOOTER,
+    TRUNCATED_TAIL,
+    UNRECOVERABLE,
+    ;
+
+    val repairable: Boolean
+        get() = this == MISSING_FOOTER || this == TRUNCATED_TAIL
+}
+
+internal data class ReplayInspectionReport(
+    val status: ReplayIntegrityStatus,
+    val lastValidByteOffset: Long,
+    val stoppedFrame: Int,
+    val estimatedTimeMillis: Int,
+    val commandCount: Int,
+    val resyncCount: Int,
+    val strictTimeline: ReplayTimelineMetadata?,
+    val recoveredTimeline: ReplayTimelineMetadata?,
+)
+
 /** Use the same abstract replay directory and mounted-storage backend as the game. */
 internal object ReplayFiles {
     /** FileLoader treats relative paths as virtual asset paths on desktop. File-based
@@ -54,6 +76,9 @@ internal object ReplayFiles {
         "Cannot open replay ${replay.name}"
     }
 
+    fun lastModifiedMillis(replay: Replay): Long? =
+        runCatching { file(replay).lastModified().takeIf { it > 0L } }.getOrNull()
+
     fun readMapSidecar(replay: Replay, read: (InputStream) -> ByteArray): ByteArray? {
         val sidecar = file(replay, ".map")
         if (!fileExists(sidecar)) return null
@@ -74,88 +99,419 @@ internal object ReplayFiles {
         }
     }
 
-    internal fun readTimelineMetadata(source: InputStream): ReplayTimelineMetadata? {
+    /**
+     * Reads complete end metadata, falling back to a recovered timeline for unfinalized or
+     * truncated-tail replays that still contain a valid initial save and recorded blocks.
+     */
+    fun readTimelineMetadataOrRecover(replayName: String): ReplayTimelineMetadata? {
+        val report = inspect(replayName) ?: return null
+        return report.strictTimeline ?: report.recoveredTimeline
+    }
+
+    internal fun readTimelineMetadata(source: InputStream): ReplayTimelineMetadata? =
+        inspect(source).strictTimeline
+
+    fun inspect(replay: Replay): ReplayInspectionReport? = inspect(replay.name)
+
+    fun inspect(replayName: String): ReplayInspectionReport? {
+        val source = try {
+            FileLoader.openByPath(file(replayName))
+        } catch (_: Exception) {
+            null
+        } ?: return null
         return try {
-            val input = DataInputStream(BufferedInputStream(source))
-            if (input.readUTF() != "rustedWarfareReplay") return null
+            source.use { inspect(it) }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun inspect(source: InputStream): ReplayInspectionReport {
+        val counting = CountingInputStream(BufferedInputStream(source))
+        val input = DataInputStream(counting)
+        try {
+            if (input.readUTF() != "rustedWarfareReplay") return unrecoverableReport()
             input.readInt() // Engine version code.
             val saveVersion = input.readInt()
-            if (saveVersion < 11) return null
+            if (saveVersion < 11) return unrecoverableReport()
             input.readUTF() // Platform details.
             input.readBoolean() // Demo version.
+        } catch (_: Exception) {
+            return unrecoverableReport()
+        }
 
-            var sawGameSave = false
-            var sawEnd = false
-            var finalWaitFrame: Int? = null
-            var previousBlockName: String? = null
-            while (true) {
-                val blockName = try {
-                    input.readUTF()
-                } catch (_: EOFException) {
-                    return null
-                }
-                val blockLength = input.readInt()
-                if (blockLength < 0) return null
+        var sawGameSave = false
+        var sawEnd = false
+        var sawTruncatedTail = false
+        var lastValidPreEndOffset = 0L
+        var finalWaitFrame: Int? = null
+        var maxFrame = 0
+        var commandCount = 0
+        var resyncCount = 0
+        var lastResyncFrame = 0
+        var lastResyncTimeMillis: Int? = null
+        var previousBlockName: String? = null
 
+        while (true) {
+            val blockStartOffset = counting.bytesRead
+            val blockName = try {
+                input.readUTF()
+            } catch (_: EOFException) {
+                if (counting.bytesRead > blockStartOffset) sawTruncatedTail = true
+                break
+            } catch (_: Exception) {
+                sawTruncatedTail = true
+                break
+            }
+            val blockLength = try {
+                input.readInt()
+            } catch (_: Exception) {
+                sawTruncatedTail = true
+                break
+            }
+            if (blockLength < 0 || blockLength > MAX_SINGLE_BLOCK_BYTES) {
+                sawTruncatedTail = true
+                break
+            }
+
+            try {
                 when (blockName) {
                     "gamesave" -> {
-                        if (sawGameSave || sawEnd) return null
+                        if (sawGameSave || sawEnd) {
+                            sawTruncatedTail = true
+                            break
+                        }
                         skipFully(input, blockLength)
                         sawGameSave = true
+                        lastValidPreEndOffset = counting.bytesRead
+                    }
+
+                    "rc" -> {
+                        if (!sawGameSave || sawEnd || blockLength < Int.SIZE_BYTES) {
+                            sawTruncatedTail = true
+                            break
+                        }
+                        val frame = input.readInt()
+                        skipFully(input, blockLength - Int.SIZE_BYTES)
+                        if (frame >= 0 && frame != Int.MAX_VALUE) maxFrame = maxOf(maxFrame, frame)
+                        commandCount++
+                        lastValidPreEndOffset = counting.bytesRead
                     }
 
                     "wait" -> {
-                        if (sawEnd) return null
-                        if (blockLength != Int.SIZE_BYTES) return null
-                        finalWaitFrame = input.readInt()
+                        if (!sawGameSave || sawEnd || blockLength != Int.SIZE_BYTES) {
+                            sawTruncatedTail = true
+                            break
+                        }
+                        val frame = input.readInt()
+                        finalWaitFrame = frame
+                        if (frame >= 0 && frame != Int.MAX_VALUE) maxFrame = maxOf(maxFrame, frame)
+                        lastValidPreEndOffset = counting.bytesRead
+                    }
+
+                    "cs", "es", "chat" -> {
+                        if (!sawGameSave || sawEnd) {
+                            sawTruncatedTail = true
+                            break
+                        }
+                        if (blockLength >= Int.SIZE_BYTES) {
+                            val frame = input.readInt()
+                            skipFully(input, blockLength - Int.SIZE_BYTES)
+                            if (frame >= 0 && frame != Int.MAX_VALUE) maxFrame = maxOf(maxFrame, frame)
+                        } else {
+                            skipFully(input, blockLength)
+                        }
+                        lastValidPreEndOffset = counting.bytesRead
+                    }
+
+                    "resync" -> {
+                        if (!sawGameSave || sawEnd) {
+                            sawTruncatedTail = true
+                            break
+                        }
+                        if (blockLength >= Int.SIZE_BYTES * 3) {
+                            val frame = input.readInt()
+                            val resyncTick = input.readInt()
+                            val resyncTime = input.readInt()
+                            skipFully(input, blockLength - Int.SIZE_BYTES * 3)
+                            val effectiveFrame = maxOf(frame, resyncTick)
+                            if (effectiveFrame >= 0 && effectiveFrame != Int.MAX_VALUE) {
+                                maxFrame = maxOf(maxFrame, effectiveFrame)
+                                lastResyncFrame = effectiveFrame
+                            }
+                            if (resyncTime >= 0) lastResyncTimeMillis = resyncTime
+                        } else {
+                            skipFully(input, blockLength)
+                        }
+                        resyncCount++
+                        lastValidPreEndOffset = counting.bytesRead
                     }
 
                     "end" -> {
-                        if (sawEnd || blockLength != 0 || finalWaitFrame == null) return null
+                        if (!sawGameSave || sawEnd || blockLength != 0 || finalWaitFrame == null) {
+                            sawTruncatedTail = true
+                            break
+                        }
                         sawEnd = true
                     }
 
                     "endReplayMetaData" -> {
                         if (!sawGameSave || !sawEnd || previousBlockName != "end" ||
                             blockLength > MAX_REPLAY_METADATA_BYTES
-                        ) return null
+                        ) {
+                            sawTruncatedTail = true
+                            break
+                        }
                         val payload = ByteArray(blockLength)
                         input.readFully(payload)
                         val metadata = DataInputStream(ByteArrayInputStream(payload))
                         val metadataVersion = metadata.readByte().toInt()
                         val stoppedFrame = metadata.readInt()
                         val stoppedTimeMillis = metadata.readInt()
-                        val commandCount = metadata.readInt()
-                        val resyncCount = metadata.readInt()
+                        val metaCommandCount = metadata.readInt()
+                        val metaResyncCount = metadata.readInt()
                         val textMetadata = metadata.readUTF()
                         val expectedText =
-                            "{frames:$stoppedFrame,time:$stoppedTimeMillis,commandCount:$commandCount,resyncCount:$resyncCount}"
+                            "{frames:$stoppedFrame,time:$stoppedTimeMillis,commandCount:$metaCommandCount,resyncCount:$metaResyncCount}"
 
-                        if (metadata.available() != 0 || metadataVersion != 0 ||
-                            stoppedFrame < 0 || stoppedFrame == Int.MAX_VALUE ||
-                            stoppedTimeMillis < 0 || commandCount < 0 || resyncCount < 0 ||
-                            finalWaitFrame != stoppedFrame || textMetadata != expectedText
+                        if (metadata.available() == 0 && metadataVersion == 0 &&
+                            stoppedFrame >= 0 && stoppedFrame != Int.MAX_VALUE &&
+                            stoppedTimeMillis >= 0 && metaCommandCount >= 0 && metaResyncCount >= 0 &&
+                            finalWaitFrame == stoppedFrame && textMetadata == expectedText
                         ) {
-                            return null
+                            val strict = ReplayTimelineMetadata(
+                                stoppedFrame = stoppedFrame,
+                                gameTimeMillis = stoppedTimeMillis,
+                                commandCount = metaCommandCount,
+                            )
+                            return ReplayInspectionReport(
+                                status = ReplayIntegrityStatus.HEALTHY,
+                                lastValidByteOffset = counting.bytesRead,
+                                stoppedFrame = stoppedFrame,
+                                estimatedTimeMillis = stoppedTimeMillis,
+                                commandCount = metaCommandCount,
+                                resyncCount = metaResyncCount,
+                                strictTimeline = strict,
+                                recoveredTimeline = strict,
+                            )
                         }
-                        return ReplayTimelineMetadata(
-                            stoppedFrame = stoppedFrame,
-                            gameTimeMillis = stoppedTimeMillis,
-                            commandCount = commandCount,
-                        )
+                        sawTruncatedTail = true
+                        break
                     }
 
                     else -> {
-                        if (sawEnd) return null
+                        if (!sawGameSave || sawEnd || !isPlausibleBlockName(blockName)) {
+                            sawTruncatedTail = true
+                            break
+                        }
                         skipFully(input, blockLength)
+                        lastValidPreEndOffset = counting.bytesRead
                     }
                 }
-                previousBlockName = blockName
+            } catch (_: Exception) {
+                sawTruncatedTail = true
+                break
             }
-            @Suppress("UNREACHABLE_CODE")
-            null
-        } catch (_: Exception) {
-            null
+            previousBlockName = blockName
+        }
+
+        if (!sawGameSave || lastValidPreEndOffset <= 0L) return unrecoverableReport()
+
+        val recoveredFrame = maxOf(maxFrame, (finalWaitFrame ?: 0).coerceAtLeast(0))
+        val estimatedTimeMillis = estimateReplayTimeMillis(
+            stoppedFrame = recoveredFrame,
+            lastResyncFrame = lastResyncFrame,
+            lastResyncTimeMillis = lastResyncTimeMillis,
+        )
+        val recovered = ReplayTimelineMetadata(
+            stoppedFrame = recoveredFrame,
+            gameTimeMillis = estimatedTimeMillis,
+            commandCount = commandCount,
+        )
+        val status = if (sawTruncatedTail || sawEnd) {
+            ReplayIntegrityStatus.TRUNCATED_TAIL
+        } else {
+            ReplayIntegrityStatus.MISSING_FOOTER
+        }
+        return ReplayInspectionReport(
+            status = status,
+            lastValidByteOffset = lastValidPreEndOffset,
+            stoppedFrame = recoveredFrame,
+            estimatedTimeMillis = estimatedTimeMillis,
+            commandCount = commandCount,
+            resyncCount = resyncCount,
+            strictTimeline = null,
+            recoveredTimeline = recovered,
+        )
+    }
+
+    /**
+     * Repairs an unfinalized or trailing-truncated replay stream by preserving every intact block
+     * up to [ReplayInspectionReport.lastValidByteOffset] and writing the canonical native footer.
+     */
+    internal fun repairStream(
+        openSource: () -> InputStream,
+        output: OutputStream,
+    ): ReplayInspectionReport {
+        val report = openSource().use { inspect(it) }
+        if (report.status == ReplayIntegrityStatus.HEALTHY) return report
+        require(report.status.repairable) { "Replay cannot be repaired: header or initial save is damaged" }
+
+        val bufferedOut = BufferedOutputStream(output)
+        openSource().use { source ->
+            copyExactBytes(source, bufferedOut, report.lastValidByteOffset)
+        }
+        val dataOut = DataOutputStream(bufferedOut)
+        writeCanonicalFooter(
+            output = dataOut,
+            stoppedFrame = report.stoppedFrame,
+            stoppedTimeMillis = report.estimatedTimeMillis,
+            commandCount = report.commandCount,
+            resyncCount = report.resyncCount,
+        )
+        dataOut.flush()
+        bufferedOut.flush()
+        return report
+    }
+
+    /** Safely repairs a damaged replay file in-place with verification and automatic rollback. */
+    fun repair(replay: Replay): ReplayInspectionReport {
+        val target = file(replay)
+        val initial = inspect(replay) ?: error("Cannot open replay ${replay.name}")
+        if (initial.status == ReplayIntegrityStatus.HEALTHY) return initial
+        require(initial.status.repairable) { "Replay header or initial save is damaged and cannot be repaired" }
+
+        val originalModified = runCatching { target.lastModified() }.getOrDefault(0L)
+        val tempFile = file(replay, ".repair.tmp")
+        val backupFile = file(replay, ".repair.bak")
+        if (fileExists(tempFile)) FileLoader.deleteFile(tempFile)
+        if (fileExists(backupFile)) FileLoader.deleteFile(backupFile)
+
+        try {
+            val out = checkNotNull(FileLoader.openOutput(tempFile, false)) {
+                "Cannot create temporary repair file for ${replay.name}"
+            }
+            out.use {
+                repairStream(openSource = { open(replay) }, output = it)
+            }
+            val verified = FileLoader.openByPath(tempFile)?.use { inspect(it) }
+                ?: error("Cannot read back repaired replay ${replay.name}")
+            check(verified.status == ReplayIntegrityStatus.HEALTHY) {
+                "Repaired replay failed verification (${verified.status})"
+            }
+            if (originalModified > 0L) runCatching { tempFile.setLastModified(originalModified) }
+
+            check(FileLoader.renameFile(target, backupFile)) { "Cannot stage backup for ${replay.name}" }
+            try {
+                check(FileLoader.renameFile(tempFile, target)) { "Cannot replace replay ${replay.name}" }
+            } catch (failure: Throwable) {
+                runCatching { FileLoader.renameFile(backupFile, target) }
+                throw failure
+            }
+            runCatching { FileLoader.deleteFile(backupFile) }
+            return verified
+        } catch (failure: Throwable) {
+            runCatching { if (fileExists(tempFile)) FileLoader.deleteFile(tempFile) }
+            throw failure
+        }
+    }
+
+    private fun writeCanonicalFooter(
+        output: DataOutputStream,
+        stoppedFrame: Int,
+        stoppedTimeMillis: Int,
+        commandCount: Int,
+        resyncCount: Int,
+    ) {
+        val waitBytes = ByteArrayOutputStream(Int.SIZE_BYTES).apply {
+            DataOutputStream(this).writeInt(stoppedFrame)
+        }.toByteArray()
+        writeBlock(output, "wait", waitBytes)
+        writeBlock(output, "end", ByteArray(0))
+
+        val textMetadata =
+            "{frames:$stoppedFrame,time:$stoppedTimeMillis,commandCount:$commandCount,resyncCount:$resyncCount}"
+        val metaBytes = ByteArrayOutputStream(128).apply {
+            DataOutputStream(this).use { meta ->
+                meta.writeByte(0)
+                meta.writeInt(stoppedFrame)
+                meta.writeInt(stoppedTimeMillis)
+                meta.writeInt(commandCount)
+                meta.writeInt(resyncCount)
+                meta.writeUTF(textMetadata)
+            }
+        }.toByteArray()
+        writeBlock(output, "endReplayMetaData", metaBytes)
+    }
+
+    private fun writeBlock(output: DataOutputStream, name: String, payload: ByteArray) {
+        output.writeUTF(name)
+        output.writeInt(payload.size)
+        output.write(payload)
+    }
+
+    private fun estimateReplayTimeMillis(
+        stoppedFrame: Int,
+        lastResyncFrame: Int,
+        lastResyncTimeMillis: Int?,
+    ): Int {
+        val estimatedLong = if (lastResyncTimeMillis != null) {
+            val deltaFrames = (stoppedFrame - lastResyncFrame).coerceAtLeast(0).toLong()
+            lastResyncTimeMillis.toLong() + (deltaFrames * 1000L) / 60L
+        } else {
+            (stoppedFrame.coerceAtLeast(0).toLong() * 1000L) / 60L
+        }
+        return estimatedLong.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+    }
+
+    private fun isPlausibleBlockName(name: String): Boolean =
+        name.length in 1..64 && name.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '_' || it == '-' }
+
+    private fun unrecoverableReport(): ReplayInspectionReport = ReplayInspectionReport(
+        status = ReplayIntegrityStatus.UNRECOVERABLE,
+        lastValidByteOffset = 0L,
+        stoppedFrame = 0,
+        estimatedTimeMillis = 0,
+        commandCount = 0,
+        resyncCount = 0,
+        strictTimeline = null,
+        recoveredTimeline = null,
+    )
+
+    private fun copyExactBytes(source: InputStream, output: OutputStream, byteCount: Long) {
+        var remaining = byteCount
+        val buffer = ByteArray(16 * 1024)
+        while (remaining > 0L) {
+            val chunk = minOf(buffer.size.toLong(), remaining).toInt()
+            val read = source.read(buffer, 0, chunk)
+            if (read < 0) throw EOFException("Unexpected EOF while copying replay bytes")
+            if (read > 0) {
+                output.write(buffer, 0, read)
+                remaining -= read.toLong()
+            }
+        }
+    }
+
+    private class CountingInputStream(input: InputStream) : FilterInputStream(input) {
+        var bytesRead: Long = 0L
+            private set
+
+        override fun read(): Int {
+            val b = super.read()
+            if (b >= 0) bytesRead++
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val count = super.read(b, off, len)
+            if (count > 0) bytesRead += count.toLong()
+            return count
+        }
+
+        override fun skip(n: Long): Long {
+            val skipped = super.skip(n)
+            if (skipped > 0L) bytesRead += skipped
+            return skipped
         }
     }
 
@@ -175,6 +531,7 @@ internal object ReplayFiles {
     }
 
     private const val MAX_REPLAY_METADATA_BYTES = 4096
+    private const val MAX_SINGLE_BLOCK_BYTES = 256 * 1024 * 1024
 
     fun sourcePath(replay: Replay): String = file(replay).absolutePath
 

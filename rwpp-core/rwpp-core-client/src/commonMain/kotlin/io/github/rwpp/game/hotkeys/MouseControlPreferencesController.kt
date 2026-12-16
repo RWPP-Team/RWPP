@@ -47,17 +47,33 @@ internal object MouseControlPreferencesController {
     )
 
     fun placementButtonPressedOverride(): Boolean? {
-        val access = GameEngine.getInstance().interfaceEngine as? NativeInterfaceAccess ?: return null
-        val button = confirmButton(access.rwppActiveSpecialAction()?.actionType?.name) ?: return null
         val game = runCatching { GameEngine.getInstance() }.getOrNull() ?: return null
+        val access = game.interfaceEngine as? NativeInterfaceAccess ?: return null
+        val active = access.rwppActiveSpecialAction()
+        if (active === ReverseMoveAction && GameEngine.isDesktopVersion() && game.settings.mouseSupport &&
+            NativeGameHotkeys.isReverseMoveHeld()
+        ) {
+            if (!access.rwppTapReleased() && !access.rwppPointerDown()) return false
+            val confirm = ReverseMoveController.desktopConfirmButton(game)
+            val order = ReverseMoveController.desktopOrderButton(game)
+            return game.isMouseButtonDown(confirm) || game.isMouseButtonDown(order)
+        }
+        val button = confirmButton(active?.actionType?.name) ?: return null
         return !(!GameEngine.isDesktopVersion() || !game.settings.mouseSupport ||
                 (!access.rwppTapReleased() && !access.rwppPointerDown())) && game.isMouseButtonDown(button)
     }
 
     fun placementCancelPressedOverride(): Boolean? {
-        val access = GameEngine.getInstance().interfaceEngine as? NativeInterfaceAccess ?: return null
-        val button = confirmButton(access.rwppActiveSpecialAction()?.actionType?.name) ?: return null
         val game = runCatching { GameEngine.getInstance() }.getOrNull() ?: return null
+        val access = game.interfaceEngine as? NativeInterfaceAccess ?: return null
+        val active = access.rwppActiveSpecialAction()
+        if (active === ReverseMoveAction && GameEngine.isDesktopVersion() && game.settings.mouseSupport &&
+            NativeGameHotkeys.isReverseMoveHeld()
+        ) {
+            val order = ReverseMoveController.desktopOrderButton(game)
+            if (game.isMouseButtonDown(order)) return false
+        }
+        val button = confirmButton(active?.actionType?.name) ?: return null
         return !(!GameEngine.isDesktopOrMac() || !game.settings.mouseSupport || !access.rwppTapReleased() ||
                 access.rwppPointerDragging() || access.rwppPointerInSidebar()) && game.isMouseButtonDown(MouseControlButtonRules.oppositeNativeButton(button))
     }

@@ -43,12 +43,17 @@ private val hotkeyActionTranslationKeys = mapOf(
     "action - upgrade" to "rwpp.hotkeys.action.upgrade",
     "action - set rally" to "rwpp.hotkeys.action.setRally",
     "rwpp same type" to "rwpp.hotkeys.action.rwppSameType",
+    "rwpp next unit" to "rwpp.hotkeys.action.rwppNextUnit",
+    "rwpp previous unit" to "rwpp.hotkeys.action.rwppPreviousUnit",
+    "rwpp next subgroup" to "rwpp.hotkeys.action.rwppNextSubgroup",
+    "rwpp previous subgroup" to "rwpp.hotkeys.action.rwppPreviousSubgroup",
     "rwpp follow selection" to "rwpp.hotkeys.action.rwppFollowSelection",
     "rwpp low health" to "rwpp.tactical.lowHealth",
     "rwpp auto load" to "rwpp.tactical.autoLoad",
     "rwpp building planning" to "rwpp.planning.toggle",
     "rwpp reclaim selection" to "rwpp.planning.reclaim",
     "rwpp hold fire" to "rwpp.hud.holdFire.enable",
+    "rwpp reverse move" to "rwpp.hotkeys.action.rwppReverseMove",
 )
 
 /** Resolve engine action names through product-owned translations while keeping unknown actions intact. */

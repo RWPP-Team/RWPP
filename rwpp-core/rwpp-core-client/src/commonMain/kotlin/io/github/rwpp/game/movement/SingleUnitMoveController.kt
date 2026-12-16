@@ -15,6 +15,7 @@ import com.corrodinggames.rts.game.units.actions.ActionId
 import com.corrodinggames.rts.gameFramework.CommandControllerCommand
 import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.api.coroutines.GameScope
+import io.github.rwpp.api.game.impl.ReverseMoveProtocol
 import io.github.rwpp.api.logging.logger
 import io.github.rwpp.appKoin
 import io.github.rwpp.config.Settings
@@ -37,7 +38,9 @@ internal fun sameMoveTarget(a: MovePoint?, b: MovePoint?): Boolean = a != null &
 
 internal fun isSupportedMoveInput(command: CommandControllerCommand): Boolean =
     command.waypoint?.let {
-        if (it.type == WaypointType.repair) it.friendlyConstructionTarget(command.team) != null else it.supportsMoveAssist()
+        if (ReverseMoveProtocol.isReverseMoveWaypoint(it)) false
+        else if (it.type == WaypointType.repair) it.friendlyConstructionTarget(command.team) != null
+        else it.supportsMoveAssist()
     } == true && !command.isReplayCommand &&
         !command.finishNonBuildWaypoints && !command.removeFromQueue && !command.clearWaypointsFirst &&
         !command.hasSystemAction && command.attackMode == null && command.targetUnit == null &&

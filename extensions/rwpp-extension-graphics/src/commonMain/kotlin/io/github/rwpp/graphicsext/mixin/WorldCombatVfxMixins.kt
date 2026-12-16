@@ -63,7 +63,7 @@ object WorldProjectileVfxMixin {
 @AsmMixin("com/corrodinggames/rts/gameFramework/effects/EffectObject")
 object WorldChromaticExplosionEffectMixin {
     private const val HOVER_LASER_GREEN_ARGB = 0xFF2EFF78.toInt()
-    private val hoverLaserGreenFilter = LightingColorFilter(HOVER_LASER_GREEN_ARGB, 0)
+    private val hoverLaserGreenFilter by lazy { LightingColorFilter(HOVER_LASER_GREEN_ARGB, 0) }
 
     @AsmInject(
         method = "draw(Lcom/corrodinggames/rts/gameFramework/GameEngine;Z)Z",
@@ -71,7 +71,7 @@ object WorldChromaticExplosionEffectMixin {
         cancellable = true,
         require = 1,
     )
-    fun suppressMismatchedOrangeExplosion(callback: CallbackInfo, self: Any, engine: GameEngine, shadowPass: Boolean) {
+    fun suppressMismatchedOrangeExplosion(callback: CallbackInfo, self: Any, engine: Any, shadowPass: Boolean) {
         if (shadowPass) return
         val fx = self as EffectObject
         if (WorldGraphicsEnhancements.isEnhancedWorldRenderingEnabled() &&
@@ -136,11 +136,11 @@ object WorldHeatShimmerLayerMixin {
         x2: Float,
         y2: Float,
         z2: Float,
-        original: Operation<EffectObject?>,
-    ): EffectObject? {
+        original: Operation<Any?>,
+    ): Any? {
         val spawned = original.call(x1, y1, z1, x2, y2, z2)
         if (WorldLaserDefenceVfx.isInsideInterceptCall()) {
-            WorldLaserDefenceVfx.onInterceptLineSpawned(x1, y1, z1, x2, y2, z2, spawned)
+            WorldLaserDefenceVfx.onInterceptLineSpawned(x1, y1, z1, x2, y2, z2, spawned as? EffectObject)
         }
         return spawned
     }
@@ -160,7 +160,7 @@ object WorldLaserDefenceInterceptMixin {
     )
     fun enterLaserDefenceIntercept(
         callback: CallbackInfo,
-        unit: OrderableUnit,
+        unit: Any,
         x: Float,
         y: Float,
         z: Float,
@@ -177,7 +177,7 @@ object WorldLaserDefenceInterceptMixin {
     )
     fun exitLaserDefenceIntercept(
         callback: CallbackInfo,
-        unit: OrderableUnit,
+        unit: Any,
         x: Float,
         y: Float,
         z: Float,
@@ -252,9 +252,9 @@ object WorldShieldDamageHookMixin {
         self: Any,
         attacker: Any?,
         amount: Float,
-        proj: Projectile?,
+        proj: Any?,
     ) {
-        WorldShieldRippleRenderer.onUnitBeforeDamage(self as Unit, attacker as? Unit, amount, proj)
+        WorldShieldRippleRenderer.onUnitBeforeDamage(self as Unit, attacker as? Unit, amount, proj as? Projectile)
     }
 }
 
@@ -285,12 +285,12 @@ object WorldMechFactoryNativeDoorSuppressMixin {
     )
     fun suppressNativeMechFactoryDoor(
         callback: CallbackInfo,
-        unit: CustomUnit,
+        unit: Any,
         frameDelta: Float,
         drawOnTop: Boolean,
         shadowPass: Boolean,
     ) {
-        if (WorldFactoryAnimations.shouldSuppressNativeMechFactoryDoor(unit)) {
+        if (WorldFactoryAnimations.shouldSuppressNativeMechFactoryDoor(unit as CustomUnit)) {
             callback.cancel()
         }
     }
@@ -308,8 +308,8 @@ object WorldTurretHeatMixin {
         target = InjectionPoint.RETURN,
         require = 1,
     )
-    fun drawTurretHeat(callback: CallbackInfo, unit: OrderableUnit, turretIndex: Int) {
-        WorldTurretHeatRenderer.drawTurretHeatOverlay(unit, turretIndex)
+    fun drawTurretHeat(callback: CallbackInfo, unit: Any, turretIndex: Int) {
+        WorldTurretHeatRenderer.drawTurretHeatOverlay(unit as OrderableUnit, turretIndex)
     }
 }
 
@@ -340,8 +340,8 @@ object WorldBuildBeamMixin {
         cancellable = true,
         require = 1,
     )
-    fun drawEnhancedWorkBeams(callback: CallbackInfo, frameDelta: Float, builder: BuilderInterface) {
-        if (WorldBuildBeamRenderer.tryDrawWorkBeams(builder)) {
+    fun drawEnhancedWorkBeams(callback: CallbackInfo, frameDelta: Float, builder: Any) {
+        if (WorldBuildBeamRenderer.tryDrawWorkBeams(builder as BuilderInterface)) {
             callback.cancel()
         }
     }

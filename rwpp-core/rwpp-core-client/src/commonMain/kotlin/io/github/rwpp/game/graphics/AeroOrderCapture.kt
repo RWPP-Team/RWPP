@@ -13,7 +13,13 @@ import io.github.rwpp.config.Settings
 import io.github.rwpp.game.minimap.AeroMinimapOrders
 
 /** Coordinates stay in native world space until the UI layer maps them to its canvas. */
-internal data class AeroOrderClick(val x: Float, val y: Float, val attack: Boolean, val time: Long)
+internal data class AeroOrderClick(
+    val x: Float,
+    val y: Float,
+    val attack: Boolean,
+    val time: Long,
+    val reverse: Boolean = false,
+)
 
 internal object AeroOrderClicks {
     private val events = ArrayDeque<AeroOrderClick>()
@@ -21,10 +27,10 @@ internal object AeroOrderClicks {
     private var frameDirty = false
 
     @Synchronized
-    fun add(x: Float, y: Float, attack: Boolean, now: Long = System.currentTimeMillis()) {
+    fun add(x: Float, y: Float, attack: Boolean, now: Long = System.currentTimeMillis(), reverse: Boolean = false) {
         if (!x.isFinite() || !y.isFinite()) return
         if (events.size >= 16) events.removeFirst()
-        events.addLast(AeroOrderClick(x, y, attack, now))
+        events.addLast(AeroOrderClick(x, y, attack, now, reverse))
         frameDirty = true
     }
 

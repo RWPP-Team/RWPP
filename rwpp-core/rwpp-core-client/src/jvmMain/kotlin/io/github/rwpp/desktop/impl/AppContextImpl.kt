@@ -104,6 +104,10 @@ class AppContextImpl : BaseAppContextImpl() {
         try {
             val engine = runCatching { GameEngine.getInstance() }.getOrNull()
             runCatching {
+                val replay = engine?.replayEngine
+                if (replay != null && replay.isRecordingReplay) replay.stop()
+            }
+            runCatching {
                 engine?.settings?.apply {
                     numLoadsSinceRunningGameOrNormalExit = 0
                     numIncompleteLoadAttempts = 0

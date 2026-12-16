@@ -23,6 +23,7 @@ import io.github.rwpp.api.aoi.client.network.ClientSnapshot
 import io.github.rwpp.api.aoi.client.network.CommandIntent
 import io.github.rwpp.api.aoi.core.ActionKind
 import io.github.rwpp.api.aoi.core.CommandKind
+import io.github.rwpp.api.game.impl.ReverseMoveProtocol
 import io.github.rwpp.api.game.impl.RwppCommandOperation
 import io.github.rwpp.api.game.impl.rwppOperation
 import java.util.Collections
@@ -198,7 +199,9 @@ class NativeCommandTranslator(private val maxCommandsPerFrame: Int = 128) {
             }
             return when (waypoint.type) {
                 WaypointType.move, WaypointType.attackMove, WaypointType.patrol -> {
-                    if (waypoint.targetUnit != null || !coordinates(waypoint.targetX, waypoint.targetY)) {
+                    if (waypoint.targetUnit != null || !coordinates(waypoint.targetX, waypoint.targetY) ||
+                        ReverseMoveProtocol.hasUnknownMoveActionId(waypoint)
+                    ) {
                         reject(AoiText.text("veil.nativecommandtranslator.58de413d"))
                     } else {
                         Translation.Accepted(
@@ -206,7 +209,11 @@ class NativeCommandTranslator(private val maxCommandsPerFrame: Int = 128) {
                                 when (waypoint.type) {
                                     WaypointType.attackMove -> CommandKind.ATTACK_MOVE
                                     WaypointType.patrol -> CommandKind.PATROL
-                                    else -> CommandKind.MOVE
+                                    else -> if (ReverseMoveProtocol.isReverseMoveWaypoint(waypoint)) {
+                                        CommandKind.REVERSE_MOVE
+                                    } else {
+                                        CommandKind.MOVE
+                                    }
                                 },
                                 handles,
                                 waypoint.targetX,

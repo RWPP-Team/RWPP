@@ -18,6 +18,7 @@ import com.corrodinggames.rts.gameFramework.network.InputNetStream
 import com.corrodinggames.rts.gameFramework.network.OutputNetStream
 import io.github.rwpp.api.aoi.accessor.CommandScopeAccess
 import io.github.rwpp.api.aoi.core.*
+import io.github.rwpp.api.game.impl.ReverseMoveProtocol
 import java.util.IdentityHashMap
 
 /** Records commands at native dispatch, including AI commands, rather than at network admission. */
@@ -67,7 +68,11 @@ object NativeCommandJournal {
             waypoint == null -> CommandKind.STOP
 
             else -> when (waypoint.type) {
-                WaypointType.move -> CommandKind.MOVE
+                WaypointType.move -> if (ReverseMoveProtocol.isReverseMoveWaypoint(waypoint)) {
+                    CommandKind.REVERSE_MOVE
+                } else {
+                    CommandKind.MOVE
+                }
                 WaypointType.attackMove -> CommandKind.ATTACK_MOVE
                 WaypointType.attack -> CommandKind.ATTACK
                 WaypointType.patrol -> CommandKind.PATROL

@@ -17,6 +17,7 @@ import com.corrodinggames.rts.game.units.air.AmphibiousJet
 import com.corrodinggames.rts.game.units.water.SubmarineUnit
 import com.corrodinggames.rts.gameFramework.CommandControllerCommand
 import io.github.rwpp.api.aoi.core.CommandKind
+import io.github.rwpp.api.game.impl.ReverseMoveProtocol
 
 /** Both authority and prediction reconstruct stock commands from validated, bounded fields. */
 object NativeOrders {
@@ -40,6 +41,8 @@ object NativeOrders {
         command.cancelDuplicateWaypoint = cancelDuplicate
         when (kind) {
             CommandKind.MOVE -> command.setMoveWaypoint(x, y)
+
+            CommandKind.REVERSE_MOVE -> ReverseMoveProtocol.setReverseMoveWaypoint(command, x, y)
 
             CommandKind.ATTACK -> command.setAttackUnitWaypoint(requireNotNull(target))
 

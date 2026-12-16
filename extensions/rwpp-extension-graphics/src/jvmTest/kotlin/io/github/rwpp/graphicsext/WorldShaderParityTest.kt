@@ -56,6 +56,7 @@ class WorldShaderParityTest : DesktopComposeGraphicsTest() {
         "u_materialUvScale" to floatArrayOf(1f, 1f),
         "u_spriteUvScale" to floatArrayOf(1f, 1f),
         "u_worldPerUv" to floatArrayOf(w.toFloat(), h.toFloat()),
+        "u_mapWorldSize" to floatArrayOf(w.toFloat(), h.toFloat()),
         "u_sceneExtent" to floatArrayOf(1f, 1f),
         "u_atmosphereMood" to floatArrayOf(0f),
         "u_weatherMode" to floatArrayOf(0f),
@@ -177,6 +178,123 @@ class WorldShaderParityTest : DesktopComposeGraphicsTest() {
             dBlueB >= 6 && dBlueB > dBlueR + 5,
             "Glowing cyan-blue building core must radiate subtle electric blue halo, got dB=$dBlueB dR=$dBlueR",
         )
+    }
+
+    @Test
+    fun mobileShadersRenderColoredHalosSafeSmokeAndLinearTerrainCleanly() {
+        // 1. POST_MOBILE colored halos + dark smoke safety.
+        val pixels = IntArray(w * h) { i ->
+            val x = i % w
+            val y = i / w
+            when {
+                x in 16..26 && y in 24..34 -> -0x1000000 or (255 shl 16) or (135 shl 8) or 18
+                x in 66..73 && y in 25..33 -> -0x1000000 or (48 shl 16) or (175 shl 8) or 255
+                x in 37..48 && y in 24..36 -> -0x1000000 or (if ((x + y) % 2 == 0) 1 else 0)
+                else -> -0x1000000 or (64 shl 16) or (76 shl 8) or 60
+            }
+        }
+        val postInputs = inputs("post", pixels, android = true)
+        val withBloom = renderSkia(WorldCanvasShaderSources.POST_MOBILE, postInputs, separate = true)
+        val noBloom = renderSkia(
+            WorldCanvasShaderSources.POST_MOBILE,
+            postInputs,
+            separate = true,
+            uniforms = numbers + ("u_dynamicBloom" to floatArrayOf(0f)),
+        )
+        val fireHalo = withBloom[29 * w + 31]
+        val fireBase = noBloom[29 * w + 31]
+        val dFireR = ((fireHalo ushr 16) and 255) - ((fireBase ushr 16) and 255)
+        val dFireB = (fireHalo and 255) - (fireBase and 255)
+        assertTrue(
+            dFireR >= 5 && dFireR > dFireB + 4,
+            "POST_MOBILE orange emissive must radiate warm halo, got dR=$dFireR dB=$dFireB",
+        )
+        val blueHalo = withBloom[29 * w + 77]
+        val blueBase = noBloom[29 * w + 77]
+        val dBlueB = (blueHalo and 255) - (blueBase and 255)
+        val dBlueR = ((blueHalo ushr 16) and 255) - ((blueBase ushr 16) and 255)
+        assertTrue(
+            dBlueB >= 5 && dBlueB > dBlueR + 4,
+            "POST_MOBILE cyan-blue core must radiate blue halo, got dB=$dBlueB dR=$dBlueR",
+        )
+        for (y in 26..34) for (x in 39..45) {
+            val c = withBloom[y * w + x]
+            val r = (c ushr 16) and 255
+            val g = (c ushr 8) and 255
+            val b = c and 255
+            val chroma = maxOf(r, g, b) - minOf(r, g, b)
+            assertTrue(
+                chroma <= 6 && maxOf(r, g, b) <= 45,
+                "POST_MOBILE dark smoke at ($x,$y) must stay dark & neutral, got rgb=($r,$g,$b)",
+            )
+        }
+
+        // 2. TERRAIN_MOBILE linear opaque mask + separate lava alpha + transparent early-out.
+        val terrainSrc = source(alpha = true)
+        val linearMask = IntArray(w * h) { i ->
+            val x = i % w
+            val water = if (x >= w / 2) 1f else 0f
+            val coast = ((x - w / 2) / 12f).coerceIn(-6f, 6f)
+            AndroidLightingHelpers.encodeLinearTerrainMaskPixel(water, coast, cliff = x < 24)
+        }
+        val lavaMask = IntArray(w * h) { i ->
+            val x = i % w
+            val y = i / w
+            if (x in 68..78 && y in 36..48) -1 else 0
+        }
+        val terrainOut = renderSkia(
+            WorldCanvasShaderSources.TERRAIN_MOBILE,
+            mapOf("u_texture" to terrainSrc, "u_terrainMask" to linearMask, "u_lavaMask" to lavaMask),
+            separate = false,
+            uniforms = numbers + ("u_maskPixelScale" to floatArrayOf(1f, 1f)),
+        )
+        // Transparent border pixel stays alpha=0 via early-out.
+        assertEquals(0, (terrainOut[0] ushr 24) and 255)
+        // Lit interior land & water pixels stay opaque and non-zero.
+        val landPx = terrainOut[30 * w + 30]
+        val waterPx = terrainOut[30 * w + 60]
+        val lavaPx = terrainOut[42 * w + 72]
+        assertEquals(255, (landPx ushr 24) and 255)
+        assertEquals(255, (waterPx ushr 24) and 255)
+        assertTrue(((lavaPx ushr 16) and 255) > ((lavaPx) and 255) + 40, "TERRAIN_MOBILE lava must emit warm red-orange glow")
+
+        // 3. POST_DISPLACEMENT_MOBILE with neutral + heat-shimmer displacement layer.
+        val dispLayer = IntArray(w * h) { i ->
+            val x = i % w
+            val y = i / w
+            if (x in 20..40 && y in 20..40) (180 shl 24) or (128 shl 16) or (128 shl 8) or 0 else (0 shl 24) or (128 shl 16) or (128 shl 8) or 255
+        }
+        val dispOut = renderSkia(
+            WorldCanvasShaderSources.POST_DISPLACEMENT_MOBILE,
+            mapOf(
+                "screenBase" to pixels,
+                "u_texture" to dispLayer,
+                "u_sceneMaterials" to postInputs.getValue("u_sceneMaterials"),
+                "u_spriteCoverage" to postInputs.getValue("u_spriteCoverage"),
+            ),
+            separate = true,
+        )
+        assertEquals(255, (dispOut[30 * w + 30] ushr 24) and 255)
+
+        // 4. Off-map border pixels MUST stay pure black in POST_MOBILE even under GoldenHour+Snow
+        //    and transparent in TERRAIN_MOBILE so the area outside the map never turns blue.
+        val blackBorderPixels = IntArray(w * h) { i ->
+            val x = i % w
+            if (x < 12) -0x1000000 else (-0x1000000 or (64 shl 16) or (76 shl 8) or 60)
+        }
+        val borderOut = renderSkia(
+            WorldCanvasShaderSources.POST_MOBILE,
+            inputs("post", blackBorderPixels, android = true),
+            separate = true,
+            uniforms = numbers + mapOf(
+                "u_cameraWorldOrigin" to floatArrayOf(-12f, 0f),
+                "u_mapWorldSize" to floatArrayOf(84f, h.toFloat()),
+                "u_atmosphereMood" to floatArrayOf(1f), // GoldenHour
+                "u_weatherMode" to floatArrayOf(3f),    // Snow
+            ),
+        )
+        val offMapPx = borderOut[30 * w + 4]
+        assertEquals(-0x1000000, offMapPx, "Off-map void must remain pure black, got 0x${Integer.toHexString(offMapPx)}")
     }
 
     @Test
@@ -420,13 +538,17 @@ class WorldShaderParityTest : DesktopComposeGraphicsTest() {
                 }
                 try {
                     children.forEach { (name, child) ->
-                        builder.child(name, child); builder.uniform(
-                        "rwppSize_$name",
-                        w.toFloat(),
-                        h.toFloat()
-                    )
+                        builder.child(name, child)
+                        if (source.contains("uniform float2 rwppSize_$name;")) {
+                            builder.uniform("rwppSize_$name", w.toFloat(), h.toFloat())
+                        }
                     }
-                    builder.uniform("rwppWorldOrigin", 0f, 0f); builder.uniform("rwppWorldPerPixel", 1f, 1f)
+                    if (source.contains("uniform float2 rwppWorldOrigin;")) {
+                        builder.uniform("rwppWorldOrigin", 0f, 0f)
+                    }
+                    if (source.contains("uniform float2 rwppWorldPerPixel;")) {
+                        builder.uniform("rwppWorldPerPixel", 1f, 1f)
+                    }
                     for ((name, values) in uniforms) if (Regex("uniform\\s+float[234]?\\s+$name\\s*;").containsMatchIn(
                             source
                         )

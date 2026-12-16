@@ -22,6 +22,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -56,9 +57,11 @@ import io.github.rwpp.config.Settings
 import io.github.rwpp.api.ui.event.OnDispose
 import io.github.rwpp.api.ui.event.KeyboardEvent
 import io.github.rwpp.game.hotkeys.NativeGameHotkeys
+import io.github.rwpp.game.hotkeys.ReverseMoveController
 import io.github.rwpp.game.hotkeys.SelectionCameraFollowController
 import io.github.rwpp.game.hud.AdvancedRally
 import io.github.rwpp.game.hud.AeroDamageSignals
+import io.github.rwpp.game.hud.EndGameSummarySnapshot
 import io.github.rwpp.game.hud.NativeTouchHudLayout
 import io.github.rwpp.game.hud.SurvivalWaveHud
 import io.github.rwpp.game.hud.SurvivalWavePresentation
@@ -68,6 +71,8 @@ import io.github.rwpp.game.hud.TOUCH_PROMPT_CONFIRM_HUD_ID
 import io.github.rwpp.game.hud.TOUCH_PROMPT_REPEAT_HUD_ID
 import io.github.rwpp.game.hud.TOUCH_ZOOM_BUTTON_HUD_ID
 import io.github.rwpp.game.hud.normalizeHudComponents
+import io.github.rwpp.game.hud.sampleEndGameSummary
+import io.github.rwpp.game.hud.shouldShowEndGameSummary
 import com.corrodinggames.rts.gameFramework.gui.PromptResult
 import io.github.rwpp.game.room.nativePauseMenuOptions
 import io.github.rwpp.hud.*
@@ -137,6 +142,7 @@ class GameScreen : Screen {
         boundOriginToken = token
     }
     internal var sandboxEditorDialogOpen by mutableStateOf(false)
+    internal var endGameSummaryOpen by mutableStateOf(false)
     private var survivalWave by mutableStateOf<SurvivalWaveHud?>(null)
     private var saveDialog by mutableStateOf<Boolean?>(null)
     private var hudSettingsRevision by mutableIntStateOf(0)
@@ -302,11 +308,22 @@ class GameScreen : Screen {
         SideEffect { NativeHudVisibility.hidden = hideOriginalHud }
         var showPerformance by remember { mutableStateOf(hotkeySettings.showPerformanceUsage) }
         var blueprintLibraryOpen by remember { mutableStateOf(false) }
+        var endGameSummary by remember { mutableStateOf<EndGameSummarySnapshot?>(null) }
+        var endGameMapRef by remember { mutableStateOf<Any?>(null) }
+        var matchEndedCanReopen by remember { mutableStateOf(false) }
+        val endGameUiState = remember { EndGameSummaryUiState() }
+        val endGameOverlayVisible = endGameSummary != null && !showPauseMenu && !isEditMode &&
+            saveDialog == null && !interfaceHidden && !UI.showPlayerList &&
+            UI.briefing == null && !sandboxEditorDialogOpen && !isShowSendMessageDialog
         val hotkeysBlocked =
             rememberUpdatedState(
                 showPauseMenu || isEditMode || saveDialog != null || UI.showPlayerList || blueprintLibraryOpen ||
-                        UI.briefing != null || sandboxEditorDialogOpen
+                        UI.briefing != null || sandboxEditorDialogOpen || endGameOverlayVisible
             )
+        DisposableEffect(endGameOverlayVisible) {
+            endGameSummaryOpen = endGameOverlayVisible
+            onDispose { endGameSummaryOpen = false }
+        }
         // A destroyed gameplay screen must not leave the engine paused; the flag also decides
         // whether the native mouse may be released while a Compose screen owns the window.
         DisposableEffect(showPauseMenu, isEditMode, saveDialog, blueprintLibraryOpen, sandboxEditorDialogOpen) {
@@ -325,6 +342,7 @@ class GameScreen : Screen {
                 GameMainDispatcher.removeUpdateTask(updateHotkeys)
                 GameScope.launch {
                     io.github.rwpp.game.hotkeys.NativeTacticalActions.reset()
+                    io.github.rwpp.game.hotkeys.NativeGameHotkeys.resetSelectionState()
                 }
             }
         }
@@ -339,12 +357,40 @@ class GameScreen : Screen {
         var placementTooltip by remember { mutableStateOf<CommandTooltip?>(null) }
         var placementShortages by remember { mutableStateOf(CommandCostShortages.None) }
         var placementNotice by remember { mutableStateOf<HudActionStatusNotice?>(null) }
+        var reverseMoveActive by remember { mutableStateOf(false) }
+        var reverseMoveConfirmLeft by remember { mutableStateOf(true) }
+        var reverseMoveHotkey by remember { mutableStateOf("F") }
         OnGameUpdate {
             showPerformance = hotkeySettings.showPerformanceUsage
             val engine = GameEngine.getInstance()
+            val nextReverseActive = ReverseMoveController.isActive(engine)
+            if (reverseMoveActive != nextReverseActive) reverseMoveActive = nextReverseActive
+            if (nextReverseActive && !android) {
+                val nextConfirmLeft = ReverseMoveController.desktopConfirmButton(engine) != 2
+                if (reverseMoveConfirmLeft != nextConfirmLeft) reverseMoveConfirmLeft = nextConfirmLeft
+                val nextKey = NativeGameHotkeys.reverseMoveBindingLabel()
+                if (reverseMoveHotkey != nextKey) reverseMoveHotkey = nextKey
+            }
             AdvancedRally.refresh(engine)
             interfaceHidden = engine.cameraScrollActive
             NativeHudVisibility.update()
+            val endVisible = shouldShowEndGameSummary(
+                engine.victoryScreenShown,
+                engine.defeatScreenShown,
+                engine.skipEndGamePopup,
+            )
+            val endedAndDismissed = (engine.victoryScreenShown || engine.defeatScreenShown) && engine.skipEndGamePopup
+            if (matchEndedCanReopen != endedAndDismissed) matchEndedCanReopen = endedAndDismissed
+            if (endVisible) {
+                if (endGameSummary == null || endGameMapRef !== engine.map) {
+                    endGameSummary = sampleEndGameSummary(engine)
+                    endGameMapRef = engine.map
+                    endGameUiState.reset()
+                }
+            } else {
+                if (endGameSummary != null) endGameSummary = null
+                if (endGameMapRef !== engine.map) endGameMapRef = engine.map
+            }
             if (android && hideOriginalHud && engine.interfaceEngine.pauseMenuOpen) {
                 engine.interfaceEngine.pauseMenuOpen = false
                 openTouchPauseMenu()
@@ -545,6 +591,7 @@ class GameScreen : Screen {
                 SelectionCameraFollowController.stop()
                 survivalWave = null
                 isEditMode = false
+                endGameSummaryOpen = false
                 val leavingGame = this@GameScreen !in navigator.backStack
                 if (leavingGame) showPauseMenu = false
                 // Settings opened from the pause menu covers this screen while the match keeps
@@ -595,6 +642,12 @@ class GameScreen : Screen {
                         if (rallyEditor != null && !showPauseMenu && !isEditMode && !interfaceHidden) {
                             GameScope.launch {
                                 GameEngine.getInstance()?.let { AdvancedRally.edit(it, rallyEditor, AdvancedRally.Edit.CANCEL) }
+                            }
+                            return@launch
+                        }
+                        if (reverseMoveActive && !showPauseMenu && !isEditMode && !interfaceHidden) {
+                            GameScope.launch {
+                                GameEngine.getInstance()?.let { ReverseMoveController.cancelTargeting(it) }
                             }
                             return@launch
                         }
@@ -666,6 +719,18 @@ class GameScreen : Screen {
 
         DeveloperPerformanceOverlay(showPerformance && !showPauseMenu && !interfaceHidden)
         BuildingPlanningFrame(visible = !showPauseMenu && !isEditMode && !interfaceHidden)
+        if (reverseMoveActive && !showPauseMenu && !isEditMode && !interfaceHidden && !isShowSendMessageDialog) {
+            ReverseMoveTargetingBanner(
+                android = android,
+                confirmLeft = reverseMoveConfirmLeft,
+                hotkey = reverseMoveHotkey,
+                onCancel = {
+                    GameScope.launch {
+                        GameEngine.getInstance()?.let { ReverseMoveController.cancelTargeting(it) }
+                    }
+                },
+            )
+        }
         if (!showPauseMenu && !isEditMode && !interfaceHidden && !isShowSendMessageDialog) AdvancedRallyControls()
         BlueprintPlacementToolbar(
             visible = !showPauseMenu && !isEditMode && !interfaceHidden,
@@ -678,12 +743,65 @@ class GameScreen : Screen {
         if (android) SmartSelectionExtraBuilderTypePickerHost(hotkeySettings)
 
         val boundSessionToken = boundOriginToken
+        val exitMatch: () -> Unit = {
+            showPauseMenu = false
+            endGameSummary = null
+            val exitToken = boundSessionToken.takeIf { it > 0L }
+                ?: boundOriginToken.takeIf { it > 0L }
+                ?: game.gameRoom.sessionToken
+            if (exitToken > 0L) {
+                game.gameRoom.disconnectIfSession(exitToken)
+            } else {
+                game.gameRoom.disconnect()
+            }
+        }
+        AeroEndGameSummaryOverlay(
+            visible = endGameOverlayVisible,
+            snapshot = endGameSummary,
+            uiState = endGameUiState,
+            onKeepPlaying = {
+                endGameSummary = null
+                GameScope.launch {
+                    GameEngine.getInstance()?.skipEndGamePopup = true
+                }
+            },
+            onFinishGame = exitMatch,
+            onNextMission = {
+                endGameSummary = null
+                GameScope.launch {
+                    GameEngine.getInstance()?.let { eng ->
+                        eng.skipEndGamePopup = true
+                        eng.loadingScreenVisible = true
+                    }
+                }
+            },
+            onReturnToBattleroom = {
+                endGameSummary = null
+                GameScope.launch {
+                    val eng = GameEngine.getInstance()
+                    if (nativePauseMenuOptions(eng).returnRoom) {
+                        eng.skipEndGamePopup = true
+                        eng.networkEngine.scheduleReturnToBattleroomSoon()
+                    }
+                }
+            },
+            onOpenPauseMenu = {
+                showPauseMenu = true
+            },
+        )
         AnimatedVisibility(
             visible = showPauseMenu,
             enter = fadeIn(animationSpec = tween(200)),
             exit = fadeOut(animationSpec = tween(150)),
         ) {
             PauseMenuOverlay(
+                canReopenEndGameSummary = matchEndedCanReopen,
+                onReopenEndGameSummary = {
+                    showPauseMenu = false
+                    GameScope.launch {
+                        GameEngine.getInstance()?.skipEndGamePopup = false
+                    }
+                },
                 onSave = { saveDialog = false },
                 onLoad = { saveDialog = true },
                 onResume = {
@@ -696,17 +814,7 @@ class GameScreen : Screen {
                 onSettings = {
                     navigator.push<SettingsScreen>("RWPP")
                 },
-                onExit = {
-                    showPauseMenu = false
-                    val exitToken = boundSessionToken.takeIf { it > 0L }
-                        ?: boundOriginToken.takeIf { it > 0L }
-                        ?: game.gameRoom.sessionToken
-                    if (exitToken > 0L) {
-                        game.gameRoom.disconnectIfSession(exitToken)
-                    } else {
-                        game.gameRoom.disconnect()
-                    }
-                }
+                onExit = exitMatch
             )
         }
         saveDialog?.let { load ->
@@ -736,6 +844,8 @@ class GameScreen : Screen {
     @Composable
     fun PauseMenuOverlay(
         modifier: Modifier = Modifier,
+        canReopenEndGameSummary: Boolean = false,
+        onReopenEndGameSummary: () -> Unit = {},
         onResume: () -> Unit = {},
         onSave: () -> Unit = {},
         onLoad: () -> Unit = {},
@@ -922,6 +1032,16 @@ class GameScreen : Screen {
                             accentColor = MaterialTheme.colorScheme.primary
                         )
 
+                        if (canReopenEndGameSummary) {
+                            AeroButton(
+                                text = readI18n("rwpp.endGame.reopenSummary"),
+                                subText = "SUMMARY",
+                                onClick = onReopenEndGameSummary,
+                                clickSound = Sounds.openPopup,
+                                accentColor = MaterialTheme.colorScheme.secondary,
+                            )
+                        }
+
                         val extensionPauseActions by PauseMenuActions.actions.collectAsState()
                         for (extAction in extensionPauseActions) {
                             AeroButton(
@@ -1024,4 +1144,47 @@ class GameScreen : Screen {
         }
     }
 
+}
+
+@Composable
+private fun ReverseMoveTargetingBanner(
+    android: Boolean,
+    confirmLeft: Boolean,
+    hotkey: String,
+    onCancel: () -> Unit,
+) {
+    val hint = when {
+        android -> readI18n("rwpp.tactical.reverseMoveBanner.touch")
+        confirmLeft -> readI18n("rwpp.tactical.reverseMoveBanner.desktopLeft", hotkey)
+        else -> readI18n("rwpp.tactical.reverseMoveBanner.desktopRight", hotkey)
+    }
+    Box(
+        modifier = Modifier.fillMaxSize().padding(top = 12.dp, start = 16.dp, end = 16.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        AeroPanel(Modifier.widthIn(max = 640.dp)) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                AeroBadge(text = "REVERSE")
+                Text(
+                    text = hint,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                AeroIconButton(
+                    painter = rememberVectorPainter(Icons.Default.Close),
+                    onClick = onCancel,
+                    contentDescription = readI18n("rwpp.common.cancel"),
+                    size = 26.dp,
+                    iconSize = 14.dp,
+                    clickSound = Sounds.cancel,
+                )
+            }
+        }
+    }
 }

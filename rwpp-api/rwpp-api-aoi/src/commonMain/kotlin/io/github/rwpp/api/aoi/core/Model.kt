@@ -25,6 +25,9 @@ enum class CommandKind {
 
     /** A validated SpecialAction with ActionType.targetGround and explicit map coordinates. */
     ACTION_POINT,
+
+    /** Forced reverse movement order preserving hull facing across formations and arbitrary distances. */
+    REVERSE_MOVE,
 }
 val TARGET_COMMANDS = setOf(
     CommandKind.ATTACK,

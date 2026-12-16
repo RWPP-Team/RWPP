@@ -112,20 +112,30 @@ class MatchHistoryTracker(
         )
         history.recordMatchStarted(entry)
         activeEntry = entry
+        replayFileAssociated = false
         productionCounter.begin(NativeUnit.unitList.filterIsInstance<NativeUnit>())
         associateActiveReplayFile(engine)
         saveHistory()
     }
 
+    private var replayFileAssociated = false
+
     /** Records only the native writer's exact filename; no map/date guess is made for new rows. */
     private fun associateActiveReplayFile(engine: GameEngine) {
+        if (replayFileAssociated || !engine.replayEngine.isRecordingReplay) return
         val entry = activeEntry?.id?.let(history::match) ?: return
-        if (entry.replayFileName != null || !engine.replayEngine.isRecordingReplay) return
+        if (entry.replayFileName != null) {
+            replayFileAssociated = true
+            return
+        }
         val name = (engine.replayEngine as? NativeReplayFileNameAccess)
             ?.rwppReplayFileName()
             ?.takeIf(::isSafeReplayFileName)
             ?: return
-        if (history.associateReplayFile(entry.id, name)) saveHistory()
+        if (history.associateReplayFile(entry.id, name)) {
+            replayFileAssociated = true
+            saveHistory()
+        }
     }
 
     /** Native UnitCreated is published for completed construction and factory output. */
@@ -203,6 +213,7 @@ class MatchHistoryTracker(
         )
         if (activeEntry?.id == id) {
             activeEntry = null
+            replayFileAssociated = false
             productionCounter.reset()
         }
         saveHistory()

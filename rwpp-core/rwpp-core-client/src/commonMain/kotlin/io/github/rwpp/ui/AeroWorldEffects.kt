@@ -203,33 +203,35 @@ internal fun AeroWorldEffectSurface(
             val normal = Offset(-direction.y, direction.x)
             val color = when (order.kind) {
                 AeroOrderKind.ATTACK -> Color(0xffff775c)
+                AeroOrderKind.REVERSE_MOVE -> Color(0xff4ee6ff)
                 AeroOrderKind.GUARD -> Color(0xffa3a3ff)
                 AeroOrderKind.BUILD -> Color(0xff72d8f5)
                 AeroOrderKind.REPAIR -> Color(0xff78e6a1)
                 AeroOrderKind.RECLAIM -> Color(0xffffcb74)
                 AeroOrderKind.RALLY -> Color(0xff73e4c0)
                 else -> accent
-            }.let { if (order.step > 0 || order.preview) it.copy(alpha = 0.65f) else it }
+            }.let { if (order.step > 0 || order.preview) it.copy(alpha = 0.72f) else it }
             val width = (1.5f + sqrt(order.count.toFloat())).coerceAtMost(9f).dp.toPx()
             drawLine(color.copy(alpha = 0.12f), from, segment.second, width * 3f)
             drawLine(color.copy(alpha = 0.35f), from, segment.second, 1.dp.toPx())
             val steps = if (length < 12f) 0 else (length / 32.dp.toPx()).toInt().coerceIn(1, 100)
+            val chevronDir = if (order.kind == AeroOrderKind.REVERSE_MOVE) -direction else direction
             repeat(steps) { i ->
                 val t = (i + frame.phase) / steps
                 val point = from + delta * t
                 val arrow = max(5.dp.toPx(), width * 1.5f)
                 val path = Path().apply {
                     moveTo(
-                        (point - direction * arrow + normal * arrow * 0.65f).x,
-                        (point - direction * arrow + normal * arrow * 0.65f).y
+                        (point - chevronDir * arrow + normal * arrow * 0.65f).x,
+                        (point - chevronDir * arrow + normal * arrow * 0.65f).y
                     )
                     lineTo(point.x, point.y)
                     lineTo(
-                        (point - direction * arrow - normal * arrow * 0.65f).x,
-                        (point - direction * arrow - normal * arrow * 0.65f).y
+                        (point - chevronDir * arrow - normal * arrow * 0.65f).x,
+                        (point - chevronDir * arrow - normal * arrow * 0.65f).y
                     )
                 }
-                drawPath(path, color.copy(alpha = 0.8f), style = Stroke(1.5.dp.toPx()))
+                drawPath(path, color.copy(alpha = 0.85f), style = Stroke(1.5.dp.toPx()))
             }
             val marker = 6.dp.toPx()
             if (viewport.contains(to)) when (order.kind) {
@@ -334,6 +336,17 @@ internal fun AeroWorldEffectSurface(
                         to + Offset(0f, marker),
                         2.dp.toPx()
                     )
+                }
+
+                AeroOrderKind.REVERSE_MOVE -> {
+                    val outer = if (order.preview) marker * 1.75f else marker * 1.35f
+                    drawCircle(color.copy(alpha = 0.14f), outer, to)
+                    drawCircle(color, outer, to, style = Stroke(1.5.dp.toPx()))
+                    val path = Path().apply {
+                        moveTo(to.x, to.y - marker); lineTo(to.x + marker, to.y)
+                        lineTo(to.x, to.y + marker); lineTo(to.x - marker, to.y); close()
+                    }
+                    drawPath(path, color, style = Stroke(1.5.dp.toPx()))
                 }
 
                 else -> {

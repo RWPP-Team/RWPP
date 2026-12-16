@@ -61,6 +61,10 @@ internal object DesktopWorldTerrainMaterials {
     private var mutationTriggeredBuilds = 0L
     private var auditTriggeredBuilds = 0L
 
+    init {
+        WorldTerrainMutationRegistry.setListener(::markTerrainTileChanged)
+    }
+
     private class PendingTerrainMask(
         val map: NativeMap,
         val generation: Int,

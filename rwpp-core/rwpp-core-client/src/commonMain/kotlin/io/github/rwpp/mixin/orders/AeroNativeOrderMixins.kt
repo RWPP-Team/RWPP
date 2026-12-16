@@ -15,6 +15,8 @@ import com.corrodinggames.rts.gameFramework.effects.EffectObject
 import com.corrodinggames.rts.gameFramework.effects.EffectType
 import com.corrodinggames.rts.gameFramework.effects.Priority
 import io.github.rwpp.game.graphics.AeroOrderCapture
+import io.github.rwpp.game.hotkeys.NativeGameHotkeys
+import io.github.rwpp.game.hotkeys.ReverseMoveController
 import kim.der.relaycn.asm.api.annotation.*
 import com.corrodinggames.rts.game.units.Unit as NativeUnit
 
@@ -74,11 +76,19 @@ object AeroNativeOrderEffectCaptureMixin {
 object AeroNativeOrderClickMixin {
     @WrapMethod(method = "orderMove(FFLandroid/graphics/Point;)V", require = 1)
     fun move(x: Float, y: Float, point: Point?, original: Operation<kotlin.Unit>) {
+        if (com.corrodinggames.rts.gameFramework.GameEngine.isDesktopVersion() && NativeGameHotkeys.isReverseMoveHeld()) {
+            original.call(x, y, point)
+            return
+        }
         AeroOrderCapture.run(x, y, false) { original.call(x, y, point) }
     }
 
     @WrapMethod(method = "orderAttackMove(FFLandroid/graphics/Point;)V", require = 1)
     fun attackMove(x: Float, y: Float, point: Point?, original: Operation<kotlin.Unit>) {
+        if (ReverseMoveController.isActive()) {
+            original.call(x, y, point)
+            return
+        }
         AeroOrderCapture.run(x, y, true) { original.call(x, y, point) }
     }
 

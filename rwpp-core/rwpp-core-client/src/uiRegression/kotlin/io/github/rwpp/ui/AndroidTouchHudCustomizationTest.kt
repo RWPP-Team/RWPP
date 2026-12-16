@@ -89,7 +89,7 @@ class AndroidTouchHudCustomizationTest : DesktopComposeGraphicsTest() {
     fun defaultAndroidTouchComponentsCoverAllQuickButtonsZoomAndBuildPrompts() {
         val quick = defaultTouchQuickButtonComponents()
         val nativeControls = defaultTouchNativeControlComponents()
-        assertEquals(9, quick.size)
+        assertEquals(10, quick.size)
         assertEquals(TouchQuickButton.allHudIds, quick.map { it.id }.toSet())
         assertEquals(
             setOf(

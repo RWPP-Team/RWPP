@@ -35,6 +35,9 @@ class RwppOperationPacketTest {
             RwppCommandOperation.HoldFire to listOf(
                 ClientCommand(3, 5, CommandKind.ATTACK_MODE, listOf(1), attackMode = AttackMode.holdFire.ordinal),
             ),
+            RwppCommandOperation.ReverseMove to listOf(
+                ClientCommand(3, 5, CommandKind.REVERSE_MOVE, listOf(1, 2), 120f, 240f, queued = true),
+            ),
         )
         for ((kind, commands) in examples) {
             for (ids in listOf(emptyList(), listOf(4001L, 500_000_000_000L))) {
@@ -61,5 +64,6 @@ class RwppOperationPacketTest {
             listOf(move, move.copy(sequence = 2, queued = true))).valid())
         assertFalse(RwppOperationPacket(RwppCommandOperation.Production,
             listOf(production.copy(unitHandles = listOf(2))), listOf(7000L)).valid())
+        assertFalse(RwppOperationPacket(RwppCommandOperation.ReverseMove, listOf(move)).valid())
     }
 }

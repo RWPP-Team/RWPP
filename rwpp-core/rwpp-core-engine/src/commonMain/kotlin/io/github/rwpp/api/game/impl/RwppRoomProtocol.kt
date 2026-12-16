@@ -38,7 +38,7 @@ object RwppRoomProtocol {
     private val lastForcedSyncNanos = WeakHashMap<Connection, Long>()
     private const val PEER_FORCED_SYNC_COOLDOWN_NANOS = 750_000_000L
 
-    internal val optionsKey = PayloadKey("rwpp:room-options", 5, PacketDirection.SERVER_TO_CLIENT,
+    internal val optionsKey = PayloadKey("rwpp:room-options", 6, PacketDirection.SERVER_TO_CLIENT,
         RwppRoomOptionsCodec, maxPayloadBytes = RwppRoomOptionsCodec.MAX_BYTES)
     private val modesKey = PayloadKey("rwpp:room-game-modes", 1, PacketDirection.SERVER_TO_CLIENT,
         RoomGameModesCodec, maxPayloadBytes = RoomGameModesCodec.MAX_BYTES)
@@ -336,7 +336,7 @@ internal object RwppRoomOptionsCodec : PayloadCodec<RwppRoomOptions> {
 /** Fixed-length suffix on native registration packet 110, outside the original fields. */
 object RwppRoomHello {
     const val MISSING = -1
-    const val VERSION = 8
+    const val VERSION = 9
     private const val MAX_REGISTRATION_BYTES = 10_000
     private val magic = byteArrayOf(0x52, 0x57, 0x50, 0x50, 0x52, 0x4d, 0x0d, 0x0a)
 

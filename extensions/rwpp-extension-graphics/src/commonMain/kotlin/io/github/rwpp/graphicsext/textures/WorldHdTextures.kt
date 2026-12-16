@@ -23,6 +23,7 @@ import io.github.rwpp.api.extension.WorldTextureOverrideHook
 import io.github.rwpp.graphicsext.lighting.WorldGraphicsEnhancements
 import io.github.rwpp.graphicsext.lighting.enableCrispMipmapsForTexture
 import io.github.rwpp.graphicsext.lighting.enableNativePaintFilteringViaHost
+import io.github.rwpp.graphicsext.lighting.isPaintAlreadySmooth
 import io.github.rwpp.graphicsext.lighting.loadHdTextureFromResource
 import io.github.rwpp.graphicsext.lighting.withFilteredPaintViaHost
 import kotlin.math.roundToInt
@@ -1951,6 +1952,9 @@ internal object WorldHdTextures : WorldTextureOverrideHook {
                     entry.loadFailed = true
                     return null
                 }
+                if (entry.vanilla.hasTransparency || hdBase.hasTransparency) {
+                    variant.hasTransparency = true
+                }
                 entry.scaleX = variant.width.toFloat() / entry.vanilla.width.toFloat()
                 entry.scaleY = variant.height.toFloat() / entry.vanilla.height.toFloat()
                 entry.fullHdSrc.set(0, 0, variant.width, variant.height)
@@ -1981,6 +1985,9 @@ internal object WorldHdTextures : WorldTextureOverrideHook {
                     GameEngine.logWarning("RWPP HD sprite unavailable for ${entry.spec.key}, falling back to vanilla")
                 }
                 return null
+            }
+            if (entry.vanilla.hasTransparency) {
+                loaded.hasTransparency = true
             }
 
             entry.scaleX = loaded.width.toFloat() / entry.vanilla.width.toFloat()
@@ -2070,7 +2077,7 @@ internal object WorldHdTextures : WorldTextureOverrideHook {
             block(smoothDefaultPaint)
             return
         }
-        if (original is UniquePaint && original.shader != null) {
+        if ((original is UniquePaint && original.shader != null) || isPaintAlreadySmooth(original)) {
             block(original)
             return
         }
@@ -2197,6 +2204,9 @@ internal object WorldHdTextures : WorldTextureOverrideHook {
         val entry = resolveForDraw(texture, graphics)
         if (entry != null) {
             val hdTexture = entry.hdTexture ?: return false
+            if (texture.hasTransparency && !hdTexture.hasTransparency) {
+                hdTexture.hasTransparency = true
+            }
             withSmoothHdPaint(paint) { smoothPaint ->
                 graphics.drawImageSoftware(hdTexture, scaleSourceRect(entry, source), destination, smoothPaint)
             }

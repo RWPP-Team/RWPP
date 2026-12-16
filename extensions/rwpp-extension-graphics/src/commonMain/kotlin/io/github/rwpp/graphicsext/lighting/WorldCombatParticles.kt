@@ -142,6 +142,8 @@ internal object WorldCombatParticles {
     private const val STRIP_FLAME = 4
     private const val STRIP_PLASMA = 5
     private const val STRIP_LIGHTNING_SHOCK = 6
+    private const val STRIP_SHOCKWAVE_LARGE = 7
+    private const val STRIP_NUKE_DETONATION = 8
 
     // Structure-of-arrays fixed particle pool (zero per-particle allocations).
     private val px = FloatArray(MAX_PARTICLES)
@@ -1051,18 +1053,40 @@ internal object WorldCombatParticles {
 
                 val isLightningShock = isLightningShockEffect(fx)
                 val strip = fx.stripIndex
-                val sKind = when {
+                val rawStripKind = when {
                     isLightningShock -> STRIP_LIGHTNING_SHOCK
                     strip in stripKinds.indices -> stripKinds[strip]
                     else -> STRIP_NONE
                 }
+                val isNonExplosionShockwave = isNonExplosionShockwaveEffect(
+                    isShockwaveStrip = rawStripKind == STRIP_SHOCKWAVE,
+                    isShockwaveLargeStrip = rawStripKind == STRIP_SHOCKWAVE_LARGE,
+                    layer = fx.layer,
+                    lifeMax = fx.lifeMax,
+                    alpha = fx.alpha,
+                    scaleTo = fx.scaleTo,
+                    hasLightingFilter = fx.lightingColorFilter != null,
+                )
+                val sKind = when {
+                    isNonExplosionShockwave -> STRIP_NONE
+                    rawStripKind == STRIP_SHOCKWAVE_LARGE &&
+                        isNativeNukeShockwaveEffect(
+                            isShockwaveLargeStrip = true,
+                            scaleTo = fx.scaleTo,
+                            lifeMax = fx.lifeMax,
+                            hasLightingFilter = fx.lightingColorFilter != null,
+                        ) -> STRIP_NUKE_DETONATION
+                    else -> rawStripKind
+                }
                 val lKind = when {
+                    isNonExplosionShockwave -> lightKindNone
                     isLightningShock -> lightKindLightning
                     strip in lightStripKinds.indices -> lightStripKinds[strip]
                     else -> lightKindNone
                 }
                 val freshlySpawned = particlesOn && sKind != STRIP_NONE && (!wasActive || fx.life > prevLife + 2.5f)
-                val emitsLight = lightsOn && fx.alpha > 0.04f && (lKind != lightKindNone || fx.lightingColorFilter != null)
+                val emitsLight = lightsOn && !isNonExplosionShockwave && fx.alpha > 0.04f &&
+                    (lKind != lightKindNone || fx.lightingColorFilter != null)
                 if (!freshlySpawned && !emitsLight) continue
 
                 // Resolve true world coordinates for unit-attached effects (e.g. mammoth_tank's lightningShock).
@@ -1679,10 +1703,20 @@ internal object WorldCombatParticles {
 
             when {
                 (pf and VfxFrameFeed.PFLAG_NUKE) != 0 -> {
-                    nkX[nkWrite] = wx
-                    nkY[nkWrite] = wy
-                    nkTime[nkWrite] = workerVisualTime
-                    nkWrite = (nkWrite + 1) % MAX_NUKE_TRACK
+                    // Only arm nuke-impact proximity tracking when a real nuke projectile is near
+                    // terminal descent / detonation so mid-air nukes or silo liftoff waves never
+                    // misattribute nearby flak/turret explosions as nuclear detonations.
+                    val dxHit = wx - feed.pHitX[i]
+                    val dyHit = wy - feed.pHitY[i]
+                    val nearImpact = (wz <= 34f && feed.pTimeAlive[i] >= 25f) ||
+                        (dxHit * dxHit + dyHit * dyHit <= 48f * 48f) ||
+                        feed.pLifeTimer[i] in 0.001f..10f
+                    if (nearImpact) {
+                        nkX[nkWrite] = wx
+                        nkY[nkWrite] = wy
+                        nkTime[nkWrite] = workerVisualTime
+                        nkWrite = (nkWrite + 1) % MAX_NUKE_TRACK
+                    }
                     emitTrailSmoke(wx, wy, wz, 0.34f, 0.30f, 0.28f, 7.5f, 20f, 0.70f, 0.34f)
                     emitTrailEmber(wx, wy, wz, 1.0f, 0.68f, 0.20f, 3.4f, 0.22f)
                 }
@@ -1862,6 +1896,10 @@ internal object WorldCombatParticles {
             val color = feed.fxColor[i]
             val overWater = feed.fxOverWater[i]
             when (feed.fxStripKind[i]) {
+                STRIP_NUKE_DETONATION -> {
+                    consumeNearbyNukeDetonation(wx, wy)
+                    triggerNukeEvolution(overWater, wx, wy, wz)
+                }
                 STRIP_EXPLOSION_BIG -> {
                     if (consumeNearbyNukeDetonation(wx, wy)) {
                         triggerNukeEvolution(overWater, wx, wy, wz)
@@ -1869,11 +1907,11 @@ internal object WorldCombatParticles {
                         emitExplosionBurst(overWater, wx, wy, wz, scale, color, isShockwave = false)
                     }
                 }
-                STRIP_SHOCKWAVE -> {
-                    if (consumeNearbyNukeDetonation(wx, wy) || scale >= 2.65f) {
+                STRIP_SHOCKWAVE, STRIP_SHOCKWAVE_LARGE -> {
+                    if (consumeNearbyNukeDetonation(wx, wy)) {
                         triggerNukeEvolution(overWater, wx, wy, wz)
                     } else if (allowExplosionAt(wx, wy, 22f, 0.16f)) {
-                        emitExplosionBurst(overWater, wx, wy, wz, scale * 1.15f, color, isShockwave = true)
+                        emitExplosionBurst(overWater, wx, wy, wz, (scale * 1.15f).coerceAtMost(2.35f), color, isShockwave = true)
                     }
                 }
                 STRIP_EXPLOSION_BITS -> {
@@ -2215,6 +2253,7 @@ internal object WorldCombatParticles {
             when {
                 name.startsWith("explode_big") -> STRIP_EXPLOSION_BIG
                 name.startsWith("explode_bits") -> STRIP_EXPLOSION_BITS
+                name == "shockwave_large" -> STRIP_SHOCKWAVE_LARGE
                 name.startsWith("shockwave") -> STRIP_SHOCKWAVE
                 name == "fire" || name == "flame" -> STRIP_FLAME
                 name == "plasma_shot" -> STRIP_PLASMA
@@ -4872,11 +4911,56 @@ internal object WorldCombatParticles {
         }
     }
 
+    /**
+     * Exact native signature from `Projectile.java` (`nukeWeapon && explodeEffect == null`) +
+     * `EffectEngine.spawnShockwaveLarge`: only nuclear detonations spawn `shockwave_large`
+     * (strip 11) with `scaleTo == 5.0f`, `lifeMax == 65.0f`, and a non-null `lightingColorFilter`.
+     * Flak/AA turrets (`shockwave`, strip 6, `scaleTo = areaRadius/25`), blink waves, nuke launch
+     * waves (`shockwave`, `scaleTo = 2.5`), and large unit deaths (`shockwave_large`,
+     * `scaleTo = 2.0`, `lifeMax = 45.0`) never match this predicate.
+     */
+    internal fun isNativeNukeShockwaveEffect(
+        isShockwaveLargeStrip: Boolean,
+        scaleTo: Float,
+        lifeMax: Float,
+        hasLightingFilter: Boolean,
+    ): Boolean =
+        isShockwaveLargeStrip && scaleTo >= 4.75f && lifeMax >= 60f && hasLightingFilter
+
+    /**
+     * Filters non-explosive water-entry ripples and unit splashdown/landing rings that reuse the
+     * native `shockwave` (strip 6) or `shockwave_large` (strip 11) textures:
+     * - `EffectEngine.spawnShockwaveMoving` / `spawnShockwaveRing` (SubmarineUnit diving/surfacing,
+     *   AmphibiousJet entering/leaving water, LegManager mech footsteps over water, water splashes)
+     *   always puts water ripples on `EffectObject.layer5` (`5`) with `lifeMax = 120`, `alpha = 0.5`.
+     * - `CustomUnit` heavy fall/splashdown spawns an untinted `shockwave_large` (`lifeMax = 60`,
+     *   `scaleTo = 1.4`, `lightingColorFilter == null`), unlike combat/death explosions (`-1127220`).
+     */
+    internal fun isNonExplosionShockwaveEffect(
+        isShockwaveStrip: Boolean,
+        isShockwaveLargeStrip: Boolean,
+        layer: Int,
+        lifeMax: Float,
+        alpha: Float,
+        scaleTo: Float,
+        hasLightingFilter: Boolean,
+    ): Boolean {
+        if (!isShockwaveStrip && !isShockwaveLargeStrip) return false
+        if (layer == EffectObject.layer5) return true
+        if (isShockwaveStrip && !hasLightingFilter && lifeMax >= 80f && alpha <= 0.6f && scaleTo <= 1.25f) {
+            return true
+        }
+        if (isShockwaveLargeStrip && !hasLightingFilter && lifeMax >= 55f && scaleTo <= 1.55f) {
+            return true
+        }
+        return false
+    }
+
     private fun consumeNearbyNukeDetonation(x: Float, y: Float): Boolean {
-        val r2 = 88f * 88f
+        val r2 = 54f * 54f
         for (i in 0 until MAX_NUKE_TRACK) {
             val dt = workerVisualTime - nkTime[i]
-            if (dt < 0f || dt > 0.50f) continue
+            if (dt < 0f || dt > 0.30f) continue
             val ddx = x - nkX[i]
             val ddy = y - nkY[i]
             if (ddx * ddx + ddy * ddy <= r2) {
@@ -4887,13 +4971,13 @@ internal object WorldCombatParticles {
         return false
     }
 
-    /** #8 Multi-stage cinematic nuclear detonation evolution (Stage 0..3). */
+    /** #8 Multi-stage cinematic nuclear detonation evolution (Stage 0..5, 0..7.2s). */
     private fun triggerNukeEvolution(overWater: Boolean, x: Float, y: Float, z: Float) {
         // Deduplicate if a nuke evolution already started at this spot within 1.5s.
         for (i in 0 until activeNukeStageCount) {
             val ddx = x - nsX[i]
             val ddy = y - nsY[i]
-            if (ddx * ddx + ddy * ddy <= 72f * 72f && nsAge[i] < 1.5f) return
+            if (ddx * ddx + ddy * ddy <= 84f * 84f && nsAge[i] < 1.5f) return
         }
         val slot = if (activeNukeStageCount < MAX_NUKE_STAGES) {
             activeNukeStageCount++
@@ -4912,66 +4996,157 @@ internal object WorldCombatParticles {
         nsStageFlags[slot] = 0
         nsAshAccum[slot] = 0f
 
-        // Stage 0 (T = 0.00s): Blinding blue-white thermal flash + plasma core + giant 3D blast crater / water ring!
+        // Stage 0 (T = 0.00s): Blinding actinic flash, vaporization dome, ground crater / tsunami geyser, and plasma shrapnel.
         if (!overWater) {
             spawnGroundDecal(
                 kind = DECAL_CRATER_3D,
                 x = x, y = y,
-                life = 26.0f,
-                wStart = 110f, wEnd = 136f,
-                hStart = 110f, hEnd = 136f,
+                life = 42.0f,
+                wStart = 148f, wEnd = 215f,
+                hStart = 148f, hEnd = 215f,
                 rotDeg = nextFloat() * 360f,
-                alpha = 0.84f,
+                alpha = 0.92f,
+            )
+            spawnGroundDecal(
+                kind = DECAL_CRATER_3D,
+                x = x, y = y,
+                life = 30.0f,
+                wStart = 76f, wEnd = 112f,
+                hStart = 76f, hEnd = 112f,
+                rotDeg = nextFloat() * 360f,
+                alpha = 0.76f,
+            )
+            // Lingering molten ground-zero thermal burn glow
+            spawn(
+                sprite = SPRITE_SOFT_GLOW,
+                layer = LAYER_BACK,
+                ease = EASE_EASE_OUT,
+                x = x, y = y, z = z + 2f,
+                life = 3.80f,
+                wStart = 110f, wEnd = 215f, hStart = 110f, hEnd = 215f,
+                r0 = 1.00f, g0 = 0.64f, b0 = 0.22f,
+                r1 = 0.62f, g1 = 0.14f, b1 = 0.03f,
+                alpha = 0.62f,
             )
         } else {
             spawnGroundDecal(
                 kind = DECAL_WATER_RING,
                 x = x, y = y,
-                life = 1.85f,
-                wStart = 32f, wEnd = 210f,
-                hStart = 20f, hEnd = 128f,
+                life = 2.60f,
+                wStart = 44f, wEnd = 360f,
+                hStart = 28f, hEnd = 224f,
                 rotDeg = 0f,
-                alpha = 0.68f,
+                alpha = 0.78f,
             )
-            registerNavalSinkingZone(x, y, 48f)
+            registerNavalSinkingZone(x, y, 86f)
+            // Towering white aquatic geyser column
+            repeat(8) { k ->
+                val a = k * (TWO_PI / 8f) + randSigned() * 0.22f
+                spawn(
+                    sprite = SPRITE_WATER_SPLASH,
+                    layer = LAYER_MID,
+                    ease = EASE_EASE_OUT,
+                    x = x + cos(a) * (10f + nextFloat() * 14f),
+                    y = y + sin(a) * (10f + nextFloat() * 14f),
+                    z = z + 6f + k * 4f,
+                    vx = cos(a) * (24f + nextFloat() * 34f),
+                    vy = sin(a) * (24f + nextFloat() * 34f),
+                    vz = 92f + nextFloat() * 68f,
+                    life = 1.75f + nextFloat() * 0.65f,
+                    wStart = 34f, wEnd = 92f, hStart = 42f, hEnd = 108f,
+                    drag = 1.05f, gravity = 64f,
+                    rotDeg = nextFloat() * 360f, rotSpeed = randSigned() * 36f,
+                    untinted = true,
+                    alpha = 0.86f,
+                )
+            }
         }
+
+        // Blinding twin-axis actinic optical flare + wide thermal flash wash
+        val baseRot = nextFloat() * 45f
         spawn(
             sprite = SPRITE_OPTICAL_FLARE,
             layer = LAYER_FRONT,
             ease = EASE_SNAP_OUT,
-            x = x, y = y, z = z + 6f,
-            life = 0.28f,
-            wStart = 42f, wEnd = 165f, hStart = 42f, hEnd = 165f,
-            rotDeg = nextFloat() * 45f,
-            r0 = 0.92f, g0 = 0.97f, b0 = 1.00f,
-            r1 = 1.00f, g1 = 0.82f, b1 = 0.44f,
-            alpha = 0.96f,
+            x = x, y = y, z = z + 10f,
+            life = 0.42f,
+            wStart = 76f, wEnd = 345f, hStart = 64f, hEnd = 285f,
+            rotDeg = baseRot,
+            r0 = 0.94f, g0 = 0.98f, b0 = 1.00f,
+            r1 = 1.00f, g1 = 0.80f, b1 = 0.36f,
+            alpha = 1.00f,
+        )
+        spawn(
+            sprite = SPRITE_OPTICAL_FLARE,
+            layer = LAYER_FRONT,
+            ease = EASE_SNAP_OUT,
+            x = x, y = y, z = z + 12f,
+            life = 0.34f,
+            wStart = 62f, wEnd = 265f, hStart = 62f, hEnd = 265f,
+            rotDeg = baseRot + 45f,
+            r0 = 1.00f, g0 = 0.99f, b0 = 0.96f,
+            r1 = 1.00f, g1 = 0.68f, b1 = 0.22f,
+            alpha = 0.92f,
         )
         spawn(
             sprite = SPRITE_SOFT_GLOW,
             layer = LAYER_FRONT,
             ease = EASE_SNAP_OUT,
-            x = x, y = y, z = z + 4f,
-            life = 0.55f,
-            wStart = 48f, wEnd = 185f, hStart = 48f, hEnd = 185f,
-            r0 = 0.86f, g0 = 0.95f, b0 = 1.00f,
-            r1 = 1.00f, g1 = 0.46f, b1 = 0.10f,
-            alpha = 0.72f,
+            x = x, y = y, z = z + 8f,
+            life = 0.88f,
+            wStart = 96f, wEnd = 445f, hStart = 96f, hEnd = 445f,
+            r0 = 0.92f, g0 = 0.97f, b0 = 1.00f,
+            r1 = 1.00f, g1 = 0.48f, b1 = 0.10f,
+            alpha = 0.84f,
+        )
+
+        // Blinding white-hot ionization plasma dome + primary nuclear fireball core
+        spawn(
+            sprite = SPRITE_ENERGY_PLASMA_BURST,
+            layer = LAYER_FRONT,
+            ease = EASE_SNAP_OUT,
+            x = x, y = y, z = z + 10f,
+            vz = 18f,
+            life = 0.48f,
+            wStart = 58f, wEnd = 205f, hStart = 58f, hEnd = 205f,
+            rotDeg = nextFloat() * 360f, rotSpeed = randSigned() * 30f,
+            r0 = 0.95f, g0 = 0.98f, b0 = 1.00f,
+            r1 = 1.00f, g1 = 0.72f, b1 = 0.24f,
+            alpha = 0.94f,
         )
         spawn(
             sprite = SPRITE_FIREBALL,
             layer = LAYER_MID,
             ease = EASE_EASE_OUT,
-            x = x, y = y, z = z + 4f,
-            vz = 14f,
-            life = 0.92f,
-            wStart = 52f, wEnd = 128f, hStart = 52f, hEnd = 128f,
-            drag = 1.1f, gravity = -6f,
+            x = x, y = y, z = z + 8f,
+            vz = 24f,
+            life = 1.35f,
+            wStart = 78f, wEnd = 196f, hStart = 78f, hEnd = 196f,
+            drag = 0.95f, gravity = -8f,
             rotDeg = nextFloat() * 360f, rotSpeed = randSigned() * 14f,
             untinted = true,
-            alpha = 0.94f,
+            alpha = 0.98f,
         )
-        registerHeatShimmer(x, y, z + 6f, radius = 54f, lifeSec = 0.85f, strength = 0.92f)
+
+        // Radial superheated plasma & incandescent shrapnel streaks
+        repeat(16) { k ->
+            val a = k * (TWO_PI / 16f) + randSigned() * 0.14f
+            val spd = 190f + nextFloat() * 155f
+            spawn(
+                sprite = SPRITE_LONG_STREAK,
+                layer = LAYER_FRONT,
+                ease = EASE_SNAP_OUT,
+                x = x + cos(a) * 18f, y = y + sin(a) * 18f, z = z + 8f + nextFloat() * 12f,
+                vx = cos(a) * spd, vy = sin(a) * spd, vz = 32f + nextFloat() * 58f,
+                life = 0.42f + nextFloat() * 0.34f,
+                wStart = 5.5f, wEnd = 1.8f, hStart = 34f, hEnd = 10f,
+                drag = 1.4f, gravity = 46f, alignVel = true,
+                r0 = 1.00f, g0 = 0.95f, b0 = 0.78f,
+                r1 = 1.00f, g1 = 0.38f, b1 = 0.08f,
+                alpha = 0.92f,
+            )
+        }
+        registerHeatShimmer(x, y, z + 10f, radius = 96f, lifeSec = 1.40f, strength = 1.00f)
     }
 
     private fun stepNukeEvolutionsWorker(feed: VfxFrameFeed, dt: Float) {
@@ -4979,7 +5154,7 @@ internal object WorldCombatParticles {
         while (i < activeNukeStageCount) {
             val prevAge = nsAge[i]
             val age = prevAge + dt
-            if (age >= 4.2f) {
+            if (age >= 7.2f) {
                 val last = activeNukeStageCount - 1
                 if (i != last) {
                     nsX[i] = nsX[last]; nsY[i] = nsY[last]; nsZ[i] = nsZ[last]
@@ -4996,135 +5171,307 @@ internal object WorldCombatParticles {
             val overWater = nsOverWater[i]
             var flags = nsStageFlags[i]
 
-            // Stage 1 (T >= 0.08s): Sweeping ground Mach shockwave + 8-point displacement ring + Wilson condensation ring!
-            if ((flags and 1) == 0 && age >= 0.08f) {
+            // Stage 1 (T >= 0.05s): Primary sweeping Mach ground shockwave (full 520px blast span), ionization rim,
+            // lofted Wilson condensation dome, and 10-point blast-front heat refraction wave.
+            if ((flags and 1) == 0 && age >= 0.05f) {
                 flags = flags or 1
                 spawn(
                     sprite = SPRITE_CIRCULAR_SHOCK,
                     layer = LAYER_BACK,
                     ease = EASE_SNAP_OUT,
-                    x = x, y = y, z = z + 3f,
-                    life = 0.72f,
-                    wStart = 36f, wEnd = 240f, hStart = 36f, hEnd = 240f,
+                    x = x, y = y, z = z + 4f,
+                    life = 0.96f,
+                    wStart = 54f, wEnd = 520f, hStart = 54f, hEnd = 520f,
                     rotDeg = nextFloat() * 360f,
-                    r0 = 1.00f, g0 = 0.96f, b0 = 0.88f,
-                    r1 = 0.86f, g1 = 0.82f, b1 = 0.76f,
-                    alpha = 0.68f,
+                    r0 = 1.00f, g0 = 0.97f, b0 = 0.88f,
+                    r1 = 0.92f, g1 = 0.78f, b1 = 0.56f,
+                    alpha = 0.84f,
                 )
-                // Wilson atmospheric moisture condensation ring slightly lofted above blast center
+                spawn(
+                    sprite = SPRITE_ENERGY_PLASMA_RING,
+                    layer = LAYER_FRONT,
+                    ease = EASE_SNAP_OUT,
+                    x = x, y = y, z = z + 8f,
+                    life = 0.58f,
+                    wStart = 42f, wEnd = 315f, hStart = 42f, hEnd = 315f,
+                    rotDeg = nextFloat() * 360f,
+                    r0 = 0.92f, g0 = 0.97f, b0 = 1.00f,
+                    r1 = 1.00f, g1 = 0.62f, b1 = 0.18f,
+                    alpha = 0.74f,
+                )
+                // Primary & upper Wilson atmospheric moisture condensation domes
                 spawn(
                     sprite = SPRITE_MIST_SHOCK,
                     layer = LAYER_FRONT,
                     ease = EASE_EASE_OUT,
-                    x = x, y = y, z = z + 26f,
-                    vz = 14f,
-                    life = 0.88f,
-                    wStart = 28f, wEnd = 152f, hStart = 20f, hEnd = 104f,
+                    x = x, y = y, z = z + 34f,
+                    vz = 18f,
+                    life = 1.35f,
+                    wStart = 48f, wEnd = 278f, hStart = 32f, hEnd = 176f,
+                    rotDeg = 0f,
+                    r0 = 0.97f, g0 = 0.98f, b0 = 1.00f,
+                    r1 = 0.80f, g1 = 0.84f, b1 = 0.90f,
+                    alpha = 0.72f,
+                )
+                spawn(
+                    sprite = SPRITE_MIST_SHOCK,
+                    layer = LAYER_FRONT,
+                    ease = EASE_EASE_OUT,
+                    x = x, y = y, z = z + 56f,
+                    vz = 24f,
+                    life = 1.10f,
+                    wStart = 34f, wEnd = 212f, hStart = 22f, hEnd = 132f,
                     rotDeg = 0f,
                     r0 = 0.95f, g0 = 0.97f, b0 = 1.00f,
-                    r1 = 0.78f, g1 = 0.82f, b1 = 0.88f,
-                    alpha = 0.58f,
+                    r1 = 0.76f, g1 = 0.80f, b1 = 0.86f,
+                    alpha = 0.56f,
                 )
-                repeat(6) { k ->
-                    val a = k * (TWO_PI / 6f) + nextFloat() * 0.25f
+                repeat(10) { k ->
+                    val a = k * (TWO_PI / 10f) + nextFloat() * 0.20f
                     registerHeatShimmer(
-                        x = x + cos(a) * 44f,
-                        y = y + sin(a) * 44f,
-                        z = z + 4f,
-                        radius = 46f,
-                        lifeSec = 0.65f,
-                        strength = 0.85f,
+                        x = x + cos(a) * 78f,
+                        y = y + sin(a) * 78f,
+                        z = z + 5f,
+                        radius = 72f,
+                        lifeSec = 0.85f,
+                        strength = 0.95f,
                     )
                 }
             }
 
-            // Stage 2 (T >= 0.28s): Outward rolling base-surge dust skirt + rising incandescent nuclear fireball!
-            if ((flags and 2) == 0 && age >= 0.28f) {
+            // Stage 2 (T >= 0.22s): Reflected secondary Mach wave, rolling pyroclastic base-surge skirt,
+            // rising incandescent toroidal stem fireballs, ground suction column, and ballistic debris.
+            if ((flags and 2) == 0 && age >= 0.22f) {
                 flags = flags or 2
-                repeat(10) { k ->
-                    val a = k * (TWO_PI / 10f) + randSigned() * 0.18f
-                    val spd = 62f + nextFloat() * 44f
+                spawn(
+                    sprite = SPRITE_CIRCULAR_SHOCK,
+                    layer = LAYER_BACK,
+                    ease = EASE_EASE_OUT,
+                    x = x, y = y, z = z + 3f,
+                    life = 1.15f,
+                    wStart = 46f, wEnd = 420f, hStart = 46f, hEnd = 420f,
+                    rotDeg = nextFloat() * 360f,
+                    r0 = 1.00f, g0 = 0.86f, b0 = 0.64f,
+                    r1 = 0.62f, g1 = 0.54f, b1 = 0.46f,
+                    alpha = 0.62f,
+                )
+                if (overWater) {
+                    spawnGroundDecal(
+                        kind = DECAL_WATER_RING,
+                        x = x, y = y,
+                        life = 2.40f,
+                        wStart = 36f, wEnd = 290f,
+                        hStart = 22f, hEnd = 180f,
+                        rotDeg = 0f,
+                        alpha = 0.64f,
+                    )
+                }
+                // Dense 16-sector rolling base-surge skirt
+                repeat(16) { k ->
+                    val a = k * (TWO_PI / 16f) + randSigned() * 0.14f
+                    val spd = 88f + nextFloat() * 72f
                     spawn(
                         sprite = if (overWater) SPRITE_WATER_SPLASH else SPRITE_DUST,
                         layer = LAYER_BACK,
                         ease = EASE_EASE_OUT,
-                        x = x + cos(a) * 18f, y = y + sin(a) * 18f, z = 2f,
-                        vx = cos(a) * spd, vy = sin(a) * spd, vz = 14f + nextFloat() * 16f,
-                        life = 1.45f + nextFloat() * 0.55f,
-                        wStart = 22f, wEnd = 54f, hStart = 22f, hEnd = 54f,
-                        drag = 1.8f, gravity = 16f,
-                        rotDeg = nextFloat() * 360f, rotSpeed = randSigned() * 42f,
+                        x = x + cos(a) * 26f, y = y + sin(a) * 26f, z = 3f,
+                        vx = cos(a) * spd, vy = sin(a) * spd, vz = 16f + nextFloat() * 20f,
+                        life = 1.95f + nextFloat() * 0.85f,
+                        wStart = 28f, wEnd = 82f, hStart = 28f, hEnd = 82f,
+                        drag = 1.55f, gravity = 15f,
+                        rotDeg = nextFloat() * 360f, rotSpeed = randSigned() * 44f,
                         untinted = overWater,
-                        r0 = 0.46f, g0 = 0.36f, b0 = 0.28f,
-                        r1 = 0.26f, g1 = 0.23f, b1 = 0.21f,
-                        alpha = 0.54f,
+                        r0 = 0.54f, g0 = 0.40f, b0 = 0.28f,
+                        r1 = 0.26f, g1 = 0.23f, b1 = 0.20f,
+                        alpha = 0.64f,
                     )
                 }
-                // Rising glowing incandescent nuclear stem & torus fireball
-                repeat(3) { k ->
-                    val a = k * (TWO_PI / 3f) + nextFloat()
+                // Multi-tiered rising incandescent nuclear stem & boiling torus fireballs
+                repeat(5) { k ->
+                    val a = k * (TWO_PI / 5f) + nextFloat()
+                    val rOff = if (k == 0) 0f else 14f + nextFloat() * 10f
                     spawn(
                         sprite = SPRITE_FIREBALL,
                         layer = LAYER_MID,
                         ease = EASE_EASE_OUT,
-                        x = x + cos(a) * 12f, y = y + sin(a) * 12f, z = z + 14f + k * 8f,
-                        vx = cos(a) * 14f, vy = sin(a) * 14f, vz = 32f + k * 10f,
-                        life = 1.15f + nextFloat() * 0.35f,
-                        wStart = 38f, wEnd = 84f, hStart = 38f, hEnd = 84f,
-                        drag = 1.1f, gravity = -8f,
+                        x = x + cos(a) * rOff, y = y + sin(a) * rOff, z = z + 16f + k * 12f,
+                        vx = cos(a) * (12f + nextFloat() * 12f),
+                        vy = sin(a) * (12f + nextFloat() * 12f),
+                        vz = 38f + k * 7f,
+                        life = 1.45f + nextFloat() * 0.45f,
+                        wStart = 48f + k * 3f, wEnd = 112f + k * 6f,
+                        hStart = 48f + k * 3f, hEnd = 112f + k * 6f,
+                        drag = 1.00f, gravity = -9f,
                         rotDeg = nextFloat() * 360f, rotSpeed = randSigned() * 20f,
                         untinted = true,
-                        alpha = 0.86f,
+                        alpha = 0.92f,
                     )
                 }
-            }
-
-            // Stage 2B (T >= 0.65s): Towering crimson-charcoal billowing mushroom cap!
-            if ((flags and 4) == 0 && age >= 0.65f) {
-                flags = flags or 4
-                repeat(8) { k ->
-                    val a = k * (TWO_PI / 8f) + randSigned() * 0.22f
-                    val spd = 16f + nextFloat() * 18f
-                    val glowingUnder = (k and 1) == 0
+                // Vertical charcoal suction stem column drawn up from ground zero
+                repeat(6) { k ->
+                    val a = k * (TWO_PI / 6f) + randSigned() * 0.25f
                     spawn(
-                        sprite = if (glowingUnder) SPRITE_SMOKE_A else SPRITE_SMOKE_B,
+                        sprite = if ((k and 1) == 0) SPRITE_SMOKE_A else SPRITE_SMOKE_B,
                         layer = LAYER_MID,
                         ease = EASE_EASE_OUT,
-                        x = x + cos(a) * 16f, y = y + sin(a) * 16f, z = z + 42f + nextFloat() * 14f,
-                        vx = cos(a) * spd, vy = sin(a) * spd, vz = 16f + nextFloat() * 12f,
-                        life = 2.40f + nextFloat() * 0.85f,
-                        wStart = 32f, wEnd = 74f, hStart = 32f, hEnd = 74f,
-                        drag = 1.25f, gravity = -3.5f,
-                        rotDeg = nextFloat() * 360f, rotSpeed = randSigned() * 18f,
-                        r0 = if (glowingUnder) 0.56f else 0.24f,
-                        g0 = if (glowingUnder) 0.20f else 0.20f,
-                        b0 = if (glowingUnder) 0.12f else 0.19f,
+                        x = x + cos(a) * 14f, y = y + sin(a) * 14f, z = z + 10f + k * 11f,
+                        vx = cos(a) * 6f, vy = sin(a) * 6f, vz = 32f + nextFloat() * 18f,
+                        life = 2.60f + nextFloat() * 0.90f,
+                        wStart = 28f, wEnd = 68f, hStart = 32f, hEnd = 78f,
+                        drag = 1.25f, gravity = -4f,
+                        rotDeg = nextFloat() * 360f, rotSpeed = randSigned() * 22f,
+                        r0 = 0.42f, g0 = 0.20f, b0 = 0.10f,
                         r1 = 0.16f, g1 = 0.15f, b1 = 0.15f,
-                        alpha = if (glowingUnder) 0.58f else 0.48f,
+                        alpha = 0.62f,
+                    )
+                }
+                // High-arcing dark blast debris hurled outward
+                if (!overWater) {
+                    repeat(10) { k ->
+                        val a = k * (TWO_PI / 10f) + randSigned() * 0.24f
+                        val spd = 72f + nextFloat() * 115f
+                        val debSprite = when (k % 3) {
+                            0 -> SPRITE_DEBRIS_A
+                            1 -> SPRITE_DEBRIS_B
+                            else -> SPRITE_DEBRIS_C
+                        }
+                        spawn(
+                            sprite = debSprite,
+                            layer = LAYER_MID,
+                            x = x + cos(a) * 18f, y = y + sin(a) * 18f, z = z + 10f,
+                            vx = cos(a) * spd, vy = sin(a) * spd, vz = 85f + nextFloat() * 95f,
+                            life = 1.35f + nextFloat() * 0.85f,
+                            wStart = 9f + nextFloat() * 6f, wEnd = 6f,
+                            hStart = 9f + nextFloat() * 6f, hEnd = 6f,
+                            drag = 0.45f, gravity = 115f,
+                            rotDeg = nextFloat() * 360f, rotSpeed = randSigned() * 280f,
+                            r0 = 0.34f, g0 = 0.24f, b0 = 0.18f,
+                            r1 = 0.16f, g1 = 0.14f, b1 = 0.13f,
+                            alpha = 0.88f,
+                        )
+                    }
+                }
+            }
+
+            // Stage 3 (T >= 0.62s): Towering mushroom cap, glowing orange-crimson underbelly,
+            // internal toroidal crown fireballs, and stem condensation collar.
+            if ((flags and 4) == 0 && age >= 0.62f) {
+                flags = flags or 4
+                // Crisp high-altitude condensation collar around stem neck
+                spawn(
+                    sprite = SPRITE_MIST_SHOCK,
+                    layer = LAYER_FRONT,
+                    ease = EASE_EASE_OUT,
+                    x = x, y = y, z = z + 64f,
+                    vz = 14f,
+                    life = 1.55f,
+                    wStart = 58f, wEnd = 224f, hStart = 34f, hEnd = 128f,
+                    rotDeg = 0f,
+                    r0 = 0.92f, g0 = 0.94f, b0 = 0.96f,
+                    r1 = 0.68f, g1 = 0.72f, b1 = 0.76f,
+                    alpha = 0.50f,
+                )
+                // Internal fire-core inside the rolling toroidal cap
+                repeat(4) { k ->
+                    val a = k * (TWO_PI / 4f) + nextFloat()
+                    spawn(
+                        sprite = SPRITE_FIREBALL,
+                        layer = LAYER_MID,
+                        ease = EASE_EASE_OUT,
+                        x = x + cos(a) * 20f, y = y + sin(a) * 20f, z = z + 64f + nextFloat() * 18f,
+                        vx = cos(a) * 18f, vy = sin(a) * 18f, vz = 22f + nextFloat() * 14f,
+                        life = 1.55f + nextFloat() * 0.45f,
+                        wStart = 44f, wEnd = 96f, hStart = 44f, hEnd = 96f,
+                        drag = 1.15f, gravity = -5f,
+                        rotDeg = nextFloat() * 360f, rotSpeed = randSigned() * 18f,
+                        untinted = true,
+                        alpha = 0.84f,
+                    )
+                }
+                // 8 blazing incandescent underbelly clouds lit from below by the fireball
+                repeat(8) { k ->
+                    val a = k * (TWO_PI / 8f) + randSigned() * 0.18f
+                    val spd = 24f + nextFloat() * 22f
+                    spawn(
+                        sprite = SPRITE_SMOKE_A,
+                        layer = LAYER_MID,
+                        ease = EASE_EASE_OUT,
+                        x = x + cos(a) * 24f, y = y + sin(a) * 24f, z = z + 56f + nextFloat() * 16f,
+                        vx = cos(a) * spd, vy = sin(a) * spd, vz = 18f + nextFloat() * 14f,
+                        life = 2.80f + nextFloat() * 0.90f,
+                        wStart = 42f, wEnd = 98f, hStart = 42f, hEnd = 98f,
+                        drag = 1.20f, gravity = -4.0f,
+                        rotDeg = nextFloat() * 360f, rotSpeed = randSigned() * 18f,
+                        r0 = 0.86f, g0 = 0.34f, b0 = 0.12f,
+                        r1 = 0.24f, g1 = 0.14f, b1 = 0.12f,
+                        alpha = 0.68f,
+                    )
+                }
+                // 12 outer dark volcanic charcoal billowing mushroom crown clouds
+                repeat(12) { k ->
+                    val a = k * (TWO_PI / 12f) + randSigned() * 0.18f
+                    val spd = 28f + nextFloat() * 26f
+                    spawn(
+                        sprite = if ((k and 1) == 0) SPRITE_SMOKE_B else SPRITE_SMOKE_A,
+                        layer = LAYER_FRONT,
+                        ease = EASE_EASE_OUT,
+                        x = x + cos(a) * 28f, y = y + sin(a) * 28f, z = z + 72f + nextFloat() * 24f,
+                        vx = cos(a) * spd, vy = sin(a) * spd, vz = 16f + nextFloat() * 14f,
+                        life = 3.50f + nextFloat() * 1.15f,
+                        wStart = 46f, wEnd = 112f, hStart = 46f, hEnd = 112f,
+                        drag = 1.25f, gravity = -3.0f,
+                        rotDeg = nextFloat() * 360f, rotSpeed = randSigned() * 15f,
+                        r0 = 0.28f, g0 = 0.21f, b0 = 0.18f,
+                        r1 = 0.14f, g1 = 0.13f, b1 = 0.13f,
+                        alpha = 0.60f,
                     )
                 }
             }
 
-            // Stage 3 (T = 0.90s .. 3.80s): Drifting radioactive glowing embers & ash over the blast crater!
-            if (age in 0.90f..3.80f) {
+            // Stage 4 (T >= 1.45s): High-altitude anvil cap billow + lingering ground-zero heat distortion.
+            if ((flags and 8) == 0 && age >= 1.45f) {
+                flags = flags or 8
+                repeat(6) { k ->
+                    val a = k * (TWO_PI / 6f) + randSigned() * 0.25f
+                    val spd = 16f + nextFloat() * 18f
+                    spawn(
+                        sprite = SPRITE_SMOKE_B,
+                        layer = LAYER_FRONT,
+                        ease = EASE_EASE_OUT,
+                        x = x + cos(a) * 34f, y = y + sin(a) * 34f, z = z + 94f + nextFloat() * 24f,
+                        vx = cos(a) * spd, vy = sin(a) * spd, vz = 10f + nextFloat() * 8f,
+                        life = 3.80f + nextFloat() * 1.20f,
+                        wStart = 58f, wEnd = 132f, hStart = 54f, hEnd = 122f,
+                        drag = 1.30f, gravity = -1.5f,
+                        rotDeg = nextFloat() * 360f, rotSpeed = randSigned() * 10f,
+                        r0 = 0.22f, g0 = 0.19f, b0 = 0.18f,
+                        r1 = 0.12f, g1 = 0.12f, b1 = 0.12f,
+                        alpha = 0.50f,
+                    )
+                }
+                registerHeatShimmer(x, y, z + 12f, radius = 88f, lifeSec = 2.40f, strength = 0.65f)
+            }
+
+            // Stage 5 (T = 0.90s .. 6.40s): Drifting radioactive glowing embers & fallout ash over ground zero.
+            if (age in 0.90f..6.40f) {
                 nsAshAccum[i] += dt
-                if (nsAshAccum[i] >= 0.16f) {
-                    nsAshAccum[i] -= 0.16f
-                    repeat(2) {
+                if (nsAshAccum[i] >= 0.14f) {
+                    nsAshAccum[i] -= 0.14f
+                    repeat(3) {
                         val a = nextFloat() * TWO_PI
-                        val r = nextFloat() * 64f
+                        val r = nextFloat() * 118f
                         spawn(
                             sprite = SPRITE_SPARK_FLECK,
                             layer = LAYER_FRONT,
-                            x = x + cos(a) * r, y = y + sin(a) * r, z = z + 8f + nextFloat() * 48f,
-                            vx = 10f + randSigned() * 16f, vy = -4f + randSigned() * 14f, vz = 8f + nextFloat() * 16f,
-                            life = 1.15f + nextFloat() * 0.75f,
-                            wStart = 2.8f, wEnd = 1.0f, hStart = 2.8f, hEnd = 1.0f,
-                            drag = 0.8f, gravity = 14f,
-                            rotDeg = nextFloat() * 360f, rotSpeed = randSigned() * 110f,
-                            r0 = 1.00f, g0 = 0.62f, b0 = 0.18f,
-                            r1 = 0.54f, g1 = 0.16f, b1 = 0.06f,
-                            alpha = 0.82f,
+                            x = x + cos(a) * r, y = y + sin(a) * r, z = z + 10f + nextFloat() * 86f,
+                            vx = 12f + randSigned() * 20f, vy = -4f + randSigned() * 16f, vz = 10f + nextFloat() * 18f,
+                            life = 1.35f + nextFloat() * 0.85f,
+                            wStart = 3.4f, wEnd = 1.1f, hStart = 3.4f, hEnd = 1.1f,
+                            drag = 0.78f, gravity = 14f,
+                            rotDeg = nextFloat() * 360f, rotSpeed = randSigned() * 120f,
+                            r0 = 1.00f, g0 = 0.64f, b0 = 0.18f,
+                            r1 = 0.56f, g1 = 0.16f, b1 = 0.05f,
+                            alpha = 0.86f,
                         )
                     }
                 }
@@ -5810,6 +6157,56 @@ internal object WorldCombatParticles {
             wlScores[slot] = score
         }
 
+        // Active nuclear detonations cast a battlefield-wide multi-phase flash and molten afterglow.
+        for (i in 0 until activeNukeStageCount) {
+            val age = nsAge[i]
+            val nx = nsX[i]
+            val ny = nsY[i]
+            val nz = nsZ[i]
+            when {
+                age < 0.26f -> {
+                    val t = age / 0.26f
+                    submitLight(
+                        wx = nx,
+                        wy = ny,
+                        h = nz + 36f + t * 24f,
+                        radius = 480f + t * 200f,
+                        intensity = 0.92f,
+                        r = 1.32f + t * 0.14f,
+                        g = 1.40f - t * 0.18f,
+                        b = 1.48f - t * 0.68f,
+                    )
+                }
+                age < 1.95f -> {
+                    val t = (age - 0.26f) / 1.69f
+                    submitLight(
+                        wx = nx,
+                        wy = ny,
+                        h = nz + 60f + t * 54f,
+                        radius = 540f - t * 200f,
+                        intensity = 0.90f * (1f - t * 0.42f),
+                        r = 1.42f - t * 0.16f,
+                        g = 0.90f - t * 0.42f,
+                        b = 0.30f - t * 0.20f,
+                    )
+                }
+                age < 6.40f -> {
+                    val t = (age - 1.95f) / 4.45f
+                    val pulse = 0.88f + 0.12f * sin(age * 7.2f)
+                    val fade = (1f - t) * (1f - t)
+                    submitLight(
+                        wx = nx,
+                        wy = ny,
+                        h = nz + 18f,
+                        radius = 330f - t * 180f,
+                        intensity = 0.50f * fade * pulse,
+                        r = 1.18f,
+                        g = 0.36f * (1f - t * 0.45f),
+                        b = 0.08f,
+                    )
+                }
+            }
+        }
         for (i in 0 until feed.lightFxCount) {
             submitLight(
                 feed.lfxX[i], feed.lfxY[i], feed.lfxZ[i],

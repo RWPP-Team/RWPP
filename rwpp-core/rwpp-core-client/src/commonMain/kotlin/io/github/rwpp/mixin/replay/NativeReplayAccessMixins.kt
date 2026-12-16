@@ -9,9 +9,13 @@
 
 package io.github.rwpp.mixin.replay
 
+import io.github.rwpp.game.nativeaccess.NativeReplayWriterAccess
 import kim.der.relaycn.asm.api.annotation.Accessor
 import kim.der.relaycn.asm.api.annotation.AddInterface
+import kim.der.relaycn.asm.api.annotation.AsmInject
 import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.InjectionPoint
+import java.util.concurrent.ConcurrentLinkedQueue
 
 @AsmMixin("com/corrodinggames/rts/game/RWGameEngine")
 @AddInterface("io/github/rwpp/game/nativeaccess/NativeReplaySeekAccess")
@@ -25,4 +29,53 @@ abstract class NativeReplaySeekAccessMixin {
 abstract class NativeReplayFileNameAccessMixin {
     @Accessor("replayFileName")
     abstract fun rwppReplayFileName(): String?
+}
+
+@AsmMixin("com/corrodinggames/rts/gameFramework/ReplayEngineBackgroundFileWriteRunnable")
+@AddInterface("io/github/rwpp/game/nativeaccess/NativeReplayWriterAccess")
+abstract class NativeReplayWriterAccessMixin {
+    @Accessor("pendingCommands")
+    abstract fun rwppPendingCommands(): ConcurrentLinkedQueue<*>?
+
+    @Accessor("running")
+    abstract fun rwppWriterRunning(): Boolean
+
+    @Accessor("stopped")
+    abstract fun rwppWriterStopped(): Boolean
+}
+
+/**
+ * Native stopRecording() immediately flips `running = false`, causing the writer loop to exit
+ * without draining queued commands. Wait briefly for the background writer to finish pending
+ * blocks before finalizing the footer so recordings do not drop trailing frames/commands.
+ */
+@AsmMixin("com/corrodinggames/rts/gameFramework/ReplayEngineBackgroundFileWriteRunnable")
+object NativeReplayWriterDrainMixin {
+    @AsmInject(method = "stopRecording()V", target = InjectionPoint.HEAD, require = 1)
+    fun drainBeforeStop(self: Any) {
+        val access = self as? NativeReplayWriterAccess ?: return
+        val pending = access.rwppPendingCommands() ?: return
+        if (!access.rwppWriterRunning() || access.rwppWriterStopped() || pending.isEmpty()) return
+        val deadline = System.nanoTime() + 500_000_000L
+        var lastSize = pending.size
+        var stalledSince = System.nanoTime()
+        while (access.rwppWriterRunning() && !access.rwppWriterStopped()) {
+            val size = pending.size
+            if (size == 0) break
+            val now = System.nanoTime()
+            if (now >= deadline) break
+            if (size < lastSize) {
+                lastSize = size
+                stalledSince = now
+            } else if (now - stalledSince >= 100_000_000L) {
+                break
+            }
+            try {
+                Thread.sleep(5L)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                break
+            }
+        }
+    }
 }

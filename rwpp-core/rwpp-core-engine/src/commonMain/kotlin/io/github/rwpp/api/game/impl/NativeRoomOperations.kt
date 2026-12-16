@@ -109,7 +109,15 @@ object NativeRoomOperations {
         val action = command.actionId.id
         val rally = aoi.commandFactoryRallyPoint(command)
         val order = when (waypoint?.type) {
-            WaypointType.move -> ClientCommand(sequence, 0, CommandKind.MOVE, handles, waypoint.targetX, waypoint.targetY)
+            WaypointType.move -> {
+                if (ReverseMoveProtocol.hasUnknownMoveActionId(waypoint)) return null
+                val kind = if (ReverseMoveProtocol.isReverseMoveWaypoint(waypoint)) {
+                    CommandKind.REVERSE_MOVE
+                } else {
+                    CommandKind.MOVE
+                }
+                ClientCommand(sequence, 0, kind, handles, waypoint.targetX, waypoint.targetY)
+            }
             WaypointType.repair -> ClientCommand(sequence, 0, CommandKind.REPAIR, handles,
                 targetHandle = index(waypoint.targetUnit?.id ?: return null))
             WaypointType.loadInto -> ClientCommand(sequence, 0, CommandKind.LOAD, handles,

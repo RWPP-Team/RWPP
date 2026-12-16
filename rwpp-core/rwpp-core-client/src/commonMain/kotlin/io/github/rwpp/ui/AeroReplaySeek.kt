@@ -56,7 +56,7 @@ internal fun GameScreen.AeroReplayTimelineControls(accent: Color) {
     LaunchedEffect(replayName) {
         if (replayName != null && AeroReplaySeekState.metadata == null) {
             AeroReplaySeekState.beginMetadataLoad(replayName)
-            val read = withContext(Dispatchers.IO) { ReplayFiles.readTimelineMetadata(replayName) }
+            val read = withContext(Dispatchers.IO) { ReplayFiles.readTimelineMetadataOrRecover(replayName) }
             AeroReplaySeekState.completeMetadataLoad(replayName, read)
         }
     }

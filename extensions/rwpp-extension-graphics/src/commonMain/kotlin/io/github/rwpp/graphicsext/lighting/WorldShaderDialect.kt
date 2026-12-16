@@ -9,7 +9,12 @@ package io.github.rwpp.graphicsext.lighting
 
 /** One program per stage. Backends adapt sampler/coordinate syntax, never the lighting equations. */
 object WorldShaderDialect {
-    fun sksl(glsl: String, terrainMask: Boolean = false, backgroundMask: Boolean = false): String {
+    fun sksl(
+        glsl: String,
+        terrainMask: Boolean = false,
+        backgroundMask: Boolean = false,
+        opaqueSamplers: Set<String> = emptySet(),
+    ): String {
         val samplers = Regex("uniform\\s+sampler2D\\s+(\\w+)\\s*;").findAll(glsl).map { it.groupValues[1] }.toList()
         var source = glsl.lineSequence().filterNot {
             val line = it.trimStart()
@@ -31,15 +36,19 @@ object WorldShaderDialect {
                 samplers.joinToString("\n") { "uniform float2 rwppSize_$it;" }
         val helpers = samplers.joinToString("\n") { name ->
             val sample = "$name.eval(uv*rwppSize_$name)"
-            if (terrainMask && name == "u_terrainMask" || backgroundMask && name == "u_texture") """
-                float4 rwppSample_$name(float2 uv) {
-                    float4 encoded=$sample;
-                    float bits=floor(encoded.b*255.0+0.5);
-                    float cliff=floor(bits/64.0);
-                    float lava=mod(bits,64.0)/63.0;
-                    return float4(encoded.rg,mix(1.0,38.0/255.0,cliff),128.0/255.0+lava*127.0/255.0);
-                }
-            """.trimIndent() else "float4 rwppSample_$name(float2 uv) { float4 c=$sample; return float4(c.rgb/max(c.a,0.00001),c.a); }"
+            when {
+                terrainMask && name == "u_terrainMask" || backgroundMask && name == "u_texture" -> """
+                    float4 rwppSample_$name(float2 uv) {
+                        float4 encoded=$sample;
+                        float bits=floor(encoded.b*255.0+0.5);
+                        float cliff=floor(bits/64.0);
+                        float lava=mod(bits,64.0)/63.0;
+                        return float4(encoded.rg,mix(1.0,38.0/255.0,cliff),128.0/255.0+lava*127.0/255.0);
+                    }
+                """.trimIndent()
+                name in opaqueSamplers -> "float4 rwppSample_$name(float2 uv) { return $sample; }"
+                else -> "float4 rwppSample_$name(float2 uv) { float4 c=$sample; return float4(c.rgb/max(c.a,0.00001),c.a); }"
+            }
         }
         for (name in samplers) source = source.replace("uniform shader $name;", "")
         val output = "half4 rwppOutput(float4 c) { return half4(c.rgb*c.a,c.a); }"

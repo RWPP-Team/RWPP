@@ -332,3 +332,26 @@ object NativeCommandMessageBoxMixin {
         }
     }
 }
+
+/**
+ * Suppresses the legacy vanilla EndGamePopup & PostBattleStatsInterface overlay.
+ * InterfaceEngine.showVictoryScreen / showDefeatScreen still record statsHandler.onGameEnded()
+ * and set GameEngine.victoryScreenShown / defeatScreenShown, which drive AeroEndGameSummary.
+ */
+@AsmMixin("com/corrodinggames/rts/gameFramework/gui/EndGamePopup")
+object NativeEndGamePopupMixin {
+    @AsmInject(method = "update(F)V", target = InjectionPoint.HEAD, cancellable = true, require = 1)
+    fun suppressUpdate(callback: CallbackInfo) {
+        callback.cancel()
+    }
+
+    @AsmInject(method = "paint(F)V", target = InjectionPoint.HEAD, cancellable = true, require = 1)
+    fun suppressPaint(callback: CallbackInfo) {
+        callback.cancel()
+    }
+
+    @AsmInject(method = "createStatsInterface()V", target = InjectionPoint.HEAD, cancellable = true, require = 1)
+    fun suppressLegacyStatsInterface(callback: CallbackInfo) {
+        callback.cancel()
+    }
+}

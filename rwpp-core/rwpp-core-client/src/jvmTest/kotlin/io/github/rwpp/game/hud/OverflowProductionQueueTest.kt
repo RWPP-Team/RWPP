@@ -115,24 +115,14 @@ class OverflowProductionQueueTest {
     }
 
     @Test
-    fun enhancedStockpileKeepsLaterOrdersLocalWhileTheNativeQueueIsBusy() {
+    fun enhancedProductionKeepsLaterOrdersLocalWhileTheNativeQueueIsBusy() {
         assertTrue(OverflowProductionQueue.canSubmitNextOrder(enhancedProduction = true, nativeQueueEmpty = true))
         assertFalse(OverflowProductionQueue.canSubmitNextOrder(enhancedProduction = true, nativeQueueEmpty = false))
         assertTrue(OverflowProductionQueue.canSubmitNextOrder(enhancedProduction = false, nativeQueueEmpty = false))
     }
 
     @Test
-    fun stockpileWaitsForResourcesOnlyWhenItsWaitingQueueIsAvailable() {
-        assertTrue(OverflowProductionQueue.canEnqueueStockpile(Admission.Ready, waitingEnabled = false))
-        for (state in listOf(Admission.Resources, Admission.Waiting)) {
-            assertFalse(OverflowProductionQueue.canEnqueueStockpile(state, waitingEnabled = false))
-            assertTrue(OverflowProductionQueue.canEnqueueStockpile(state, waitingEnabled = true))
-        }
-        assertFalse(OverflowProductionQueue.canEnqueueStockpile(Admission.Blocked, waitingEnabled = true))
-    }
-
-    @Test
-    fun repeatableCustomStockpileIsEligibleEvenWithoutAProducedUnitType() {
+    fun customNukeAndAmmoStockpileActionsBypassWaitingQueueRegardlessOfDisplayType() {
         val unsafe = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }
             .get(null) as sun.misc.Unsafe
         val engine = GameEngine::class.java.getDeclaredField("al").apply { isAccessible = true }
@@ -143,22 +133,32 @@ class OverflowProductionQueueTest {
         } finally {
             engine.set(null, previousEngine)
         }
-        val config = CustomActionConfig().apply {
-            displayType = SpecialActionCategory.queueUnit
+        val nukeConfig = CustomActionConfig().apply {
+            displayType = SpecialActionCategory.none
             allowMultipleInQueue = true
             price = CustomPrice.creditsPrice(11000)
             isActive = ammoLimit
             addResources = CustomPrice().apply { ammo = 1 }
         }
-        val action = ExtraAction(config, null)
-        assertFalse(action.canQueueMultiple())
-        assertFalse(isExcludedSpecialProduction(null, action))
+        val nukeAction = ExtraAction(nukeConfig, null)
+        assertFalse(nukeAction.canQueueMultiple())
+        assertTrue(isExcludedSpecialProduction(null, nukeAction))
 
-        config.allowMultipleInQueue = false
-        assertTrue(isExcludedSpecialProduction(null, action))
-        config.allowMultipleInQueue = true
-        config.addResources = CustomPrice()
-        assertTrue(isExcludedSpecialProduction(null, action))
+        val ammoOnlyConfig = CustomActionConfig().apply {
+            displayType = SpecialActionCategory.none
+            allowMultipleInQueue = true
+            price = CustomPrice.creditsPrice(4000)
+            addResources = CustomPrice().apply { ammo = 1 }
+        }
+        assertTrue(isExcludedSpecialProduction(null, ExtraAction(ammoOnlyConfig, null)))
+
+        // Ordinary upgrades with neither ammo addition nor ammoIncludingQueued remain eligible.
+        val upgradeConfig = CustomActionConfig().apply {
+            displayType = SpecialActionCategory.upgrade
+            allowMultipleInQueue = false
+            price = CustomPrice.creditsPrice(1500)
+        }
+        assertFalse(isExcludedSpecialProduction(null, ExtraAction(upgradeConfig, null)))
     }
 
     @Test

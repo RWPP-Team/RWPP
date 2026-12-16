@@ -102,7 +102,7 @@ interface EngineAdapter : AutoCloseable {
     /** Whether a player on playerTeam may issue native orders to an entity owned by ownerTeam. */
     fun canControlTeam(playerTeam: Int, ownerTeam: Int): Boolean = playerTeam == ownerTeam
     fun canApply(command: ValidatedCommand): Boolean =
-        command.kind in setOf(CommandKind.MOVE, CommandKind.ATTACK, CommandKind.STOP)
+        command.kind in setOf(CommandKind.MOVE, CommandKind.REVERSE_MOVE, CommandKind.ATTACK, CommandKind.STOP)
     fun apply(command: ValidatedCommand)
     /** Attempts to queue the order. A normal room-rule rejection must leave the tick running. */
     fun tryApply(command: ValidatedCommand): Boolean {

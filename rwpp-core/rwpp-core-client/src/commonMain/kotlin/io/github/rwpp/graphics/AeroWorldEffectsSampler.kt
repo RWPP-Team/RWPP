@@ -14,8 +14,11 @@ import androidx.compose.ui.graphics.Color
 import com.corrodinggames.rts.game.units.OrderableUnit
 import com.corrodinggames.rts.game.units.actions.ActionType
 import com.corrodinggames.rts.gameFramework.GameEngine
+import io.github.rwpp.api.game.impl.ReverseMoveProtocol
 import io.github.rwpp.config.Settings
 import io.github.rwpp.game.camera.connectedMapPeriods
+import io.github.rwpp.game.hotkeys.ReverseMoveAction
+import io.github.rwpp.game.hotkeys.ReverseMoveController
 import io.github.rwpp.game.hud.*
 import io.github.rwpp.game.units.comp.EntityRangeUnitComp
 import kotlin.math.min
@@ -53,6 +56,7 @@ internal class AeroWorldEffectsSampler(
     private var sampledSelection: List<GameUnit> = emptyList()
     private var sampledWorld: NativeWorldFrame? = null
     private var sampledGameTime = 0
+    private var sampledReverseTargeting = false
 
     private fun resetWorldState() {
         clearDamageTrails()
@@ -68,6 +72,7 @@ internal class AeroWorldEffectsSampler(
         refresh.reset()
         sampledWorld = null
         sampledGameTime = 0
+        sampledReverseTargeting = false
         AeroDamageSignals.clear()
         presentation.clear()
     }
@@ -170,11 +175,14 @@ internal class AeroWorldEffectsSampler(
         } else null
         val animateDamage = aeroBars && settings.aeroDamageAnimation
         if (!animateDamage && lastTrailSampleAt != 0L) clearDamageTrails()
+        val ui = engine.interfaceEngine
+        val reverseTargeting = ui.activeSpecialAction === ReverseMoveAction
         if (!aeroBars && !settings.showCollisionBoxes && !settings.showUnitTargetLine && !settings.aeroHoverEffects && !settings.aeroUnitGlowHighlight &&
             !settings.aeroOrderEffects && !rangesEnabled && !settings.aeroDamageNumbers &&
             !settings.aeroRallyPointEffects && !settings.advancedRallyPoints && !settings.aeroProductionLabels &&
-            !showAllOrders
+            !showAllOrders && !reverseTargeting
         ) {
+            sampledReverseTargeting = false
             trackedVisuals.clear()
             trackedRanges.clear()
             animatedVisuals.publishStable(emptyList())
@@ -191,7 +199,6 @@ internal class AeroWorldEffectsSampler(
             return groupSnapshot
         }
 
-        val ui = engine.interfaceEngine
         val selectedUnitCount = ui.getSelectedUnitCount()
         val startingTrail = animateDamage && lastTrailSampleAt == 0L
         val trailElapsed = if (animateDamage && !startingTrail) (now - lastTrailSampleAt) / 1_000_000_000f else 0f
@@ -201,7 +208,8 @@ internal class AeroWorldEffectsSampler(
             return damageTrail(trails[unit.id] ?: hp, hp, trailElapsed).also { trails[unit.id] = it }
         }
         val selectionChanged = sampledSelection !== selectedUnits
-        if (!refresh.due(now, force = selectionChanged || startingTrail)) {
+        val reverseTargetingChanged = sampledReverseTargeting != reverseTargeting
+        if (!refresh.due(now, force = selectionChanged || startingTrail || reverseTargeting || reverseTargetingChanged)) {
             // Follow native unit positions each display frame; do not rescan the world or
             // resample range eligibility/radii just to advance the passive overlay animation.
             val animatedTracking = animatedVisuals.update(trackedVisuals) { entry ->
@@ -291,6 +299,7 @@ internal class AeroWorldEffectsSampler(
         }
 
         sampledSelection = selectedUnits
+        sampledReverseTargeting = reverseTargeting
         trackedVisuals.clear()
         trackedRanges.clear()
         visibleUnits.clear()
@@ -488,7 +497,11 @@ internal class AeroWorldEffectsSampler(
                                 waypoint.targetX, waypoint.targetY, targetVisible, needsFogGate
                             )
                             if (!destinationVisible) break
-                            val kind = aeroOrderKind(waypoint.type.name) ?: continue
+                            val kind = if (ReverseMoveProtocol.isReverseMoveWaypoint(waypoint)) {
+                                AeroOrderKind.REVERSE_MOVE
+                            } else {
+                                aeroOrderKind(waypoint.type.name) ?: continue
+                            }
                             val to = Offset(waypoint.targetX, waypoint.targetY)
                             val allowed = showAllOrders ||
                                     ((kind != AeroOrderKind.GUARD || settings.aeroGuardEffects) &&
@@ -517,6 +530,30 @@ internal class AeroWorldEffectsSampler(
         // and resource-pool adjustment have already been applied when it is drawn, so the
         // Aero build effect must use those bounds instead of the raw pointer position.
         val action = ui.activeSpecialAction
+        if (action === ReverseMoveAction && GameEngine.isDesktopVersion() && engine.settings.mouseSupport && hoverAllowed) {
+            val pointerX = engine.primaryPointerX
+            val pointerY = engine.primaryPointerY
+            if (pointerX <= engine.gameAreaWidth && ui.isPointInGameArea(pointerX, pointerY)) {
+                val cursorWorld = Offset(
+                    pointerX / engine.zoomScale + engine.cameraRenderX,
+                    pointerY / engine.zoomScale + engine.cameraRenderY,
+                )
+                if (cursorWorld.x.isFinite() && cursorWorld.y.isFinite()) {
+                    for (selected in selectedUnits) {
+                        val unit = selected as? OrderableUnit ?: continue
+                        if (!ReverseMoveController.canControlReverseMoveUnit(engine, unit)) continue
+                        orders += AeroOrder(
+                            from = Offset(unit.x, unit.y),
+                            to = cursorWorld,
+                            attack = false,
+                            kind = AeroOrderKind.REVERSE_MOVE,
+                            team = unit.team.teamId,
+                            preview = true,
+                        )
+                    }
+                }
+            }
+        }
         if (settings.aeroOrderEffects && settings.aeroBuildEffects && action?.actionType == ActionType.placeBuilding) {
             val source = ui.specialActionSourceUnit ?: selectedUnits.firstOrNull()
             val type = action.unitType

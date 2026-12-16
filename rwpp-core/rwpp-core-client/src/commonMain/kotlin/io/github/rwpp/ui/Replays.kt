@@ -61,6 +61,7 @@ import io.github.rwpp.api.ui.aero.*
 import io.github.rwpp.api.ui.scrollbar.LazyColumnScrollbar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import io.github.rwpp.AppContext
 import io.github.rwpp.game.map.validExportMapName
@@ -128,7 +129,12 @@ class ReplaysScreen : Screen {
                     var parsedPage: List<ParsedReplayItem>
                     while (true) {
                         parsedPage = withContext(Dispatchers.Default) {
-                            page.items.map { parseReplay(it, lookupForPage) }
+                            page.items.map { item ->
+                                val fallbackModified = if (item.timestampMillis == null) {
+                                    ReplayFiles.lastModifiedMillis(item)
+                                } else null
+                                parseReplay(item, lookupForPage, fallbackModified)
+                            }
                         }
                         val latestLookup = replayMapLookup
                         if (latestLookup === lookupForPage) break
@@ -159,7 +165,12 @@ class ReplaysScreen : Screen {
                 val endIndex = (firstIndex + 256).coerceAtMost(capturedReplays.size)
                 val replayChunk = capturedReplays.subList(firstIndex, endIndex).toList()
                 val parsedChunk = withContext(Dispatchers.Default) {
-                    replayChunk.map { parseReplay(it, lookup) }
+                    replayChunk.map { item ->
+                        val fallbackModified = if (item.timestampMillis == null) {
+                            ReplayFiles.lastModifiedMillis(item)
+                        } else null
+                        parseReplay(item, lookup, fallbackModified)
+                    }
                 }
                 if (capturedMapGeneration != mapLookupGeneration || capturedReplayEpoch != replaySourceEpoch) {
                     return@LaunchedEffect
@@ -284,20 +295,7 @@ class ReplaysScreen : Screen {
 
                 matchesSearch && matchesMap && matchesTime
             }.let { list ->
-                when (selectedSortIndex) {
-                    0 -> list.sortedWith(
-                        compareByDescending<ParsedReplayItem> { it.date ?: LocalDate.MIN }
-                            .thenByDescending { it.id }
-                    )
-
-                    1 -> list.sortedWith(
-                        compareBy<ParsedReplayItem> { it.date ?: LocalDate.MAX }
-                            .thenBy { it.id }
-                    )
-
-                    2 -> list.sortedBy { it.mapName }
-                    else -> list
-                }
+                sortReplays(list, selectedSortIndex)
             }
         }
 
@@ -795,6 +793,29 @@ private fun ReplayDetailsPanel(
             if (replay != null) value = withContext(Dispatchers.IO) { replayMap(replay) }
         }
     }
+    var inspectionVersion by remember(replay?.fileName) { mutableIntStateOf(0) }
+    var repairing by remember(replay?.fileName) { mutableStateOf(false) }
+    val inspection by key(replay?.fileName, inspectionVersion) {
+        produceState<ReplayInspectionReport?>(null) {
+            if (replay != null) value = withContext(Dispatchers.IO) { ReplayFiles.inspect(replay.rawReplay) }
+        }
+    }
+    val scope = rememberCoroutineScope()
+    val repairReplay: () -> Unit = {
+        val target = replay?.rawReplay
+        if (target != null && !repairing) {
+            repairing = true
+            scope.launch {
+                val result = withContext(Dispatchers.IO) { runCatching { ReplayFiles.repair(target) } }
+                repairing = false
+                result.onSuccess {
+                    inspectionVersion++
+                }.onFailure { failure ->
+                    UI.showWarning(readI18n("rwpp.replay.repairFailed", failure.message.orEmpty()))
+                }
+            }
+        }
+    }
     AeroPanel(modifier = if (compact) modifier.fillMaxWidth() else modifier.fillMaxSize()) {
         if (replay == null) {
             Box(
@@ -813,23 +834,50 @@ private fun ReplayDetailsPanel(
                 modifier = Modifier.fillMaxWidth().padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                ReplayInfo(replay, map, compact = true)
-                ReplayActions(replay, map, game, onShare, onRename, selectedCount, onDeleteSelected)
+                ReplayInfo(replay, map, inspection, compact = true)
+                ReplayActions(
+                    replay = replay,
+                    map = map,
+                    inspection = inspection,
+                    repairing = repairing,
+                    onRepair = repairReplay,
+                    game = game,
+                    onShare = onShare,
+                    onRename = onRename,
+                    selectedCount = selectedCount,
+                    onDeleteSelected = onDeleteSelected,
+                )
             }
         } else {
             Column(
                 modifier = Modifier.fillMaxSize().padding(14.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                ReplayInfo(replay, map, compact = false)
-                ReplayActions(replay, map, game, onShare, onRename, selectedCount, onDeleteSelected)
+                ReplayInfo(replay, map, inspection, compact = false)
+                ReplayActions(
+                    replay = replay,
+                    map = map,
+                    inspection = inspection,
+                    repairing = repairing,
+                    onRepair = repairReplay,
+                    game = game,
+                    onShare = onShare,
+                    onRename = onRename,
+                    selectedCount = selectedCount,
+                    onDeleteSelected = onDeleteSelected,
+                )
             }
         }
     }
 }
 
 @Composable
-private fun ReplayInfo(replay: ParsedReplayItem, map: GameMap?, compact: Boolean) {
+private fun ReplayInfo(
+    replay: ParsedReplayItem,
+    map: GameMap?,
+    inspection: ReplayInspectionReport?,
+    compact: Boolean,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         AeroHeader(
             title = replay.mapName,
@@ -848,6 +896,25 @@ private fun ReplayInfo(replay: ParsedReplayItem, map: GameMap?, compact: Boolean
             ReplayDetailRow(label = readI18n("rwpp.replay.capacityMode"), value = replay.playerCountStr)
             AeroDivider()
         }
+        if (inspection != null && inspection.status != ReplayIntegrityStatus.HEALTHY) {
+            val statusLabel = when (inspection.status) {
+                ReplayIntegrityStatus.MISSING_FOOTER -> readI18n("rwpp.replay.status.missingFooter")
+                ReplayIntegrityStatus.TRUNCATED_TAIL -> readI18n("rwpp.replay.status.truncatedTail")
+                ReplayIntegrityStatus.UNRECOVERABLE -> readI18n("rwpp.replay.status.unrecoverable")
+                ReplayIntegrityStatus.HEALTHY -> ""
+            }
+            val statusColor = if (inspection.status.repairable) {
+                MaterialTheme.colorScheme.tertiary
+            } else {
+                MaterialTheme.colorScheme.error
+            }
+            ReplayDetailRow(
+                label = readI18n("rwpp.replay.integrity"),
+                value = statusLabel,
+                valueColor = statusColor,
+            )
+            AeroDivider()
+        }
         ReplayDetailRow(label = readI18n("rwpp.replay.logFile"), value = replay.fileName, isSingleLine = false)
     }
 }
@@ -856,6 +923,9 @@ private fun ReplayInfo(replay: ParsedReplayItem, map: GameMap?, compact: Boolean
 private fun ReplayActions(
     replay: ParsedReplayItem,
     map: GameMap?,
+    inspection: ReplayInspectionReport?,
+    repairing: Boolean,
+    onRepair: () -> Unit,
     game: Game,
     onShare: (Replay) -> Unit,
     onRename: (Replay) -> Unit,
@@ -873,6 +943,15 @@ private fun ReplayActions(
             },
             modifier = Modifier.fillMaxWidth(),
         )
+        if (inspection?.status?.repairable == true) {
+            AeroButton(
+                text = if (repairing) readI18n("rwpp.replay.repairing") else readI18n("rwpp.replay.repair"),
+                accentColor = MaterialTheme.colorScheme.tertiary,
+                enabled = !repairing,
+                onClick = onRepair,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
         AeroButton(
             text = readI18n("rwpp.replay.exportMap"),
             onClick = {
@@ -923,6 +1002,7 @@ private fun ReplayDetailRow(
     label: String,
     value: String,
     isSingleLine: Boolean = true,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -942,7 +1022,7 @@ private fun ReplayDetailRow(
             text = value,
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
+            color = valueColor,
             fontFamily = FontFamily.Monospace,
             maxLines = if (isSingleLine) 1 else 2,
             overflow = TextOverflow.Ellipsis

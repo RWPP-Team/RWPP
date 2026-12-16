@@ -24,13 +24,27 @@ internal fun UnsavedChangesDialog(
     onSave: () -> Unit,
     onDiscard: () -> Unit,
     onContinue: () -> Unit,
+    saveEnabled: Boolean = true,
+    saveBlockedMessage: String? = null,
 ) {
     AnimatedAlertDialog(visible = visible, onDismissRequest = onContinue) { dismiss ->
         AeroPanel(Modifier.widthIn(max = 480.dp).fillMaxWidth(0.94f)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(readI18n("rwpp.edit.unsavedTitle"), style = MaterialTheme.typography.titleLarge)
                 Text(readI18n("rwpp.edit.unsavedMessage"))
-                AeroButton(readI18n("rwpp.edit.saveAndReturn"), onSave, modifier = Modifier.fillMaxWidth())
+                if (!saveEnabled && !saveBlockedMessage.isNullOrBlank()) {
+                    Text(
+                        text = saveBlockedMessage,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                AeroButton(
+                    text = readI18n("rwpp.edit.saveAndReturn"),
+                    onClick = onSave,
+                    enabled = saveEnabled,
+                    modifier = Modifier.fillMaxWidth(),
+                )
                 AeroButton(
                     readI18n("rwpp.edit.discardAndReturn"), onDiscard,
                     isDanger = true, modifier = Modifier.fillMaxWidth(),

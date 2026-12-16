@@ -11,6 +11,7 @@ import com.corrodinggames.rts.game.units.OrderableUnit
 import com.corrodinggames.rts.game.units.Unit as NativeUnit
 import com.corrodinggames.rts.game.units.Waypoint
 import com.corrodinggames.rts.game.units.WaypointType
+import io.github.rwpp.api.game.impl.ReverseMoveProtocol
 
 internal fun Waypoint.unfinishedConstructionTarget(): NativeUnit? =
     if (type == WaypointType.repair) targetUnit?.takeIf {
@@ -19,7 +20,8 @@ internal fun Waypoint.unfinishedConstructionTarget(): NativeUnit? =
     } else null
 
 internal fun Waypoint.supportsMoveAssist(): Boolean = when (type) {
-    WaypointType.move, WaypointType.build -> targetUnit == null
+    WaypointType.move -> targetUnit == null && !ReverseMoveProtocol.isReverseMoveWaypoint(this)
+    WaypointType.build -> targetUnit == null
     WaypointType.repair -> unfinishedConstructionTarget() != null
     else -> false
 }
