@@ -29,7 +29,10 @@ internal object NativeTacticalActions {
         pendingSeats.clear(); mapOwner = null
     }
 
-    fun selectLowHealth(engine: GameEngine = GameEngine.getInstance()): Int {
+    fun selectLowHealth(
+        engine: GameEngine = GameEngine.getInstance(),
+        announceNative: Boolean = true,
+    ): Int {
         val ui = engine.interfaceEngine
         val selection = ui.selectedUnits.filterIsInstance<NativeUnit>().toList()
         val selectedScope = selection.isNotEmpty()
@@ -51,7 +54,9 @@ internal object NativeTacticalActions {
         ui.cancelActiveAction()
         ui.clearUnitSelection()
         result.forEach(ui::selectUnit)
-        ui.showImportantScreenMessage(readI18n("rwpp.tactical.lowHealthResult", result.size))
+        if (announceNative) {
+            ui.showImportantScreenMessage(readI18n("rwpp.tactical.lowHealthResult", result.size))
+        }
         return result.size
     }
 

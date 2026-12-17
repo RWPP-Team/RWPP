@@ -87,7 +87,7 @@ internal object WorldProjectileVfxRenderer {
 
         val src = proj.sourceUnit
         if (src is HoverTank || src is HeavyHoverTank) return PALETTE_LASER_GREEN
-        if (src is ExperimentalHoverTank || proj.beamWeapon) {
+        if (src is ExperimentalHoverTank || proj.beamWeapon || isAaBeamGunshipBeam(proj)) {
             return if (isGreenTint(proj.color)) PALETTE_LASER_GREEN else PALETTE_BEAM_CYAN
         }
         if (src is LaserTank) return PALETTE_LASER_RED
@@ -169,6 +169,19 @@ internal object WorldProjectileVfxRenderer {
     }
 
     /**
+     * Returns true ONLY for the built-in AA Beam Gunship (`aaBeamGunship` / `aaBeamGunship_afterburn`)
+     * continuous tracking beam (`beamImage: SHARED:beam3.png`), so custom modded units with bespoke
+     * `beamImage` artwork retain their custom sprites while AA Beam Gunship gets HD precision optics.
+     */
+    internal fun isAaBeamGunshipBeam(proj: Projectile): Boolean {
+        val meta = proj.metadata ?: return false
+        if (!meta.hasBeamImage || meta.beamImage == null) return false
+        val src = proj.sourceUnit as? CustomUnit ?: return false
+        val name = src.meta?.name?.lowercase().orEmpty()
+        return name == "aabeamgunship" || name.startsWith("aabeamgunship_")
+    }
+
+    /**
      * Attempts to render an upgraded visual representation of [proj].
      * Returns `null` to let vanilla `Projectile.draw` proceed untouched, or a [Boolean] return value
      * for `Projectile.draw` when handled.
@@ -183,6 +196,7 @@ internal object WorldProjectileVfxRenderer {
         // Fast-check if this projectile matches one of our upgraded visual archetypes BEFORE touching fog/canvas.
         val meta = proj.metadata
         val src = proj.sourceUnit
+        val isAaBeam = isAaBeamGunshipBeam(proj)
         val isCustomBeam = proj.beamWeapon && meta?.beamImage == null
         val isLineLaser = !proj.beamWeapon && meta?.hasBeamImage != true && proj.drawLineToTarget
         val isLightningBolt = !proj.beamWeapon && meta?.hasBeamImage != true && !proj.drawLineToTarget &&
@@ -194,7 +208,7 @@ internal object WorldProjectileVfxRenderer {
         val isBareBallistic = !proj.beamWeapon && meta?.hasBeamImage != true && !proj.drawLineToTarget &&
             !proj.lightningEffect && proj.frame.toInt() == -1 && meta?.image == null
 
-        if (!isCustomBeam && !isLineLaser && !isLightningBolt && !isHoverLaser && !isFlamethrower && !isBareBallistic) {
+        if (!isAaBeam && !isCustomBeam && !isLineLaser && !isLightningBolt && !isHoverLaser && !isFlamethrower && !isBareBallistic) {
             return null
         }
 
@@ -242,6 +256,10 @@ internal object WorldProjectileVfxRenderer {
         val camY = engine.cameraRenderY
 
         return when {
+            isAaBeam -> {
+                drawAaGunshipLaserBeam(proj, graphics, atlas, camX, camY, tx, ty, tz)
+                true
+            }
             isCustomBeam -> {
                 drawPrecisionContinuousBeam(proj, graphics, atlas, camX, camY, tx, ty, tz)
                 true
@@ -382,6 +400,156 @@ internal object WorldProjectileVfxRenderer {
             graphics, atlas, WorldCombatVfxSprites.SOFT_GLOW,
             x1, y1, hitSz * 0.46f, hitSz * 0.46f, 0f,
             alpha = 0.92f,
+        )
+        paint.setColorFilter(null)
+    }
+
+    // -------------------------------------------------------------------------
+    // 1b. AA Beam Gunship High-Frequency Precision Tracking Laser
+    // -------------------------------------------------------------------------
+
+    private fun drawAaGunshipLaserBeam(
+        proj: Projectile,
+        graphics: GraphicsEngine,
+        atlas: BitmapOrTexture,
+        camX: Float,
+        camY: Float,
+        tx: Float,
+        ty: Float,
+        tz: Float,
+    ) {
+        val x0 = proj.x - camX
+        val y0 = proj.y - camY - proj.height
+        val x1 = tx - camX + proj.targetX
+        val y1 = ty - tz - camY + proj.targetY
+        val dx = x1 - x0
+        val dy = y1 - y0
+        val len = hypot(dx.toDouble(), dy.toDouble()).toFloat()
+        if (len < 1.5f) return
+
+        val fade = (proj.lifeTimer / 10f).coerceIn(0.08f, 1.0f)
+        val lockRamp = 0.68f + 0.32f * (proj.timeAlive / 20f).coerceIn(0f, 1f)
+        val power = fade * lockRamp
+        val time = WorldCombatParticles.currentVisualTime()
+        val seed = (proj.id and 255L).toFloat()
+        val pulse = 0.92f + 0.08f * sin(time * 54f + seed * 0.9f)
+        val shimmer = 0.89f + 0.11f * sin(time * 94f + seed * 1.4f)
+        val midX = (x0 + x1) * 0.5f
+        val midY = (y0 + y1) * 0.5f
+        val angleDeg = atan2(dy, dx) * RAD_TO_DEG + 90f
+        val beamLen = len + 5f
+
+        // Blend team-tinted proj.color with high-energy electric ice-cyan optics so every faction's
+        // AA Beam Gunship stays unmistakably vibrant and readable against clouds, water, and terrain.
+        val rOut: Float; val gOut: Float; val bOut: Float
+        if (proj.color != -1 && isDistinctColor(proj.color)) {
+            extractRgb(proj.color)
+            rOut = lerp(tmpR, 0.18f, 0.30f)
+            gOut = lerp(tmpG, 0.90f, 0.34f)
+            bOut = lerp(tmpB, 1.00f, 0.38f)
+        } else {
+            rOut = 0.18f; gOut = 0.90f; bOut = 1.00f
+        }
+        val rMid = lerp(rOut, 1f, 0.48f)
+        val gMid = lerp(gOut, 1f, 0.48f)
+        val bMid = lerp(bOut, 1f, 0.48f)
+
+        // Layer 1: Wide atmospheric ionization halo along the tracking beam.
+        val outerW = (10.5f + 4.2f * power) * pulse
+        drawTintedSprite(
+            graphics, atlas, WorldCombatVfxSprites.LASER_BEAM_CORE,
+            midX, midY, outerW, beamLen, angleDeg,
+            rOut, gOut, bOut, alpha = 0.30f * fade,
+        )
+
+        // Layer 2: Crisp focused high-frequency main laser shaft.
+        val midW = (4.2f + 1.9f * power) * shimmer
+        drawTintedSprite(
+            graphics, atlas, WorldCombatVfxSprites.LASER_BEAM_CORE,
+            midX, midY, midW, beamLen, angleDeg,
+            rMid, gMid, bMid, alpha = 0.82f * fade,
+        )
+
+        // Layer 3: Razor pure-white incandescent optical filament core.
+        val coreW = 1.35f + 0.65f * power
+        drawUntintedSprite(
+            graphics, atlas, WorldCombatVfxSprites.LASER_BEAM_CORE,
+            midX, midY, coreW, len + 2f, angleDeg,
+            alpha = 0.94f * fade,
+        )
+
+        // Layer 4: High-speed traveling focusing pulses & micro energy rings flowing emitter -> target.
+        val nodeCount = (len / 44f).toInt().coerceIn(2, 6)
+        val flow = (time * 4.8f + seed * 0.03f) % 1f
+        val nodeW = (4.6f + 1.8f * power) * pulse
+        val nodeH = 12.5f + 5.5f * power
+        val ringSz = 5.6f + 2.4f * power
+        for (k in 0 until nodeCount) {
+            val u = ((k.toFloat() / nodeCount) + flow) % 1f
+            val nx = x0 + dx * u
+            val ny = y0 + dy * u
+            val env = sin(u * PI.toFloat()).coerceIn(0f, 1f)
+            if (env < 0.08f) continue
+            drawTintedSprite(
+                graphics, atlas, WorldCombatVfxSprites.OPTICAL_FLARE,
+                nx, ny, nodeW, nodeH, angleDeg,
+                rMid, gMid, bMid, alpha = 0.56f * fade * env,
+            )
+            if ((k and 1) == 0) {
+                drawTintedSprite(
+                    graphics, atlas, WorldCombatVfxSprites.ENERGY_PLASMA_RING,
+                    nx, ny, ringSz, ringSz * 0.68f, angleDeg,
+                    rOut, gOut, bOut, alpha = 0.42f * fade * env,
+                )
+            }
+        }
+
+        // Layer 5: Precision AA turret focusing-lens condenser & aperture ring at muzzle (x0, y0).
+        val muzzleSz = (8.8f + 3.2f * power) * pulse
+        drawTintedSprite(
+            graphics, atlas, WorldCombatVfxSprites.SOFT_GLOW,
+            x0, y0, muzzleSz * 1.45f, muzzleSz * 1.45f, 0f,
+            rOut, gOut, bOut, alpha = 0.44f * fade,
+        )
+        drawTintedSprite(
+            graphics, atlas, WorldCombatVfxSprites.ENERGY_PLASMA_RING,
+            x0, y0, muzzleSz * 0.88f, muzzleSz * 0.88f, time * 72f,
+            rMid, gMid, bMid, alpha = 0.52f * fade,
+        )
+        drawTintedSprite(
+            graphics, atlas, WorldCombatVfxSprites.OPTICAL_FLARE,
+            x0, y0, muzzleSz, muzzleSz, angleDeg,
+            rMid, gMid, bMid, alpha = 0.82f * fade,
+        )
+        drawUntintedSprite(
+            graphics, atlas, WorldCombatVfxSprites.SOFT_GLOW,
+            x0, y0, muzzleSz * 0.38f, muzzleSz * 0.38f, 0f,
+            alpha = 0.90f * fade,
+        )
+
+        // Layer 6: Sweeping target armor-ablation focal star, expanding corona ring & white-hot core at (x1, y1).
+        val hitSz = (11.5f + 4.8f * power) * pulse
+        drawTintedSprite(
+            graphics, atlas, WorldCombatVfxSprites.SOFT_GLOW,
+            x1, y1, hitSz * 1.65f, hitSz * 1.65f, 0f,
+            rOut, gOut, bOut, alpha = 0.52f * fade,
+        )
+        val coronaCycle = (time * 3.8f + seed * 0.11f) % 1f
+        val coronaSz = 6.5f + coronaCycle * (12.5f * (0.75f + 0.25f * power))
+        drawTintedSprite(
+            graphics, atlas, WorldCombatVfxSprites.ENERGY_PLASMA_RING,
+            x1, y1, coronaSz, coronaSz, time * -110f,
+            rMid, gMid, bMid, alpha = (1f - coronaCycle) * 0.62f * fade,
+        )
+        drawTintedSprite(
+            graphics, atlas, WorldCombatVfxSprites.OPTICAL_FLARE,
+            x1, y1, hitSz * shimmer, hitSz * shimmer, time * 135f,
+            rMid, gMid, bMid, alpha = 0.86f * fade,
+        )
+        drawUntintedSprite(
+            graphics, atlas, WorldCombatVfxSprites.SOFT_GLOW,
+            x1, y1, hitSz * 0.44f, hitSz * 0.44f, 0f,
+            alpha = 0.95f * fade,
         )
         paint.setColorFilter(null)
     }

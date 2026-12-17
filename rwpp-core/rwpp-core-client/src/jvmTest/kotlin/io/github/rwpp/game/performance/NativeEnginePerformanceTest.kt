@@ -8,6 +8,8 @@
 package io.github.rwpp.game.performance
 
 import com.corrodinggames.rts.gameFramework.GameEngine
+import io.github.rwpp.api.extension.WorldGraphicsBridge
+import io.github.rwpp.api.extension.WorldGraphicsRenderHook
 import io.github.rwpp.mixin.hud.SurvivalWaveTextMixin
 import io.github.rwpp.mixin.performance.DesktopFontPerfCache
 import io.github.rwpp.mixin.performance.NativeFontKeyCacheMixin
@@ -48,6 +50,38 @@ class NativeEnginePerformanceTest {
         assertFalse(NativeEnginePerformanceOptimizer.matchesUnitCountRange(1, 0, 0))
         assertTrue(NativeEnginePerformanceOptimizer.matchesUnitCountRange(3, 1, 3))
         assertFalse(NativeEnginePerformanceOptimizer.matchesUnitCountRange(4, 1, 3))
+    }
+
+    @Test
+    fun displacementFboSkipRespectsActiveCustomHeatShimmerDisplacement() {
+        assertTrue(NativeEnginePerformanceOptimizer.shouldSkipDisplacementPass(nativeLayer3Used = false, hasCustomDisplacementEffects = false))
+        assertFalse(NativeEnginePerformanceOptimizer.shouldSkipDisplacementPass(nativeLayer3Used = true, hasCustomDisplacementEffects = false))
+        assertFalse(NativeEnginePerformanceOptimizer.shouldSkipDisplacementPass(nativeLayer3Used = false, hasCustomDisplacementEffects = true))
+        assertFalse(NativeEnginePerformanceOptimizer.shouldSkipDisplacementPass(nativeLayer3Used = true, hasCustomDisplacementEffects = true))
+
+        WorldGraphicsBridge.clearForTesting()
+        try {
+            assertFalse(WorldGraphicsBridge.hasCustomDisplacementEffects())
+            var shimmerActive = false
+            val reg = WorldGraphicsBridge.registerRenderHook(object : WorldGraphicsRenderHook {
+                override fun isEnhancedWorldRenderingEnabled(): Boolean = true
+                override fun drawWorld(engine: GameEngine, canvas: Any?, frameDelta: Float, invokeNative: () -> Unit) = Unit
+                override fun drawMap(map: com.corrodinggames.rts.game.map.Map, frameDelta: Float, invokeNative: () -> Unit) = Unit
+                override fun replacesNativeProjectedShadow(unit: com.corrodinggames.rts.game.units.OrderableUnit): Boolean = false
+                override fun onAfterEffectLayer(engine: GameEngine, frameDelta: Float, layer: Int) = Unit
+                override fun hasCustomDisplacementEffects(): Boolean = shimmerActive
+            })
+            try {
+                assertFalse(WorldGraphicsBridge.hasCustomDisplacementEffects())
+                shimmerActive = true
+                assertTrue(WorldGraphicsBridge.hasCustomDisplacementEffects())
+            } finally {
+                reg.close()
+            }
+            assertFalse(WorldGraphicsBridge.hasCustomDisplacementEffects())
+        } finally {
+            WorldGraphicsBridge.clearForTesting()
+        }
     }
 
     @Test

@@ -784,7 +784,7 @@ internal object WorldCombatParticles {
 
     private fun allowTurretMuzzle(unitId: Long, turretIndex: Int, minIntervalSec: Float): Boolean {
         if (unitId == 0L) return true
-        val key = (unitId shl 4) xor (turretIndex.toLong() and 0xFL)
+        val key = (unitId shl 6) xor ((turretIndex.toLong() + 1L) and 0x3FL)
         val slot = ((key * 2654435761L) ushr 24).toInt() and (TURRET_COOLDOWN_SLOTS - 1)
         if (turretCooldownKey[slot] == key && (visualTime - turretCooldownTime[slot]) < minIntervalSec) {
             return false
@@ -866,7 +866,8 @@ internal object WorldCombatParticles {
             val wy = proj.y
             val wz = proj.height.coerceAtLeast(0f)
             val sy = wy - wz
-            val isBeam = proj.beamWeapon
+            val isAaBeam = WorldProjectileVfxRenderer.isAaBeamGunshipBeam(proj)
+            val isBeam = proj.beamWeapon || isAaBeam
             val isDrawLine = proj.drawLineToTarget
             val isLightning = proj.lightningEffect
             val isInstant = proj.instantHit
@@ -910,8 +911,17 @@ internal object WorldCombatParticles {
                 feed.muzzleCount < VfxFrameFeed.MAX_FEED_MUZZLES
             ) {
                 val sourceOrderable = proj.sourceUnit as? OrderableUnit
-                val turretIdx = proj.parentTurretNumber
-                val weaponClass = classifyWeapon(proj, sourceOrderable, turretIdx, palette)
+                val rawTurretIdx = WorldTurretHeatRenderer.resolveAuthoritativeTurretIndex(proj, sourceOrderable)
+                val isHullSecondary = WorldTurretHeatRenderer.isHullSecondaryMissile(proj, sourceOrderable)
+                val effectiveMuzzleTurret = if (isHullSecondary) -1 else rawTurretIdx
+                val heatTurretIdx = if (sourceOrderable == null || isHullSecondary || proj.nukeWeapon ||
+                    proj.hitUnderwater || rawTurretIdx < 0
+                ) {
+                    -1
+                } else {
+                    WorldTurretHeatRenderer.resolveHeatTargetTurretIndex(sourceOrderable, rawTurretIdx)
+                }
+                val weaponClass = classifyWeapon(proj, sourceOrderable, effectiveMuzzleTurret, palette)
                 val minCooldown = when (weaponClass) {
                     WEAPON_HEAVY_CANNON -> 0.42f
                     WEAPON_MEDIUM_CANNON -> 0.24f
@@ -920,32 +930,33 @@ internal object WorldCombatParticles {
                     else -> 0.085f
                 }
                 val unitId = sourceOrderable?.id ?: 0L
-                if (allowTurretMuzzle(unitId, turretIdx, minCooldown)) {
+                if (allowTurretMuzzle(unitId, effectiveMuzzleTurret, minCooldown)) {
                     var mx = wx
                     var my = wy
                     var mz = wz
-                    if (sourceOrderable != null && !sourceOrderable.dead) {
+                    if (sourceOrderable != null && !sourceOrderable.dead && !isHullSecondary) {
                         val tCount = sourceOrderable.turretCount
-                        if (turretIdx in 0 until tCount) {
-                            sourceOrderable.getTurretMuzzlePosition(turretIdx)?.let { pos ->
+                        if (rawTurretIdx in 0 until tCount) {
+                            sourceOrderable.getTurretMuzzlePosition(rawTurretIdx)?.let { pos ->
                                 mx = pos.x
                                 my = pos.y
                                 mz = (sourceOrderable.height + pos.z).coerceAtLeast(0f)
                             }
                         }
                     }
-                    val dirRad = resolveAccurateFireDirectionRad(proj, sourceOrderable, turretIdx, mx, my)
+                    val dirRad = resolveAccurateFireDirectionRad(proj, sourceOrderable, effectiveMuzzleTurret, mx, my)
                     val slot = feed.muzzleCount++
                     feed.mX[slot] = mx
                     feed.mY[slot] = my
                     feed.mZ[slot] = mz
                     feed.mDirRad[slot] = dirRad
                     feed.mCaliber[slot] = if (weaponClass == WEAPON_HEAVY_CANNON) {
-                        computeHeavyCaliberScale(proj, sourceOrderable, turretIdx)
+                        computeHeavyCaliberScale(proj, sourceOrderable, effectiveMuzzleTurret)
                     } else 1f
                     feed.mUnitRadius[slot] = sourceOrderable?.radius ?: 14f
                     feed.mUnitId[slot] = unitId
-                    feed.mTurretIdx[slot] = turretIdx
+                    feed.mTurretIdx[slot] = effectiveMuzzleTurret
+                    feed.mHeatTurretIdx[slot] = heatTurretIdx
                     feed.mWeaponClass[slot] = weaponClass
                     feed.mPalette[slot] = palette
                     feed.mColor[slot] = proj.color
@@ -963,6 +974,29 @@ internal object WorldCombatParticles {
                         mFlags = mFlags or VfxFrameFeed.MFLAG_OVER_WATER
                     }
                     feed.mFlags[slot] = mFlags
+                }
+            }
+
+            // Sustained continuous beam weapons (ExperimentalHoverTank, AA Beam Gunship, custom beams
+            // using instantReuseLast) reuse a single projectile across ticks, so refresh their turret heat
+            // smoothly while the beam stays live.
+            if (particlesOn && originFogVisible && !feed.paused && feed.emitTrails &&
+                (isBeam || proj.metadata.hasBeamImage) && !proj.nukeWeapon
+            ) {
+                val beamSource = proj.sourceUnit as? OrderableUnit
+                if (beamSource != null && !beamSource.dead) {
+                    val beamRawTurret = WorldTurretHeatRenderer.resolveAuthoritativeTurretIndex(proj, beamSource)
+                    val beamHeatTurret = if (beamRawTurret >= 0) {
+                        WorldTurretHeatRenderer.resolveHeatTargetTurretIndex(beamSource, beamRawTurret)
+                    } else -1
+                    if (beamHeatTurret >= 0) {
+                        WorldTurretHeatRenderer.enqueueShotHeat(
+                            unitId = beamSource.id,
+                            turretIdx = beamHeatTurret,
+                            heatAdd = 0.085f,
+                            cooldownSec = 2.0f,
+                        )
+                    }
                 }
             }
 
@@ -996,7 +1030,11 @@ internal object WorldCombatParticles {
                 feed.pHitX[pSlot] = hx
                 feed.pHitY[pSlot] = hy
                 feed.pHitZ[pSlot] = hz
-                feed.pCharge[pSlot] = if (isBeam) proj.getChargeRatio().coerceIn(0.15f, 1f) else 0.9f
+                feed.pCharge[pSlot] = when {
+                    isAaBeam -> (proj.lifeTimer / 10f).coerceIn(0.20f, 1f)
+                    isBeam -> proj.getChargeRatio().coerceIn(0.15f, 1f)
+                    else -> 0.9f
+                }
                 feed.pDirRad[pSlot] = if (palette == WorldProjectileVfxRenderer.PALETTE_LASER_GREEN) {
                     WorldProjectileVfxRenderer.resolveProjectileDirectionRad(proj)
                 } else 0f
@@ -1225,29 +1263,29 @@ internal object WorldCombatParticles {
                     val tCount = minOf(tCountRaw, turrets.size)
                     for (t in 0 until tCount) {
                         val inst = turrets[t] ?: continue
-                        if (inst.warmupTimer > 0.01f && feed.chargeCount < VfxFrameFeed.MAX_FEED_CHARGES) {
+                        if (inst.warmupTimer > 0.01f && feed.chargeCount < VfxFrameFeed.MAX_FEED_CHARGES &&
+                            WorldTurretHeatRenderer.isMuzzleChargeOrbTurret(unit, t)
+                        ) {
                             val warmup = unit.getTurretWarmup(t)
-                            if (warmup >= 25f && unit.getTurretDamage(t) > 0.1f) {
-                                val progress = (inst.warmupTimer / warmup).coerceIn(0f, 1f)
-                                if (progress >= 0.18f) {
-                                    val muzzle = unit.getTurretMuzzlePosition(t)
-                                    if (muzzle != null) {
-                                        val mz = (uz + muzzle.z).coerceAtLeast(0f)
-                                        val hasOrb = unit is LaserTank || unit is MammothTank
-                                        val cSlot = feed.chargeCount++
-                                        feed.chX[cSlot] = muzzle.x
-                                        feed.chY[cSlot] = muzzle.y
-                                        feed.chZ[cSlot] = mz
-                                        feed.chProgress[cSlot] = progress
-                                        feed.chHasNativeOrb[cSlot] = hasOrb
-                                        if (activeChargeCount < MAX_CHARGE_MUZZLES) {
-                                            val gSlot = activeChargeCount++
-                                            chargeMuzzleX[gSlot] = muzzle.x
-                                            chargeMuzzleY[gSlot] = muzzle.y
-                                            chargeMuzzleZ[gSlot] = mz
-                                            chargeMuzzleProgress[gSlot] = progress
-                                            chargeHasNativeOrb[gSlot] = hasOrb
-                                        }
+                            val progress = (inst.warmupTimer / warmup).coerceIn(0f, 1f)
+                            if (progress >= 0.18f) {
+                                val muzzle = unit.getTurretMuzzlePosition(t)
+                                if (muzzle != null) {
+                                    val mz = (uz + muzzle.z).coerceAtLeast(0f)
+                                    val hasOrb = unit is LaserTank || unit is MammothTank
+                                    val cSlot = feed.chargeCount++
+                                    feed.chX[cSlot] = muzzle.x
+                                    feed.chY[cSlot] = muzzle.y
+                                    feed.chZ[cSlot] = mz
+                                    feed.chProgress[cSlot] = progress
+                                    feed.chHasNativeOrb[cSlot] = hasOrb
+                                    if (activeChargeCount < MAX_CHARGE_MUZZLES) {
+                                        val gSlot = activeChargeCount++
+                                        chargeMuzzleX[gSlot] = muzzle.x
+                                        chargeMuzzleY[gSlot] = muzzle.y
+                                        chargeMuzzleZ[gSlot] = mz
+                                        chargeMuzzleProgress[gSlot] = progress
+                                        chargeHasNativeOrb[gSlot] = hasOrb
                                     }
                                 }
                             }
@@ -1660,6 +1698,7 @@ internal object WorldCombatParticles {
                 unitId = feed.mUnitId[i],
                 unitRadius = feed.mUnitRadius[i],
                 turretIdx = feed.mTurretIdx[i],
+                heatTurretIdx = feed.mHeatTurretIdx[i],
                 weaponClass = feed.mWeaponClass[i],
                 palette = feed.mPalette[i],
                 projColor = feed.mColor[i],
@@ -2285,6 +2324,7 @@ internal object WorldCombatParticles {
         unitId: Long,
         unitRadius: Float,
         turretIdx: Int,
+        heatTurretIdx: Int,
         weaponClass: Int,
         palette: Int,
         projColor: Int,
@@ -2296,11 +2336,15 @@ internal object WorldCombatParticles {
         // Directional sprites in atlas point UP (-Y); +90 deg maps -Y to (dirX, dirY).
         val spriteAngleDeg = dirRad * RAD_TO_DEG + 90f
         val hasSource = (flags and VfxFrameFeed.MFLAG_HAS_SOURCE) != 0 && unitId != 0L
+        val isNuke = (flags and VfxFrameFeed.MFLAG_NUKE) != 0
+        val isTorpedo = (flags and VfxFrameFeed.MFLAG_TORPEDO) != 0
+        val canTrackBarrel = hasSource && !isNuke && !isTorpedo && turretIdx >= 0
+        val canHeatTurret = hasSource && !isNuke && !isTorpedo && heatTurretIdx >= 0
 
         when (weaponClass) {
             WEAPON_HEAVY_CANNON -> {
                 val overWater = (flags and VfxFrameFeed.MFLAG_OVER_WATER) != 0
-                if ((flags and VfxFrameFeed.MFLAG_NUKE) != 0) {
+                if (isNuke) {
                     // #4 Nuclear ICBM supersonic silo launch vapor cone + heavy exhaust backblast!
                     spawnSonicBoomCone(x, y, z + 6f, spriteAngleDeg, 1.55f)
                     emitMissileLaunchBackblast(x, y, z, dirRad, dirX, dirY, isTorpedo = false)
@@ -2308,18 +2352,22 @@ internal object WorldCombatParticles {
                     emitHeavyCannonImpulse(overWater, x, y, z, dirRad, dirX, dirY, spriteAngleDeg, caliber, hdFiring)
                     emitBrassShellCasing(x, y, z, dirRad, dirX, dirY, caliber = 1.25f * caliber.coerceAtMost(1.25f), breechBack = 9f)
                 }
-                if (hasSource) {
+                if (canTrackBarrel) {
                     registerHotBarrel(unitId, unitRadius, turretIdx, x, y, z, dirRad, durationSec = 2.45f, heatAdd = 0.85f, heavy = true)
-                    WorldTurretHeatRenderer.enqueueShotHeat(unitId, turretIdx, heatAdd = 0.62f, cooldownSec = 3.1f)
+                }
+                if (canHeatTurret) {
+                    WorldTurretHeatRenderer.enqueueShotHeat(unitId, heatTurretIdx, heatAdd = 0.62f, cooldownSec = 3.1f)
                 }
             }
             WEAPON_MEDIUM_CANNON -> {
                 val overWater = (flags and VfxFrameFeed.MFLAG_OVER_WATER) != 0
                 emitMediumCannonShot(overWater, x, y, z, dirRad, dirX, dirY, spriteAngleDeg, hdFiring)
                 emitBrassShellCasing(x, y, z, dirRad, dirX, dirY, caliber = 0.95f, breechBack = 7f)
-                if (hasSource) {
+                if (canTrackBarrel) {
                     registerHotBarrel(unitId, unitRadius, turretIdx, x, y, z, dirRad, durationSec = 1.75f, heatAdd = 0.52f, heavy = false)
-                    WorldTurretHeatRenderer.enqueueShotHeat(unitId, turretIdx, heatAdd = 0.36f, cooldownSec = 2.2f)
+                }
+                if (canHeatTurret) {
+                    WorldTurretHeatRenderer.enqueueShotHeat(unitId, heatTurretIdx, heatAdd = 0.36f, cooldownSec = 2.2f)
                 }
             }
             WEAPON_RAPID_LIGHT -> {
@@ -2327,23 +2375,27 @@ internal object WorldCombatParticles {
                     if ((flags and VfxFrameFeed.MFLAG_FLAME_UNIT) != 0) {
                         registerHeatShimmer(x + dirX * 12f, y + dirY * 12f, z + 2f, radius = 18f, lifeSec = 0.36f, strength = 0.58f)
                     }
-                    if (hasSource) {
+                    if (canTrackBarrel) {
                         registerHotBarrel(unitId, unitRadius, turretIdx, x, y, z, dirRad, durationSec = 1.45f, heatAdd = 0.14f, heavy = false)
-                        WorldTurretHeatRenderer.enqueueShotHeat(unitId, turretIdx, heatAdd = 0.15f, cooldownSec = 2.0f)
+                    }
+                    if (canHeatTurret) {
+                        WorldTurretHeatRenderer.enqueueShotHeat(unitId, heatTurretIdx, heatAdd = 0.15f, cooldownSec = 2.0f)
                     }
                 } else {
                     emitRapidAutocannonPop(x, y, z, dirRad, dirX, dirY, spriteAngleDeg)
                     emitBrassShellCasing(x, y, z, dirRad, dirX, dirY, caliber = 0.68f, breechBack = 5.5f)
-                    if (hasSource) {
+                    if (canTrackBarrel) {
                         registerHotBarrel(unitId, unitRadius, turretIdx, x, y, z, dirRad, durationSec = 1.45f, heatAdd = 0.20f, heavy = false)
-                        WorldTurretHeatRenderer.enqueueShotHeat(unitId, turretIdx, heatAdd = 0.18f, cooldownSec = 1.95f)
+                    }
+                    if (canHeatTurret) {
+                        WorldTurretHeatRenderer.enqueueShotHeat(unitId, heatTurretIdx, heatAdd = 0.18f, cooldownSec = 1.95f)
                     }
                 }
             }
             WEAPON_MISSILE_ROCKET -> {
-                emitMissileLaunchBackblast(x, y, z, dirRad, dirX, dirY, (flags and VfxFrameFeed.MFLAG_TORPEDO) != 0)
-                if (hasSource && (flags and VfxFrameFeed.MFLAG_TORPEDO) == 0) {
-                    WorldTurretHeatRenderer.enqueueShotHeat(unitId, turretIdx, heatAdd = 0.34f, cooldownSec = 2.1f)
+                emitMissileLaunchBackblast(x, y, z, dirRad, dirX, dirY, isTorpedo)
+                if (canHeatTurret) {
+                    WorldTurretHeatRenderer.enqueueShotHeat(unitId, heatTurretIdx, heatAdd = 0.34f, cooldownSec = 2.1f)
                 }
             }
             WEAPON_ENERGY -> {
@@ -2353,16 +2405,16 @@ internal object WorldCombatParticles {
                 } else {
                     emitEnergyWeaponDischarge(x, y, z, dirRad, dirX, dirY, spriteAngleDeg, projColor, (flags and VfxFrameFeed.MFLAG_LIGHTNING) != 0, palette)
                 }
-                if (hasSource) {
-                    val isHeavyEnergy = palette == WorldProjectileVfxRenderer.PALETTE_BEAM_CYAN ||
-                        palette == WorldProjectileVfxRenderer.PALETTE_LASER_RED ||
-                        (flags and VfxFrameFeed.MFLAG_LIGHTNING) != 0
-                    if (palette == WorldProjectileVfxRenderer.PALETTE_BEAM_CYAN || palette == WorldProjectileVfxRenderer.PALETTE_LASER_RED) {
-                        registerHotBarrel(unitId, unitRadius, turretIdx, x, y, z, dirRad, durationSec = 1.65f, heatAdd = 0.55f, heavy = true)
-                    }
+                val isHeavyEnergy = palette == WorldProjectileVfxRenderer.PALETTE_BEAM_CYAN ||
+                    palette == WorldProjectileVfxRenderer.PALETTE_LASER_RED ||
+                    (flags and VfxFrameFeed.MFLAG_LIGHTNING) != 0
+                if (canTrackBarrel && (palette == WorldProjectileVfxRenderer.PALETTE_BEAM_CYAN || palette == WorldProjectileVfxRenderer.PALETTE_LASER_RED)) {
+                    registerHotBarrel(unitId, unitRadius, turretIdx, x, y, z, dirRad, durationSec = 1.65f, heatAdd = 0.55f, heavy = true)
+                }
+                if (canHeatTurret) {
                     WorldTurretHeatRenderer.enqueueShotHeat(
                         unitId = unitId,
-                        turretIdx = turretIdx,
+                        turretIdx = heatTurretIdx,
                         heatAdd = if (isHeavyEnergy) 0.58f else 0.34f,
                         cooldownSec = if (isHeavyEnergy) 2.35f else 1.85f,
                     )

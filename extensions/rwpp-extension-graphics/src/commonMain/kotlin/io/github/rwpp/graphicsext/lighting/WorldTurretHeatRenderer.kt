@@ -11,13 +11,22 @@ import android.graphics.LightingColorFilter
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
+import com.corrodinggames.rts.game.Projectile
 import com.corrodinggames.rts.game.map.Map as NativeMap
 import com.corrodinggames.rts.game.units.OrderableUnit
+import com.corrodinggames.rts.game.units.buildings.turrets.Turret as BuildingTurret
 import com.corrodinggames.rts.game.units.custom.CustomUnit
+import com.corrodinggames.rts.game.units.land.ExperimentalHoverTank
+import com.corrodinggames.rts.game.units.land.HeavyTank
+import com.corrodinggames.rts.game.units.land.LaserTank
+import com.corrodinggames.rts.game.units.land.MammothTank
+import com.corrodinggames.rts.game.units.land.MegaTank
 import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.render.BitmapOrTexture
 import com.corrodinggames.rts.gameFramework.render.GraphicsEngine
 import io.github.rwpp.graphicsext.textures.WorldHdTextures
+import java.util.concurrent.atomic.AtomicIntegerArray
+import java.util.concurrent.atomic.AtomicLongArray
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.pow
@@ -48,6 +57,18 @@ internal object WorldTurretHeatRenderer {
         LIGHTNING_BLUE,
     }
 
+    internal enum class WarmupHeatMode {
+        NONE,
+        CHARGE,
+        SPINUP,
+    }
+
+    private class FiringScope {
+        var depth: Int = 0
+        val unitIds = LongArray(8)
+        val turretIndices = IntArray(8)
+    }
+
     internal data class HeatOverlaySpec(
         val spriteBase: String,
         val resourcePath: String,
@@ -62,8 +83,10 @@ internal object WorldTurretHeatRenderer {
         val fullSrc: Rect = Rect(),
     )
 
-    private const val MAX_HEAT_SLOTS = 256
-    private const val PENDING_CAPACITY = 128
+    private const val MAX_HEAT_SLOTS = 512
+    private const val PENDING_CAPACITY = 256
+    private const val CAPTURED_PROJ_SLOTS = 512
+    private const val CAPTURED_PROJ_MASK = CAPTURED_PROJ_SLOTS - 1
     private const val LUT_STEPS = 32
     private const val VISIBLE_HEAT_THRESHOLD = 0.045f
     private const val CORE_STAGE_THRESHOLD = 0.38f
@@ -76,6 +99,11 @@ internal object WorldTurretHeatRenderer {
         spec("heavy_tank_turret", HeatPalette.THERMAL),
         spec("mega_tank_turret", HeatPalette.THERMAL),
         spec("experimental_tank_turret", HeatPalette.THERMAL),
+        HeatOverlaySpec(
+            spriteBase = "v115_experimental_tank_barrel",
+            resourcePath = "rwpp/hd_heat/experimental_tank_turret_heat.png",
+            palette = HeatPalette.THERMAL,
+        ),
         spec("experimental_hovertank_turret", HeatPalette.HOVER_GREEN),
         spec("laser_tank_turrent", HeatPalette.LASER_RED),
         spec("v115_laser_tank_barrel", HeatPalette.LASER_RED),
@@ -171,6 +199,14 @@ internal object WorldTurretHeatRenderer {
             }
         }
 
+    // Read-only firing-turret scope + wait-free projectile->turret capture ring for Java units that
+    // spawn projectiles via Projectile.createProjectile(unit, x, y) (which leaves turretNumber == -1).
+    private val firingScope: ThreadLocal<FiringScope> = ThreadLocal.withInitial { FiringScope() }
+    private val capturedProjIds = AtomicLongArray(CAPTURED_PROJ_SLOTS).apply {
+        for (i in 0 until CAPTURED_PROJ_SLOTS) set(i, Long.MIN_VALUE)
+    }
+    private val capturedProjTurret = AtomicIntegerArray(CAPTURED_PROJ_SLOTS)
+
     // Thread-safe pending firing-heat queue populated by WorldCombatParticles worker & drained on render thread.
     private val pendingLock = Any()
     private val pendingUnitId = LongArray(PENDING_CAPACITY)
@@ -201,6 +237,10 @@ internal object WorldTurretHeatRenderer {
         synchronized(pendingLock) {
             pendingCount = 0
         }
+        for (i in 0 until CAPTURED_PROJ_SLOTS) {
+            capturedProjIds.set(i, Long.MIN_VALUE)
+            capturedProjTurret.set(i, -1)
+        }
         slotUnitId.fill(Long.MIN_VALUE)
         slotTurret.fill(0)
         slotHeat.fill(0f)
@@ -209,6 +249,185 @@ internal object WorldTurretHeatRenderer {
         activeSlotCount = 0
         activeMap = null
         lastSyncTime = -10f
+    }
+
+    internal fun beginFiringTurretScope(unitId: Long, turretIndex: Int) {
+        val scope = firingScope.get()
+        val d = scope.depth
+        if (d < scope.unitIds.size) {
+            scope.unitIds[d] = unitId
+            scope.turretIndices[d] = turretIndex
+        }
+        scope.depth = d + 1
+    }
+
+    internal fun endFiringTurretScope() {
+        val scope = firingScope.get()
+        if (scope.depth > 0) {
+            scope.depth--
+        }
+    }
+
+    internal fun onProjectileCreated(proj: Projectile, source: OrderableUnit) {
+        val scope = firingScope.get()
+        val d = scope.depth
+        if (d <= 0) return
+        val top = (d - 1).coerceAtMost(scope.unitIds.size - 1)
+        if (scope.unitIds[top] != source.id) return
+        val turretIdx = scope.turretIndices[top]
+        if (turretIdx < 0) return
+        recordCapturedProjectileTurret(proj.id, turretIdx)
+    }
+
+    internal fun recordCapturedProjectileTurret(projId: Long, turretIdx: Int) {
+        if (projId == 0L || projId == Long.MIN_VALUE || turretIdx < 0) return
+        val slot = ((projId xor (projId ushr 16)).toInt()) and CAPTURED_PROJ_MASK
+        // Write turret index before publishing projId so concurrent readers see a consistent pair.
+        capturedProjTurret.set(slot, turretIdx)
+        capturedProjIds.set(slot, projId)
+    }
+
+    internal fun lookupCapturedProjectileTurret(projId: Long): Int {
+        if (projId == 0L || projId == Long.MIN_VALUE) return -1
+        val slot = ((projId xor (projId ushr 16)).toInt()) and CAPTURED_PROJ_MASK
+        if (capturedProjIds.get(slot) != projId) return -1
+        val turretIdx = capturedProjTurret.get(slot)
+        return if (capturedProjIds.get(slot) == projId) turretIdx else -1
+    }
+
+    /**
+     * Resolves the true firing turret index for a projectile without ever blindly coalescing
+     * unknown / multi-turret projectiles onto turret 0.
+     */
+    internal fun resolveAuthoritativeTurretIndex(proj: Projectile, source: OrderableUnit?): Int {
+        if (source == null) return -1
+        val tCount = source.turretCount
+        if (tCount <= 0) return -1
+
+        val direct = proj.turretNumber.toInt()
+        if (direct in 0 until tCount) return direct
+
+        val captured = lookupCapturedProjectileTurret(proj.id)
+        if (captured in 0 until tCount) return captured
+
+        val parent = proj.parentTurretNumber
+        if (parent in 0 until tCount) return parent
+
+        // Only single-turret Java units may safely fall back to turret 0; CustomUnit turret shots
+        // always populate proj.turretNumber via createProjectileWithTurretNumber, so -1 means a
+        // non-turret/sub-projectile event.
+        return if (tCount == 1 && source !is CustomUnit) 0 else -1
+    }
+
+    /**
+     * HeavyTank and MegaTank have only one cannon turret (0), but when targeting air units they
+     * launch a ballistic AA missile from the hull center `(x, y)` instead of the cannon barrel.
+     */
+    internal fun isHullSecondaryMissile(proj: Projectile, source: OrderableUnit?): Boolean =
+        (source is HeavyTank || source is MegaTank) && proj.ballistic
+
+    /**
+     * Walks attachment/link parents from an invisible firing barrel to find a visible non-shooting
+     * turret mount (e.g., Experimental Carrier AA flak pivot, Heavy AA Ship, Flak/AA turrets,
+     * Missile Tank, Heavy Missile Mech). Returns -1 if no such visible mount exists.
+     */
+    internal fun resolveVisibleParentTurret(unit: OrderableUnit, turretIdx: Int): Int {
+        val tCount = unit.turretCount
+        if (turretIdx !in 0 until tCount) return -1
+        if (unit is BuildingTurret) {
+            return if (turretIdx != 0 && unit.getTurretImage(0) != null) 0 else -1
+        }
+        if (unit is CustomUnit) {
+            val templates = unit.meta?.turretTemplates ?: return -1
+            var cur = turretIdx
+            repeat(4) {
+                if (cur !in templates.indices) return -1
+                val tmpl = templates[cur] ?: return -1
+                val parent = when {
+                    tmpl.attachedToTurretIndex in templates.indices && tmpl.attachedToTurretIndex != cur ->
+                        tmpl.attachedToTurretIndex
+                    tmpl.linkedTurretIndex in templates.indices && tmpl.linkedTurretIndex != cur ->
+                        tmpl.linkedTurretIndex
+                    else -> -1
+                }
+                if (parent < 0) return -1
+                val parentTmpl = templates[parent]
+                if (parentTmpl != null && !parentTmpl.canAttack && unit.getTurretImage(parent) != null) {
+                    return parent
+                }
+                cur = parent
+            }
+            return -1
+        }
+        var cur = turretIdx
+        repeat(4) {
+            val parent = unit.getLinkedTurretIndex(cur)
+            if (parent !in 0 until tCount || parent == cur) return -1
+            if (unit.getTurretImage(parent) != null) return parent
+            cur = parent
+        }
+        return -1
+    }
+
+    /**
+     * Resolves which turret index should visually heat up when [rawTurretIdx] fires:
+     * - Vanilla Java building turrets (`Turret`, `AntiAirTurret`) only draw turret 0 in `drawTurretTop()`.
+     * - Visible rotatable turrets always heat ONLY themselves (never their base mount or siblings).
+     * - Invisible slave barrels attached to a visible non-shooting mount transfer heat to that mount.
+     * - Unattached invisible barrels keep their own index (consumed by fixed-body overlays when applicable,
+     *   and ignored by unrelated visible turrets).
+     */
+    internal fun resolveHeatTargetTurretIndex(unit: OrderableUnit, rawTurretIdx: Int): Int {
+        val tCount = unit.turretCount
+        if (rawTurretIdx !in 0 until tCount) return -1
+        if (unit is BuildingTurret) return 0
+        if (unit.getTurretImage(rawTurretIdx) != null) return rawTurretIdx
+        val visibleParent = resolveVisibleParentTurret(unit, rawTurretIdx)
+        return if (visibleParent >= 0) visibleParent else rawTurretIdx
+    }
+
+    /**
+     * Distinguishes real charging / spin-up weapons from staggered-salvo delay timers and nano/build
+     * turrets, which also use `warmup > 0` in Rusted Warfare.
+     */
+    internal fun classifyWarmupHeatMode(unit: OrderableUnit, turretIdx: Int): WarmupHeatMode {
+        val tCount = unit.turretCount
+        if (turretIdx !in 0 until tCount) return WarmupHeatMode.NONE
+        val warmup = unit.getTurretWarmup(turretIdx)
+        if (warmup <= 1.5f) return WarmupHeatMode.NONE
+
+        if (unit is CustomUnit) {
+            val templates = unit.meta?.turretTemplates ?: return WarmupHeatMode.NONE
+            val tmpl = templates.getOrNull(turretIdx) ?: return WarmupHeatMode.NONE
+            if (!tmpl.canAttack) return WarmupHeatMode.NONE
+            if (tmpl.warmupNoReset) return WarmupHeatMode.SPINUP
+            if (tmpl.chargeEffectImage != null) return WarmupHeatMode.CHARGE
+            return WarmupHeatMode.NONE
+        }
+
+        return when (unit) {
+            is LaserTank, is MammothTank, is ExperimentalHoverTank ->
+                if (turretIdx == 0) WarmupHeatMode.CHARGE else WarmupHeatMode.NONE
+            else -> WarmupHeatMode.NONE
+        }
+    }
+
+    internal fun isMuzzleChargeOrbTurret(unit: OrderableUnit, turretIdx: Int): Boolean {
+        if (classifyWarmupHeatMode(unit, turretIdx) != WarmupHeatMode.CHARGE) return false
+        return unit.getTurretWarmup(turretIdx) >= 25f && unit.getTurretDamage(turretIdx) > 0.1f
+    }
+
+    internal fun isFixedBodyWeaponTurret(unit: OrderableUnit, turretIdx: Int): Boolean {
+        val tCount = unit.turretCount
+        if (turretIdx !in 0 until tCount) return false
+        if (unit.getTurretImage(turretIdx) != null) return false
+        if (resolveVisibleParentTurret(unit, turretIdx) >= 0) return false
+        if (unit is CustomUnit) {
+            val templates = unit.meta?.turretTemplates ?: return false
+            val tmpl = templates.getOrNull(turretIdx) ?: return false
+            return tmpl.canAttack
+        }
+        return unit.turretCanAttack(turretIdx)
     }
 
     internal fun onMemoryPressure(aggressive: Boolean) {
@@ -238,16 +457,54 @@ internal object WorldTurretHeatRenderer {
         heatAdd: Float,
         cooldownSec: Float,
     ) {
-        if (unitId == 0L || unitId == Long.MIN_VALUE || heatAdd <= 0f) return
+        if (unitId == 0L || unitId == Long.MIN_VALUE || turretIdx < 0 || heatAdd <= 0f) return
         val coolRate = (1.65f / cooldownSec.coerceIn(0.6f, 6.0f))
         synchronized(pendingLock) {
             if (pendingCount < PENDING_CAPACITY) {
                 val idx = pendingCount++
                 pendingUnitId[idx] = unitId
-                pendingTurret[idx] = turretIdx.coerceAtLeast(0)
+                pendingTurret[idx] = turretIdx
                 pendingHeatAdd[idx] = heatAdd.coerceIn(0.04f, 1.0f)
                 pendingCoolRate[idx] = coolRate
             }
+        }
+    }
+
+    /**
+     * Called at RETURN of `com.corrodinggames.rts.game.units.buildings.turrets.Turret.drawTurretTop()`.
+     * Vanilla Java building turrets (TurretGunT1/T2/T3, TurretArtillery, TurretFlamethrower, AntiAirTurret)
+     * render their rotating top directly via `drawImageRotated` rather than `GameUtils.drawTurret`.
+     */
+    fun drawBuildingTurretHeatOverlay(unit: OrderableUnit) {
+        if (!isEnabled() || unit.dead || unit.removed) return
+        val turrets = unit.turrets ?: return
+        if (turrets.isEmpty()) return
+        val turretImage = unit.getTurretImage(0) ?: return
+        val baseName = WorldHdTextures.lookupSpriteBasename(turretImage) ?: return
+        val entry = turretEntriesByBase[baseName] ?: return
+
+        val engine = GameEngine.getInstance() ?: return
+        syncFrame(engine)
+
+        val effectiveHeat = computeEffectiveTurretHeat(unit, 0)
+        if (effectiveHeat < VISIBLE_HEAT_THRESHOLD) return
+
+        val graphics = engine.graphics ?: return
+        val heatTex = resolveHeatTexture(entry, graphics) ?: return
+
+        val pos = unit.getTurretPosition(0) ?: return
+        val sx = pos.x - engine.cameraRenderX
+        val sy = pos.y - engine.cameraRenderY
+        val left = sx - turretImage.halfWidthFloat
+        val top = sy - turretImage.halfHeightFloat
+        scratchDst.set(left, top, left + turretImage.width, top + turretImage.height)
+
+        graphics.save()
+        try {
+            graphics.rotate(turrets[0].angle + 90.0f, sx, sy)
+            drawProgressiveTwoStageHeat(graphics, heatTex, entry.fullSrc, scratchDst, entry.spec.palette, effectiveHeat)
+        } finally {
+            graphics.restore()
         }
     }
 
@@ -407,39 +664,51 @@ internal object WorldTurretHeatRenderer {
         heatPaint.setColorFilter(null)
     }
 
+    internal fun computeOwnWarmupHeat(unit: OrderableUnit, turretIndex: Int): Float {
+        if (classifyWarmupHeatMode(unit, turretIndex) == WarmupHeatMode.NONE) return 0f
+        val turrets = unit.turrets ?: return 0f
+        if (turretIndex !in turrets.indices) return 0f
+        val inst = turrets[turretIndex] ?: return 0f
+        val warmup = unit.getTurretWarmup(turretIndex)
+        if (warmup <= 1.5f) return 0f
+        val raw = (inst.warmupTimer / warmup).coerceIn(0f, 1f)
+        // Smooth perceptual curve so charging / spin-up glow builds visibly from early warmup to peak.
+        return if (raw > 0.03f) raw.pow(0.88f) * 0.96f else 0f
+    }
+
     internal fun computeEffectiveTurretHeat(unit: OrderableUnit, turretIndex: Int): Float {
         val firingHeat = queryFiringHeat(unit.id, turretIndex)
-        val turrets = unit.turrets
-        var chargeHeat = 0f
-        if (turrets != null && turretIndex in turrets.indices) {
-            val warmup = unit.getTurretWarmup(turretIndex)
-            if (warmup > 1.5f) {
-                val raw = (turrets[turretIndex].warmupTimer / warmup).coerceIn(0f, 1f)
-                // Smooth perceptual curve so charging glow builds visibly from early charge to peak!
-                if (raw > 0.03f) {
-                    chargeHeat = raw.pow(0.88f) * 0.96f
+        var chargeHeat = computeOwnWarmupHeat(unit, turretIndex)
+        // If this visible turret is a non-shooting pivot mount on a CustomUnit (e.g., modded spin-up
+        // gun mount with invisible slave barrels), inherit genuine CHARGE/SPINUP warmup from its slaves.
+        if (chargeHeat == 0f && unit is CustomUnit) {
+            val templates = unit.meta?.turretTemplates
+            val selfTmpl = templates?.getOrNull(turretIndex)
+            if (selfTmpl != null && !selfTmpl.canAttack) {
+                val tCount = unit.turretCount
+                for (t in 0 until tCount) {
+                    if (t == turretIndex) continue
+                    if (unit.getTurretImage(t) != null) continue
+                    if (resolveVisibleParentTurret(unit, t) == turretIndex) {
+                        val childWarmup = computeOwnWarmupHeat(unit, t)
+                        if (childWarmup > chargeHeat) chargeHeat = childWarmup
+                    }
                 }
             }
         }
         return combineFiringAndChargeHeat(firingHeat, chargeHeat)
     }
 
-    private fun computeEffectiveMaxUnitHeat(unit: OrderableUnit): Float {
-        val tCount = unit.getTurretCount().coerceAtMost(8)
-        var best = queryMaxUnitFiringHeat(unit.id)
-        val turrets = unit.turrets
-        if (turrets != null) {
-            val limit = minOf(tCount, turrets.size)
-            for (t in 0 until limit) {
-                val warmup = unit.getTurretWarmup(t)
-                if (warmup > 1.5f) {
-                    val raw = (turrets[t].warmupTimer / warmup).coerceIn(0f, 1f)
-                    if (raw > 0.03f) {
-                        val ch = raw.pow(0.88f) * 0.96f
-                        best = combineFiringAndChargeHeat(best, ch)
-                    }
-                }
-            }
+    internal fun computeEffectiveMaxUnitHeat(unit: OrderableUnit): Float {
+        val tCount = unit.turretCount
+        if (tCount <= 0) return 0f
+        var best = 0f
+        for (t in 0 until tCount) {
+            if (!isFixedBodyWeaponTurret(unit, t)) continue
+            val firingHeat = queryFiringHeat(unit.id, t)
+            val chargeHeat = computeOwnWarmupHeat(unit, t)
+            val combined = combineFiringAndChargeHeat(firingHeat, chargeHeat)
+            if (combined > best) best = combined
         }
         return best
     }
@@ -564,6 +833,7 @@ internal object WorldTurretHeatRenderer {
         coolRate: Float,
         now: Float,
     ) {
+        if (unitId == 0L || unitId == Long.MIN_VALUE || turretIdx < 0 || heatAdd <= 0f) return
         val start = hashKey(unitId, turretIdx)
         var emptySlot = -1
         var coldestSlot = start
@@ -576,7 +846,7 @@ internal object WorldTurretHeatRenderer {
                 // Progressive asymptotic heating: each successive shot pushes barrel closer to white-hot 1.0!
                 val cur = slotHeat[idx]
                 slotHeat[idx] = (cur + heatAdd * (1.0f - cur * 0.28f)).coerceIn(0f, 1f)
-                slotCoolRate[idx] = minOf(slotCoolRate[idx], coolRate)
+                slotCoolRate[idx] = coolRate
                 slotLastUpdateTime[idx] = now
                 return
             }
@@ -600,7 +870,7 @@ internal object WorldTurretHeatRenderer {
     }
 
     internal fun queryFiringHeat(unitId: Long, turretIdx: Int): Float {
-        if (activeSlotCount <= 0) return 0f
+        if (activeSlotCount <= 0 || turretIdx < 0) return 0f
         val start = hashKey(unitId, turretIdx)
         for (probe in 0 until 8) {
             val idx = (start + probe) and (MAX_HEAT_SLOTS - 1)
@@ -612,14 +882,19 @@ internal object WorldTurretHeatRenderer {
         return 0f
     }
 
-    private fun queryMaxUnitFiringHeat(unitId: Long): Float {
-        if (activeSlotCount <= 0) return 0f
-        var best = 0f
-        for (t in 0 until 4) {
-            val h = queryFiringHeat(unitId, t)
-            if (h > best) best = h
+    internal fun drainPendingForTesting(now: Float) {
+        synchronized(pendingLock) {
+            for (i in 0 until pendingCount) {
+                applyShotHeatOnRenderThread(
+                    unitId = pendingUnitId[i],
+                    turretIdx = pendingTurret[i],
+                    heatAdd = pendingHeatAdd[i],
+                    coolRate = pendingCoolRate[i],
+                    now = now,
+                )
+            }
+            pendingCount = 0
         }
-        return best
     }
 
     private fun hashKey(unitId: Long, turretIdx: Int): Int {

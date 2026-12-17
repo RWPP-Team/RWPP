@@ -859,10 +859,9 @@ internal object WorldUnitAmbientDetailsRenderer {
                 }
             }
 
-            // === 实验悬浮型气垫船 (experimentalGunship / Landed): 四翼 60fps 涡轮 + 仅空中移动时双发紫青尾焰 ===
+            // === 实验悬浮型气垫船 (experimentalGunship / Landed): 四翼涡轮改在 LegManager 本体下层绘制并随部署收拢隐藏，此处仅保留空中移动尾焰 ===
             "experimentalGunship", "experimentalGunshipLanded" -> {
                 val landed = name.equals("experimentalGunshipLanded", ignoreCase = true)
-                drawExperimentalGunshipTurbines(graphics, atlas, engine, unit, landed, t, phase)
                 if (!landed && moveT > 0.01f) {
                     val len = (11.0f + 11.5f * moveT) * scale
                     val w = (5.4f + 1.5f * moveT) * scale
@@ -1176,8 +1175,55 @@ internal object WorldUnitAmbientDetailsRenderer {
     }
 
     // -------------------------------------------------------------------------
-    // Experimental Gunship 4-Corner Swivel VTOL Turbines
+    // Experimental Gunship 4-Corner Swivel VTOL Turbines (Drawn Under Body!)
     // -------------------------------------------------------------------------
+
+    /**
+     * Projects a leg's world-relative `(footX, footY)` onto the ship's unscaled lateral axis
+     * matching `LegManager.java` (`attachX` aligns with `(-sin(angle), cos(angle))`).
+     * Extended airborne turbines sit at `29..34`, while deployed turbines retract to `0`.
+     */
+    internal fun computeExperimentalGunshipTurbineLateralDist(
+        footX: Float,
+        footY: Float,
+        bodyAngleDeg: Float,
+        renderScale: Float = 1f,
+    ): Float {
+        val rad = bodyAngleDeg * DEG_TO_RAD
+        val localRight = -sin(rad) * footX + cos(rad) * footY
+        return abs(localRight) / renderScale.coerceAtLeast(0.1f)
+    }
+
+    /**
+     * Maps a turbine pod's lateral distance from the hull centerline to `[0, 1]`:
+     * `0` when deployed/retracted inside the hull (`<= 12`), smooth transition during deploy /
+     * undeploy (`12..26`), and `1` when fully extended airborne (`>= 26`).
+     */
+    internal fun computeExperimentalGunshipTurbineVisibility(lateralDist: Float): Float =
+        ((lateralDist - 12f) / 14f).coerceIn(0f, 1f)
+
+    /**
+     * Called at RETURN of `LegManager.draw(unit, frameDelta, drawOnTop = false, underAllUnits = false)`
+     * so the 4 swivel turbines render strictly ON TOP of `turbine.png` and strictly UNDERNEATH the
+     * ship's armored hull body — retracting cleanly inside the hull when deploying or deployed.
+     */
+    fun onAfterCustomUnitLegsUnderBody(unit: CustomUnit) {
+        if (!isEnabled() || unit.dead || unit.removed || unit.isPlaceholder || unit.buildProgress < 0.995f) return
+        val name = unit.meta?.name ?: return
+        if (!name.equals("experimentalGunship", ignoreCase = true) &&
+            !name.equals("experimentalGunshipLanded", ignoreCase = true)
+        ) {
+            return
+        }
+        val engine = GameEngine.getInstance() ?: return
+        val graphics = engine.graphics ?: return
+        val atlas = WorldCombatVfxSprites.getAtlas(graphics) ?: return
+        val t = WorldCombatParticles.currentVisualTime()
+        val phase = ((unit.id and 255L).toFloat()) * 0.43f
+        val landed = name.equals("experimentalGunshipLanded", ignoreCase = true)
+        drawExperimentalGunshipTurbines(graphics, atlas, engine, unit, landed, t, phase)
+        spritePaint.setColorFilter(null)
+    }
 
     private fun drawExperimentalGunshipTurbines(
         graphics: GraphicsEngine,
@@ -1189,16 +1235,29 @@ internal object WorldUnitAmbientDetailsRenderer {
         phase: Float,
     ) {
         val legs = unit.legStates ?: return
-        val templates = unit.meta?.legTemplates ?: return
+        val meta = unit.meta ?: return
+        val templates = meta.legTemplates ?: return
         val count = minOf(4, minOf(legs.size, templates.size))
         val camX = engine.cameraRenderX
         val camY = engine.cameraRenderY
         val scale = unit.getRenderScale()
-        val spinSpeed = if (landed) 48f else 315f
+        val bodyAngleDeg = if (meta.lock_leg_rotation_with_main_turret && unit.turrets != null &&
+            meta.mainTurretIndex in unit.turrets.indices
+        ) {
+            unit.turrets[meta.mainTurretIndex].angle
+        } else {
+            unit.angle
+        }
 
         for (i in 0 until count) {
             val leg = legs[i] ?: continue
             val tpl = templates[i] ?: continue
+            if (tpl.isHidden || leg.alpha <= 0.01f) continue
+            val lateralDist = computeExperimentalGunshipTurbineLateralDist(leg.footX, leg.footY, bodyAngleDeg, scale)
+            val ext = computeExperimentalGunshipTurbineVisibility(lateralDist)
+            if (ext <= 0.02f) continue
+
+            val visAlpha = (ext * leg.alpha).coerceIn(0f, 1f)
             val armScreenX = unit.x + leg.footX - camX
             val armScreenY = unit.y + leg.footY - camY - leg.height - unit.height
             val rotDeg = leg.angle + leg.spinAngle + tpl.drawDirOffset + 90f
@@ -1206,17 +1265,21 @@ internal object WorldUnitAmbientDetailsRenderer {
             val hubX = armScreenX - cos(rotRad) * (2.8f * scale)
             val hubY = armScreenY - sin(rotRad) * (2.8f * scale)
 
-            val plasmaPulse = (if (landed) 0.22f else 0.65f) + 0.20f * sin(time * (if (landed) 2.2f else 7.5f) + phase + i * 1.4f)
+            val plasmaPulse = (if (landed) 0.30f else 0.65f) + 0.20f * sin(time * (if (landed) 4.2f else 7.5f) + phase + i * 1.4f)
             val glowSz = 16.0f * scale
-            spritePaint.setColorFilter(jetVioletOuter)
-            spritePaint.setARGB((plasmaPulse * 130f).toInt().coerceIn(18, 165), 255, 255, 255)
-            dstRect.set(hubX - glowSz * 0.5f, hubY - glowSz * 0.5f, hubX + glowSz * 0.5f, hubY + glowSz * 0.5f)
-            graphics.drawImage(atlas, WorldCombatVfxSprites.SOFT_GLOW, dstRect, spritePaint)
+            val glowAlpha = (plasmaPulse * 130f * visAlpha).roundToInt().coerceIn(0, 165)
+            if (glowAlpha >= 8) {
+                spritePaint.setColorFilter(jetVioletOuter)
+                spritePaint.setARGB(glowAlpha, 255, 255, 255)
+                dstRect.set(hubX - glowSz * 0.5f, hubY - glowSz * 0.5f, hubX + glowSz * 0.5f, hubY + glowSz * 0.5f)
+                graphics.drawImage(atlas, WorldCombatVfxSprites.SOFT_GLOW, dstRect, spritePaint)
+            }
 
             val dir = if (i == 0 || i == 3) 1f else -1f
+            val spinSpeed = 75f + 240f * ext
             val rotorAngle = dir * (time * spinSpeed + phase * 55f + i * 33f)
             val rotorDiam = 12.6f * scale
-            drawSpinningRotorAt(graphics, atlas, hubX, hubY, rotorDiam, rotorAngle)
+            drawSpinningRotorAt(graphics, atlas, hubX, hubY, rotorDiam, rotorAngle, alphaByte = (245f * visAlpha).roundToInt().coerceIn(0, 245))
         }
     }
 
@@ -1512,10 +1575,12 @@ internal object WorldUnitAmbientDetailsRenderer {
         cy: Float,
         diameter: Float,
         angleDeg: Float,
+        alphaByte: Int = 245,
     ) {
+        if (alphaByte < 6) return
         val half = diameter * 0.5f
         spritePaint.setColorFilter(null)
-        spritePaint.setARGB(245, 255, 255, 255)
+        spritePaint.setARGB(alphaByte, 255, 255, 255)
         dstRect.set(cx - half, cy - half, cx + half, cy + half)
         graphics.save()
         try {

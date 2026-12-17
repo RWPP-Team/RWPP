@@ -34,6 +34,7 @@ import io.github.rwpp.graphicsext.mixin.NativePaintShaderPathAccessMixin
 import io.github.rwpp.graphicsext.mixin.NativeShaderReplacementMixin
 import io.github.rwpp.graphicsext.mixin.TiledNinePatchSafetyMixin
 import io.github.rwpp.graphicsext.mixin.WorldBuildBeamMixin
+import io.github.rwpp.graphicsext.mixin.WorldBuildingTurretHeatMixin
 import io.github.rwpp.graphicsext.mixin.WorldChromaticExplosionEffectMixin
 import io.github.rwpp.graphicsext.mixin.WorldDisplacementSamplerMixin
 import io.github.rwpp.graphicsext.mixin.WorldExperimentalHoverTankShieldMixin
@@ -422,6 +423,7 @@ class WorldGraphicsExtensionTest : DesktopComposeGraphicsTest() {
         assertSimpleHook("com/corrodinggames/rts/game/map/Map", WorldHdMetaTileSetAtlasMixin::class.java, "loadSmoothFog", "upgradeMetaTileAtlases")
         assertSimpleHook("com/corrodinggames/rts/game/map/MapLayerBuffer", WorldHdMapLayerBufferScaleMixin::class.java, "getBufferScale", "resolveHdBufferScale")
         assertSimpleHook("com/corrodinggames/rts/game/Projectile", WorldProjectileVfxMixin::class.java, "draw", "drawEnhancedProjectile")
+        assertSimpleHook("com/corrodinggames/rts/game/Projectile", WorldProjectileVfxMixin::class.java, "createProjectile", "captureCreatedProjectileTurret")
         assertSimpleHook("com/corrodinggames/rts/gameFramework/effects/EffectObject", WorldChromaticExplosionEffectMixin::class.java, "draw", "suppressMismatchedOrangeExplosion")
         assertSimpleHook("com/corrodinggames/rts/gameFramework/effects/EffectEngine", WorldHeatShimmerLayerMixin::class.java, "drawEffectsForLayer", "drawDisplacementWithHeatShimmer")
         assertSimpleHook("com/corrodinggames/rts/gameFramework/effects/EffectEngine", WorldHeatShimmerLayerMixin::class.java, "spawnLineEffect", "upgradeLaserDefenceInterceptLine")
@@ -429,11 +431,14 @@ class WorldGraphicsExtensionTest : DesktopComposeGraphicsTest() {
         assertSimpleHook("com/corrodinggames/rts/game/units/buildings/LaserDefence", WorldLaserDefenceInterceptMixin::class.java, "tryInterceptProjectile", "exitLaserDefenceIntercept")
         assertSimpleHook("com/corrodinggames/rts/game/units/buildings/Building", WorldFactoryDoorBuildingMixin::class.java, "PENDING_d_float", "drawFactoryDoorsUnderUnits")
         assertSimpleHook("com/corrodinggames/rts/game/units/buildings/Building", WorldFactoryDoorBuildingMixin::class.java, "draw", "drawAirFactoryDeckShutters")
+        assertSimpleHook("com/corrodinggames/rts/game/units/buildings/turrets/Turret", WorldBuildingTurretHeatMixin::class.java, "drawTurretTop", "drawBuildingTurretHeat")
         assertSimpleHook("com/corrodinggames/rts/game/units/custom/CustomUnit", WorldFactoryDoorCustomUnitMixin::class.java, "PENDING_d_float", "drawMechFactoryDoorsUnderUnits")
         assertSimpleHook("com/corrodinggames/rts/game/units/custom/CustomUnit", WorldFactoryDoorCustomUnitMixin::class.java, "draw", "drawCustomUnitFixedBodyHeat")
         assertSimpleHook("com/corrodinggames/rts/game/units/custom/components/LegManager", WorldMechFactoryNativeDoorSuppressMixin::class.java, "draw", "suppressNativeMechFactoryDoor")
+        assertSimpleHook("com/corrodinggames/rts/game/units/custom/components/LegManager", WorldMechFactoryNativeDoorSuppressMixin::class.java, "draw", "drawUnderBodyLegOverlays")
         assertSimpleHook("com/corrodinggames/rts/gameFramework/utility/GameUtils", WorldTurretHeatMixin::class.java, "drawTurret", "drawTurretHeat")
         assertSimpleHook("com/corrodinggames/rts/game/units/OrderableUnit", WorldFixedBodyHeatOrderableUnitMixin::class.java, "draw", "drawFixedBodyHeat")
+        assertSimpleHook("com/corrodinggames/rts/game/units/OrderableUnit", WorldFixedBodyHeatOrderableUnitMixin::class.java, "tryFireTurret", "captureFiringTurretScope")
         assertSimpleHook("com/corrodinggames/rts/game/units/Unit", WorldShieldDamageHookMixin::class.java, "damage", "onUnitShieldDamage")
         assertSimpleHook("com/corrodinggames/rts/game/units/land/ExperimentalHoverTank", WorldExperimentalHoverTankShieldMixin::class.java, "draw", "drawExperimentalHoverTankShieldRipple")
         assertSimpleHook("com/corrodinggames/rts/game/units/land/Builder", WorldBuildBeamMixin::class.java, "drawWorkBeams", "drawEnhancedWorkBeams")
@@ -453,6 +458,7 @@ class WorldGraphicsExtensionTest : DesktopComposeGraphicsTest() {
             "com/corrodinggames/rts/game/units/custom/CustomUnit",
             "com/corrodinggames/rts/game/units/buildings/Building",
             "com/corrodinggames/rts/game/units/buildings/LaserDefence",
+            "com/corrodinggames/rts/game/units/buildings/turrets/Turret",
             "com/corrodinggames/rts/game/units/land/Builder",
             "com/corrodinggames/rts/game/units/land/ExperimentalHoverTank",
             "com/corrodinggames/rts/gameFramework/GameEngine",
@@ -474,6 +480,7 @@ class WorldGraphicsExtensionTest : DesktopComposeGraphicsTest() {
             WorldExperimentalHoverTankShieldMixin::class.java,
             WorldMechFactoryNativeDoorSuppressMixin::class.java,
             WorldTurretHeatMixin::class.java,
+            WorldBuildingTurretHeatMixin::class.java,
             WorldFixedBodyHeatOrderableUnitMixin::class.java,
             WorldBuildBeamMixin::class.java,
             DesktopWorldPostProcessingMixin::class.java,
@@ -789,14 +796,29 @@ class WorldGraphicsExtensionTest : DesktopComposeGraphicsTest() {
         assertFalse(WorldProjectileVfxRenderer.isFlamethrowerTurretOrMech(flame))
         assertFalse(WorldProjectileVfxRenderer.isFlamethrowerTurretOrMech(heShell))
 
-        // Verify flamethrower attack zone registers localized rising hot-air shimmer and burning scorch zone.
+        // Verify flamethrower attack zone registers localized rising hot-air shimmer and burning scorch zone,
+        // and reports active custom displacement through WorldGraphicsRenderBackend so desktop never skips the FBO pass.
+        val prevEnhanced = GraphicsExtensionSettings.enhancedWorldRendering
+        val prevParticles = GraphicsExtensionSettings.worldCombatParticles
+        GraphicsExtensionSettings.enhancedWorldRendering = true
+        GraphicsExtensionSettings.worldCombatParticles = true
         WorldCombatParticles.clear()
         try {
+            assertFalse(
+                io.github.rwpp.graphicsext.lighting.WorldGraphicsRenderBackend.hasCustomDisplacementEffects(),
+                "Idle scene should not report custom displacement effects",
+            )
             WorldCombatParticles.triggerFlameAttackZone(map = null, x = 250f, y = 250f, z = 2f, isHeavy = true)
             assertTrue(WorldCombatParticles.activeHeatShimmerCount() > 0, "Expected rising hot-air shimmer on flame attack")
             assertTrue(WorldCombatParticles.activeScorchZoneCount() > 0, "Expected active burning scorch zone on flame attack")
+            assertTrue(
+                io.github.rwpp.graphicsext.lighting.WorldGraphicsRenderBackend.hasCustomDisplacementEffects(),
+                "Active flame heat shimmer must keep desktop postDisplacementImage FBO pass enabled",
+            )
         } finally {
             WorldCombatParticles.clear()
+            GraphicsExtensionSettings.enhancedWorldRendering = prevEnhanced
+            GraphicsExtensionSettings.worldCombatParticles = prevParticles
         }
     }
 
@@ -900,6 +922,29 @@ class WorldGraphicsExtensionTest : DesktopComposeGraphicsTest() {
         assertEquals(0f, renderer.computeMoveFactor(0f, 2.4f), 1e-6f)
         assertEquals(0f, renderer.computeMoveFactor(0.05f, 2.4f), 1e-6f)
         assertTrue(renderer.computeMoveFactor(1.2f, 2.4f) > 0.8f)
+
+        // Experimental Gunship swivel turbines must stay hidden when deployed (retracted at x=0 under hull),
+        // ramp smoothly during deploy/undeploy, and be full-visible at ±29/±34 across all 360° headings.
+        for (bodyAngle in listOf(-90f, 0f, 45f, 90f, 180f, 225f)) {
+            val rad = Math.toRadians(bodyAngle.toDouble()).toFloat()
+            val cA = kotlin.math.cos(rad)
+            val sA = kotlin.math.sin(rad)
+            // LegManager formula: footX = cos(angle)*attachY - sin(angle)*attachX, footY = sin(angle)*attachY + cos(angle)*attachX
+            val airborneX = cA * (-22f) - sA * (-29f)
+            val airborneY = sA * (-22f) + cA * (-29f)
+            val airborneLateral = renderer.computeExperimentalGunshipTurbineLateralDist(airborneX, airborneY, bodyAngle, 1f)
+            assertEquals(29f, airborneLateral, 1e-3f, "Airborne turbine lateral distance mismatch at heading $bodyAngle")
+            assertEquals(1f, renderer.computeExperimentalGunshipTurbineVisibility(airborneLateral), 1e-4f)
+
+            val deployedX = cA * (-22f)
+            val deployedY = sA * (-22f)
+            val deployedLateral = renderer.computeExperimentalGunshipTurbineLateralDist(deployedX, deployedY, bodyAngle, 1f)
+            assertEquals(0f, deployedLateral, 1e-3f, "Deployed turbine lateral distance must be 0 at heading $bodyAngle")
+            assertEquals(0f, renderer.computeExperimentalGunshipTurbineVisibility(deployedLateral), 1e-4f)
+        }
+        assertEquals(0f, renderer.computeExperimentalGunshipTurbineVisibility(10f), 1e-6f)
+        assertTrue(renderer.computeExperimentalGunshipTurbineVisibility(19f) in 0.4f..0.6f)
+        assertEquals(1f, renderer.computeExperimentalGunshipTurbineVisibility(34f), 1e-6f)
 
         // Damaged voltage brownout curve stays 1.0 when healthy and dips below 1.0 when damaged.
         assertEquals(1.0f, renderer.computeBrownoutFactor(0.80f, 1.2f, 0.5f), 1e-6f)

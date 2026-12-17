@@ -59,6 +59,7 @@ interface WorldGraphicsRenderHook {
     fun drawMap(map: NativeMap, frameDelta: Float, invokeNative: () -> Unit)
     fun replacesNativeProjectedShadow(unit: OrderableUnit): Boolean
     fun onAfterEffectLayer(engine: GameEngine, frameDelta: Float, layer: Int)
+    fun hasCustomDisplacementEffects(): Boolean = false
     fun onMemoryPressure(aggressive: Boolean = false) = Unit
 }
 
@@ -228,6 +229,9 @@ object WorldGraphicsBridge {
 
     fun isEnhancedWorldRenderingEnabled(): Boolean =
         renderHook?.isEnhancedWorldRenderingEnabled() == true
+
+    fun hasCustomDisplacementEffects(): Boolean =
+        renderHook?.hasCustomDisplacementEffects() == true
 
     fun clearForTesting() {
         synchronized(lock) {

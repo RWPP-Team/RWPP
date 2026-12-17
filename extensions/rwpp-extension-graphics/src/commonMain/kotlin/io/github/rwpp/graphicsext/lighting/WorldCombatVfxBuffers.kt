@@ -133,6 +133,7 @@ internal class VfxFrameFeed {
     val mUnitRadius = FloatArray(MAX_FEED_MUZZLES)
     val mUnitId = LongArray(MAX_FEED_MUZZLES)
     val mTurretIdx = IntArray(MAX_FEED_MUZZLES)
+    val mHeatTurretIdx = IntArray(MAX_FEED_MUZZLES)
     val mWeaponClass = IntArray(MAX_FEED_MUZZLES)
     val mPalette = IntArray(MAX_FEED_MUZZLES)
     val mColor = IntArray(MAX_FEED_MUZZLES)

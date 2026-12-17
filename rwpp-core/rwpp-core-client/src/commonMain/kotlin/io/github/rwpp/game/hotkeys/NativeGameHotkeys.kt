@@ -15,10 +15,12 @@ import com.corrodinggames.rts.gameFramework.InputControllerButton
 import com.corrodinggames.rts.gameFramework.InputControllerInputType
 import com.corrodinggames.rts.gameFramework.InputControllerKeyInput
 import com.corrodinggames.rts.gameFramework.gui.BattleInterface
+import io.github.rwpp.api.i18n.readI18n
 import io.github.rwpp.config.Settings
 import io.github.rwpp.game.audio.WorldSoundscapeEngine
 import io.github.rwpp.game.building.BuildingPlanningController
 import io.github.rwpp.game.hud.HoldFireAction
+import io.github.rwpp.game.hud.isAeroLiveObserver
 import io.github.rwpp.logic.hotkeys.HotkeyConflictReport
 import io.github.rwpp.logic.hotkeys.canonicalHotkeyChord
 import io.github.rwpp.logic.hotkeys.detectHotkeyConflicts
@@ -28,6 +30,7 @@ import io.github.rwpp.logic.hotkeys.normalizedHotkeyBindings
 import io.github.rwpp.logic.hotkeys.validHotkeyBindings
 import io.github.rwpp.logic.selection.SameTypeSelectionTracker
 import io.github.rwpp.logic.selection.UnitCycleController
+import io.github.rwpp.sound.Sounds
 import com.corrodinggames.rts.game.units.Unit as GameUnit
 
 /** Native controller ownership and unit actions; Compose state is supplied by the UI caller. */
@@ -50,6 +53,29 @@ internal object NativeGameHotkeys {
     private var reverseMoveWasHeld = false
     private val sameTypeSelectionTracker = SameTypeSelectionTracker()
     private val unitCycleController = UnitCycleController()
+    private val nativeSelectionButtonDown = HashMap<InputControllerButton, Boolean>(40)
+    private var pendingNativeNotice: PendingNativeSelectionNotice? = null
+
+    private enum class NativeSelectionKind {
+        DESELECT,
+        WHOLE_ARMY,
+        COMMAND_CENTER,
+        CYCLE_BUILDERS,
+        CYCLE_EXTRACTORS,
+        CYCLE_FABRICATORS,
+        CYCLE_LAND_FACTORIES,
+        CYCLE_AIR_FACTORIES,
+        SELECT_GROUP,
+        CREATE_GROUP,
+        ADD_GROUP,
+    }
+
+    private data class PendingNativeSelectionNotice(
+        val kind: NativeSelectionKind,
+        val keyBadge: String,
+        val groupNumber: Int = 0,
+        val previousSelectedCount: Int = 0,
+    )
 
     private val nativeKeyCodeByName: Map<String, Int> by lazy {
         // Read native key constants without initializing the controller or platform logger.
@@ -103,6 +129,8 @@ internal object NativeGameHotkeys {
             applied = null
             suppressedNativeDefaults.clear()
             reverseMoveWasHeld = false
+            nativeSelectionButtonDown.clear()
+            pendingNativeNotice = null
         }
         val listed = input.allButtons.filterIsInstance<InputControllerButton>().filter { it.configurable && !it.isHeader }
         val unitShortcuts = input.unitActionButtons + input.createGroupButtons +
@@ -169,28 +197,36 @@ internal object NativeGameHotkeys {
         synchronized(engine.gameUpdateLock) {
             if (io.github.rwpp.graphics.nativeWorldFrame(engine) == null) {
                 BuildingPlanningController.onGameUpdate(true)
+                TouchShiftController.reset()
                 WorldSoundscapeEngine.reset()
                 return
             }
             apply(settings)
             WorldSoundscapeEngine.updateOnGameThread(engine)
             BuildingPlanningController.onGameUpdate(blocked)
-            if (!blocked && followSelectionButton.isPressed) toggleFollowSelection(engine)
+            if (!blocked && followSelectionButton.isPressed) toggleFollowSelection(engine, settings)
             SelectionCameraFollowController.updateOnGameThread(
                 engine,
                 blocked || BuildingPlanningController.ownsIndependentPlanningInput()
             )
-            if (blocked) return
-            if (sameTypeButton.isPressed) selectSameType(engine)
+            if (blocked) {
+                pendingNativeNotice = null
+                syncNativeSelectionButtonStates(engine.inputController)
+                return
+            }
+            flushPendingNativeSelectionNotice(engine, settings)
+            if (sameTypeButton.isPressed) selectSameType(engine, settings = settings)
             when {
-                previousSubgroupButton.isPressed -> cycleSubgroup(engine, forward = false)
-                nextSubgroupButton.isPressed -> cycleSubgroup(engine, forward = true)
+                previousSubgroupButton.isPressed -> cycleSubgroup(engine, forward = false, settings = settings)
+                nextSubgroupButton.isPressed -> cycleSubgroup(engine, forward = true, settings = settings)
             }
             when {
-                previousUnitButton.isPressed -> cycleUnit(engine, forward = false)
-                nextUnitButton.isPressed -> cycleUnit(engine, forward = true)
+                previousUnitButton.isPressed -> cycleUnit(engine, forward = false, settings = settings)
+                nextUnitButton.isPressed -> cycleUnit(engine, forward = true, settings = settings)
             }
-            if (lowHealthButton.isPressed) NativeTacticalActions.selectLowHealth(engine)
+            if (lowHealthButton.isPressed) {
+                selectLowHealth(engine, settings = settings)
+            }
             if (autoLoadButton.isPressed) NativeTacticalActions.autoLoad(engine)
             if (buildingPlanningButton.isPressed) BuildingPlanningController.toggleMode()
             if (reclaimSelectionButton.isPressed) BuildingPlanningController.beginReclaimSelection()
@@ -203,17 +239,98 @@ internal object NativeGameHotkeys {
                 ReverseMoveController.onHotkeyReleased(engine)
             }
             reverseMoveWasHeld = reverseHeld
+            pollNativeSelectionHotkeys(engine)
         }
     }
 
     /** Reuses the native command path for both keyboard and Android HUD controls. */
-    fun selectAll(engine: GameEngine = GameEngine.getInstance()) {
+    fun selectAll(
+        engine: GameEngine = GameEngine.getInstance(),
+        settings: Settings? = null,
+        keyBadgeOverride: String? = null,
+    ) {
         val ui = engine.interfaceEngine
         ui.cancelActiveAction()
         ui.clearUnitSelection()
+        var count = 0
         GameUnit.unitList.filterIsInstance<OrderableUnit>().filter {
             !it.dead && it.transportedBy == null && ui.canPlayerControlUnit(it)
-        }.forEach { ui.selectUnit(it) }
+        }.forEach {
+            ui.selectUnit(it)
+            count++
+        }
+        emitSelectionToast(
+            engine = engine,
+            settings = settings,
+            keyBadge = keyBadgeOverride ?: "ALL",
+            message = readI18n("rwpp.selection.toast.selectAll", count),
+        )
+    }
+
+    fun selectLowHealth(
+        engine: GameEngine = GameEngine.getInstance(),
+        settings: Settings? = null,
+        keyBadgeOverride: String? = null,
+    ): Int {
+        val count = NativeTacticalActions.selectLowHealth(
+            engine = engine,
+            announceNative = settings != null && !settings.hideOriginalHud,
+        )
+        val keyBadge = keyBadgeOverride ?: if (::lowHealthButton.isInitialized) {
+            buttonBadgeLabel(lowHealthButton, "ALT+H")
+        } else "ALT+H"
+        emitSelectionToast(
+            engine = engine,
+            settings = settings,
+            keyBadge = keyBadge,
+            message = readI18n("rwpp.tactical.lowHealthResult", count),
+            mirrorToNative = false,
+        )
+        return count
+    }
+
+    /**
+     * Issues a native stop order (`InterfaceEngine.orderStop`) for controllable selected units and
+     * cancels any armed targeting mode first so touch players do not accidentally fire a pending order.
+     */
+    fun orderStop(
+        engine: GameEngine = GameEngine.getInstance(),
+        settings: Settings? = null,
+        keyBadgeOverride: String? = null,
+    ): Int {
+        if (engine.map == null || engine.replayEngine.isPlayingReplay ||
+            engine.playerTeam?.isSpectator != false || isAeroLiveObserver(engine)
+        ) {
+            return 0
+        }
+        val ui = engine.interfaceEngine
+        val keyBadge = keyBadgeOverride ?: "STOP"
+        val hadActiveAction = ui.activeSpecialAction != null
+        if (hadActiveAction) {
+            ReverseMoveController.resetState()
+            ui.cancelActiveAction()
+        }
+        val controllableCount = ui.selectedUnits.filterIsInstance<OrderableUnit>().count { unit ->
+            !unit.dead && !unit.removed && unit.transportedBy == null && ui.canPlayerControlUnit(unit)
+        }
+        if (controllableCount <= 0) {
+            val message = if (hadActiveAction) {
+                readI18n("rwpp.selection.toast.stopActionCancelled")
+            } else {
+                readI18n("rwpp.selection.toast.stopNeedSelection")
+            }
+            if (!hadActiveAction) runCatching { Sounds.playSound(Sounds.cancel) }
+            emitSelectionToast(engine, settings, keyBadge, message)
+            return 0
+        }
+        ui.orderStop()
+        emitSelectionToast(
+            engine = engine,
+            settings = settings,
+            keyBadge = keyBadge,
+            message = readI18n("rwpp.selection.toast.stopOrdered", controllableCount),
+        )
+        return controllableCount
     }
 
     /**
@@ -223,17 +340,37 @@ internal object NativeGameHotkeys {
     fun selectSameType(
         engine: GameEngine = GameEngine.getInstance(),
         nowMillis: Long = System.nanoTime() / 1_000_000L,
+        settings: Settings? = null,
+        keyBadgeOverride: String? = null,
     ) {
         val ui = engine.interfaceEngine
-        val selected = ui.selectedUnits.filterIsInstance<GameUnit>().firstOrNull() ?: return
+        val keyBadge = keyBadgeOverride ?: if (::sameTypeButton.isInitialized) buttonBadgeLabel(sameTypeButton, "T") else "T"
+        val selected = ui.selectedUnits.filterIsInstance<GameUnit>().firstOrNull()
+        if (selected == null) {
+            emitSelectionToast(
+                engine = engine,
+                settings = settings,
+                keyBadge = keyBadge,
+                message = readI18n("rwpp.selection.toast.sameTypeNeedSelection"),
+            )
+            return
+        }
         val expandMapWide = sameTypeSelectionTracker.recordTap(
             mapIdentity = engine.map,
             teamId = selected.team?.teamId,
             unitTypeKey = selected.unitTypeInterface,
             nowMillis = nowMillis,
         )
+        val unitName = unitDisplayName(selected)
         if (!expandMapWide) {
             ui.selectAllUnitsOfType(selected)
+            val count = ui.selectedUnits.size
+            val msg = if (unitName.isNotEmpty()) {
+                readI18n("rwpp.selection.toast.sameTypeScreenNamed", unitName, count)
+            } else {
+                readI18n("rwpp.selection.toast.sameTypeScreen", count)
+            }
+            emitSelectionToast(engine, settings, keyBadge, msg)
             return
         }
         ui.lastClickedUnit = null
@@ -245,31 +382,111 @@ internal object NativeGameHotkeys {
             if (candidate.team !== engine.playerTeam && !candidate.isVisibleToPlayer()) continue
             ui.selectUnit(candidate)
         }
+        val count = ui.selectedUnits.size
+        val msg = if (unitName.isNotEmpty()) {
+            readI18n("rwpp.selection.toast.sameTypeMapNamed", unitName, count)
+        } else {
+            readI18n("rwpp.selection.toast.sameTypeMap", count)
+        }
+        emitSelectionToast(engine, settings, keyBadge, msg)
     }
 
-    fun cycleUnit(engine: GameEngine = GameEngine.getInstance(), forward: Boolean = true) {
+    fun cycleUnit(
+        engine: GameEngine = GameEngine.getInstance(),
+        forward: Boolean = true,
+        settings: Settings? = null,
+        keyBadgeOverride: String? = null,
+    ) {
         val ui = engine.interfaceEngine
-        val candidates = collectControllableCycleEntries(engine)
-        if (candidates.isEmpty()) return
-        val selectedIds = ui.selectedUnits.filterIsInstance<OrderableUnit>().mapTo(HashSet()) { it.id }
-        val target = unitCycleController.cycleUnit(
+        val keyBadge = keyBadgeOverride ?: when {
+            forward && ::nextUnitButton.isInitialized -> buttonBadgeLabel(nextUnitButton, ".")
+            !forward && ::previousUnitButton.isInitialized -> buttonBadgeLabel(previousUnitButton, ",")
+            forward -> "."
+            else -> ","
+        }
+        val allControllable = collectControllableCycleEntries(engine)
+        if (allControllable.isEmpty()) {
+            emitSelectionToast(engine, settings, keyBadge, readI18n("rwpp.selection.toast.noControllableUnits"))
+            return
+        }
+        val currentSelection = collectSelectedCycleEntries(ui)
+        val result = unitCycleController.cycleUnit(
             mapIdentity = engine.map,
             teamId = engine.playerTeam?.teamId,
-            candidates = candidates,
-            selectedIds = selectedIds,
+            allControllable = allControllable,
+            currentSelection = currentSelection,
             forward = forward,
         ) ?: return
+        val target = result.unit
         ui.cancelActiveAction()
         ui.clearUnitSelection()
         ui.selectUnit(target)
         engine.centerCameraOn(target.x, target.y)
+        val unitName = unitDisplayName(target)
+        val key = if (forward) {
+            if (unitName.isNotEmpty()) "rwpp.selection.toast.nextUnitNamed" else "rwpp.selection.toast.nextUnit"
+        } else {
+            if (unitName.isNotEmpty()) "rwpp.selection.toast.previousUnitNamed" else "rwpp.selection.toast.previousUnit"
+        }
+        val msg = if (unitName.isNotEmpty()) {
+            readI18n(key, unitName, result.index + 1, result.total)
+        } else {
+            readI18n(key, result.index + 1, result.total)
+        }
+        emitSelectionToast(engine, settings, keyBadge, msg)
     }
 
-    fun cycleSubgroup(engine: GameEngine = GameEngine.getInstance(), forward: Boolean = true) {
+    fun cycleSubgroup(
+        engine: GameEngine = GameEngine.getInstance(),
+        forward: Boolean = true,
+        settings: Settings? = null,
+        keyBadgeOverride: String? = null,
+    ) {
         val ui = engine.interfaceEngine
+        val keyBadge = keyBadgeOverride ?: when {
+            forward && ::nextSubgroupButton.isInitialized -> buttonBadgeLabel(nextSubgroupButton, "TAB")
+            !forward && ::previousSubgroupButton.isInitialized -> buttonBadgeLabel(previousSubgroupButton, "SHIFT+TAB")
+            forward -> "TAB"
+            else -> "SHIFT+TAB"
+        }
         val allControllable = collectControllableCycleEntries(engine)
-        if (allControllable.isEmpty()) return
-        val currentSelection = ui.selectedUnits.filterIsInstance<OrderableUnit>().mapNotNull { unit ->
+        if (allControllable.isEmpty()) {
+            emitSelectionToast(engine, settings, keyBadge, readI18n("rwpp.selection.toast.noControllableUnits"))
+            return
+        }
+        val currentSelection = collectSelectedCycleEntries(ui)
+        val result = unitCycleController.cycleSubgroup(
+            mapIdentity = engine.map,
+            teamId = engine.playerTeam?.teamId,
+            allControllable = allControllable,
+            currentSelection = currentSelection,
+            forward = forward,
+        )
+        if (result == null) {
+            emitSelectionToast(engine, settings, keyBadge, readI18n("rwpp.selection.toast.noOtherSubgroup"))
+            return
+        }
+        ui.cancelActiveAction()
+        ui.clearUnitSelection()
+        result.units.forEach { ui.selectUnit(it) }
+        val unitName = result.units.firstOrNull()?.let(::unitDisplayName).orEmpty()
+        val key = if (forward) {
+            if (unitName.isNotEmpty()) "rwpp.selection.toast.nextSubgroupNamed" else "rwpp.selection.toast.nextSubgroup"
+        } else {
+            if (unitName.isNotEmpty()) "rwpp.selection.toast.previousSubgroupNamed" else "rwpp.selection.toast.previousSubgroup"
+        }
+        val msg = if (unitName.isNotEmpty()) {
+            readI18n(key, unitName, result.subgroupIndex + 1, result.subgroupCount, result.units.size)
+        } else {
+            readI18n(key, result.subgroupIndex + 1, result.subgroupCount, result.units.size)
+        }
+        emitSelectionToast(engine, settings, keyBadge, msg)
+    }
+
+    private fun collectSelectedCycleEntries(
+        ui: com.corrodinggames.rts.gameFramework.gui.InterfaceEngine,
+    ): List<UnitCycleController.UnitEntry<OrderableUnit>> =
+        ui.selectedUnits.filterIsInstance<OrderableUnit>().mapNotNull { unit ->
             if (unit.dead || unit.removed || unit.transportedBy != null || !ui.canPlayerControlUnit(unit)) {
                 null
             } else {
@@ -281,17 +498,6 @@ internal object NativeGameHotkeys {
                 )
             }
         }
-        val chosen = unitCycleController.cycleSubgroup(
-            mapIdentity = engine.map,
-            teamId = engine.playerTeam?.teamId,
-            allControllable = allControllable,
-            currentSelection = currentSelection,
-            forward = forward,
-        ) ?: return
-        ui.cancelActiveAction()
-        ui.clearUnitSelection()
-        chosen.forEach { ui.selectUnit(it) }
-    }
 
     private fun collectControllableCycleEntries(engine: GameEngine): List<UnitCycleController.UnitEntry<OrderableUnit>> {
         val ui = engine.interfaceEngine
@@ -316,13 +522,155 @@ internal object NativeGameHotkeys {
         sameTypeSelectionTracker.reset()
         unitCycleController.reset()
         reverseMoveWasHeld = false
+        nativeSelectionButtonDown.clear()
+        pendingNativeNotice = null
+        TouchShiftController.reset()
+        SelectionHotkeyFeedback.clear()
         ReverseMoveController.resetState()
         WorldSoundscapeEngine.reset()
     }
 
-    fun toggleFollowSelection(engine: GameEngine = GameEngine.getInstance()) {
+    fun toggleFollowSelection(
+        engine: GameEngine = GameEngine.getInstance(),
+        settings: Settings? = null,
+        keyBadgeOverride: String? = null,
+    ) {
+        val wasActive = SelectionCameraFollowController.isActive
         SelectionCameraFollowController.toggleOnGameThread(engine)
+        val status = SelectionCameraFollowController.status
+        val keyBadge = keyBadgeOverride ?: if (::followSelectionButton.isInitialized) {
+            buttonBadgeLabel(followSelectionButton, "CTRL+F")
+        } else "CTRL+F"
+        val msg = when {
+            status.active -> readI18n("rwpp.selection.toast.followLocked", status.capturedUnitIds.size)
+            wasActive -> readI18n("rwpp.selection.toast.followUnlocked")
+            else -> readI18n("rwpp.selection.toast.followNeedSelection")
+        }
+        emitSelectionToast(engine, settings, keyBadge, msg)
     }
+
+    private fun pollNativeSelectionHotkeys(engine: GameEngine) {
+        val input = engine.inputController ?: return
+        val prevCount = engine.interfaceEngine.selectedUnits.size
+        var triggered: PendingNativeSelectionNotice? = null
+
+        fun watch(button: InputControllerButton?, kind: NativeSelectionKind, fallbackBadge: String, groupNumber: Int = 0) {
+            if (button == null) return
+            val down = button.isDown
+            val wasDown = nativeSelectionButtonDown[button] == true
+            nativeSelectionButtonDown[button] = down
+            if (down && !wasDown && triggered == null) {
+                triggered = PendingNativeSelectionNotice(
+                    kind = kind,
+                    keyBadge = buttonBadgeLabel(button, fallbackBadge),
+                    groupNumber = groupNumber,
+                    previousSelectedCount = prevCount,
+                )
+            }
+        }
+
+        // Check modified group chords (Ctrl+1..9, Shift+1..9) before plain 1..9 so group badges stay exact.
+        input.createGroupButtons?.forEachIndexed { idx, btn ->
+            watch(btn, NativeSelectionKind.CREATE_GROUP, "CTRL+${idx + 1}", groupNumber = idx + 1)
+        }
+        input.addGroupToSelectionButtons?.forEachIndexed { idx, btn ->
+            watch(btn, NativeSelectionKind.ADD_GROUP, "SHIFT+${idx + 1}", groupNumber = idx + 1)
+        }
+        input.selectGroupButtons?.forEachIndexed { idx, btn ->
+            watch(btn, NativeSelectionKind.SELECT_GROUP, "${idx + 1}", groupNumber = idx + 1)
+        }
+        watch(input.selectWholeArmyButton, NativeSelectionKind.WHOLE_ARMY, "CTRL+A")
+        watch(input.selectCommandCenterButton, NativeSelectionKind.COMMAND_CENTER, "CTRL+C")
+        watch(input.cycleBuildersButton, NativeSelectionKind.CYCLE_BUILDERS, "CTRL+B")
+        watch(input.cycleExtractorsButton, NativeSelectionKind.CYCLE_EXTRACTORS, "CTRL+E")
+        watch(input.cycleUpgradableFabricatorsButton, NativeSelectionKind.CYCLE_FABRICATORS, "CTRL+F")
+        watch(input.cycleLandFactoriesButton, NativeSelectionKind.CYCLE_LAND_FACTORIES, "CTRL+L")
+        watch(input.cycleAirFactoriesButton, NativeSelectionKind.CYCLE_AIR_FACTORIES, "CTRL+K")
+        watch(input.deselectUnitsButton, NativeSelectionKind.DESELECT, "SPACE")
+
+        if (triggered != null) {
+            pendingNativeNotice = triggered
+        }
+    }
+
+    private fun syncNativeSelectionButtonStates(input: InputController?) {
+        if (input == null) return
+        fun sync(button: InputControllerButton?) {
+            if (button != null) nativeSelectionButtonDown[button] = button.isDown
+        }
+        input.createGroupButtons?.forEach(::sync)
+        input.addGroupToSelectionButtons?.forEach(::sync)
+        input.selectGroupButtons?.forEach(::sync)
+        sync(input.selectWholeArmyButton)
+        sync(input.selectCommandCenterButton)
+        sync(input.cycleBuildersButton)
+        sync(input.cycleExtractorsButton)
+        sync(input.cycleUpgradableFabricatorsButton)
+        sync(input.cycleLandFactoriesButton)
+        sync(input.cycleAirFactoriesButton)
+        sync(input.deselectUnitsButton)
+    }
+
+    private fun flushPendingNativeSelectionNotice(engine: GameEngine, settings: Settings) {
+        val pending = pendingNativeNotice ?: return
+        pendingNativeNotice = null
+        val selected = engine.interfaceEngine.selectedUnits.filterIsInstance<GameUnit>()
+        val count = selected.size
+        val firstName = selected.firstOrNull()?.let(::unitDisplayName).orEmpty()
+        val msg = when (pending.kind) {
+            NativeSelectionKind.DESELECT -> {
+                if (pending.previousSelectedCount <= 0) return
+                readI18n("rwpp.selection.toast.deselect")
+            }
+            NativeSelectionKind.WHOLE_ARMY -> readI18n("rwpp.selection.toast.wholeArmy", count)
+            NativeSelectionKind.COMMAND_CENTER -> readI18n("rwpp.selection.toast.commandCenter", count)
+            NativeSelectionKind.CYCLE_BUILDERS -> formatCycleCategoryToast("rwpp.hotkeys.action.cycleBuilders", firstName, count)
+            NativeSelectionKind.CYCLE_EXTRACTORS -> formatCycleCategoryToast("rwpp.hotkeys.action.cycleExtractors", firstName, count)
+            NativeSelectionKind.CYCLE_FABRICATORS -> formatCycleCategoryToast("rwpp.hotkeys.action.cycleUpgradableFabricators", firstName, count)
+            NativeSelectionKind.CYCLE_LAND_FACTORIES -> formatCycleCategoryToast("rwpp.hotkeys.action.cycleLandFactories", firstName, count)
+            NativeSelectionKind.CYCLE_AIR_FACTORIES -> formatCycleCategoryToast("rwpp.hotkeys.action.cycleAirFactories", firstName, count)
+            NativeSelectionKind.SELECT_GROUP -> readI18n("rwpp.selection.toast.selectGroup", pending.groupNumber, count)
+            NativeSelectionKind.CREATE_GROUP -> readI18n("rwpp.selection.toast.createGroup", pending.groupNumber, count)
+            NativeSelectionKind.ADD_GROUP -> readI18n("rwpp.selection.toast.addGroup", pending.groupNumber, count)
+        }
+        emitSelectionToast(engine, settings, pending.keyBadge, msg)
+    }
+
+    private fun formatCycleCategoryToast(actionKey: String, unitName: String, count: Int): String {
+        val action = readI18n(actionKey)
+        return when {
+            count <= 0 -> readI18n("rwpp.selection.toast.categoryEmpty", action)
+            unitName.isNotEmpty() -> readI18n("rwpp.selection.toast.categoryNamed", action, unitName)
+            else -> action
+        }
+    }
+
+    private fun emitSelectionToast(
+        engine: GameEngine,
+        settings: Settings?,
+        keyBadge: String,
+        message: String,
+        mirrorToNative: Boolean = true,
+    ) {
+        SelectionHotkeyFeedback.publish(keyBadge, message)
+        if (mirrorToNative && settings != null && !settings.hideOriginalHud) {
+            runCatching { engine.interfaceEngine.showScreenMessage(message, 75) }
+        }
+    }
+
+    private fun buttonBadgeLabel(button: InputControllerButton, fallback: String): String {
+        val raw = runCatching { button.bindingLabel }.getOrNull()
+            ?.takeIf { it.isNotBlank() && !it.substringAfterLast('+').equals("UNKNOWN", ignoreCase = true) }
+            ?: return fallback
+        return when (raw.uppercase()) {
+            "PERIOD" -> "."
+            "COMMA" -> ","
+            else -> raw.uppercase()
+        }
+    }
+
+    private fun unitDisplayName(unit: GameUnit): String =
+        runCatching { unit.unitTypeInterface?.displayName }.getOrNull()?.trim().orEmpty()
 
     fun validNativeHotkeyBindings(value: String): Boolean =
         validHotkeyBindings(value, nativeKeyNames)

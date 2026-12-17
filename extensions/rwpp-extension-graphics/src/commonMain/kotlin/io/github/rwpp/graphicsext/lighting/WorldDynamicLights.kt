@@ -225,9 +225,9 @@ internal class WorldDynamicLightSet {
             for (t in 0 until tCount) {
                 val inst = turrets[t] ?: continue
                 if (inst.warmupTimer <= 0.01f) continue
+                // Only genuine charge-up weapons (exclude staggered-salvo warmup timers and nano turrets).
+                if (!WorldTurretHeatRenderer.isMuzzleChargeOrbTurret(unit, t)) continue
                 val warmup = unit.getTurretWarmup(t)
-                // Only real heavy combat charge weapons (exclude builders/engineers with zero weapon damage).
-                if (warmup < 25f || unit.getTurretDamage(t) <= 0.1f) continue
                 val progress = (inst.warmupTimer / warmup).coerceIn(0f, 1f)
                 if (progress < 0.28f) continue
                 if (!nativeUnitVisible(world, unit)) break
@@ -332,7 +332,7 @@ internal class WorldDynamicLightSet {
             val proj = items[i] as? Projectile ?: continue
             if (proj.removed || !proj.visible || proj.delayedStartTimer > 0f) continue
             val isNuke = proj.nukeWeapon
-            val isBeam = proj.beamWeapon || proj.drawLineToTarget
+            val isBeam = proj.beamWeapon || proj.drawLineToTarget || proj.metadata.hasBeamImage
             val isLightning = proj.lightningEffect
             // Only truly heavy splash ordnance emits a soft ground bounce light; standard bullets,
             // tank shells, rockets, and energy bolts stay crisp and never wash themselves out.

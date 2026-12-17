@@ -23,6 +23,7 @@ import com.corrodinggames.rts.gameFramework.trigger.MapTrigger
 import com.corrodinggames.rts.gameFramework.trigger.TriggerEngine
 import com.corrodinggames.rts.gameFramework.trigger.TriggerType
 import com.corrodinggames.rts.gameFramework.trigger.UnitDetectElement
+import io.github.rwpp.api.extension.WorldGraphicsBridge
 import io.github.rwpp.graphics.drawScaledMapText
 import io.github.rwpp.logic.GameVisualSettings
 import java.lang.reflect.Field
@@ -686,6 +687,11 @@ internal object NativeEnginePerformanceOptimizer {
     // 4. Skip Idle Full-Screen `postDisplacementImage` FBO Pass in drawAll
     // -------------------------------------------------------------------------
 
+    internal fun shouldSkipDisplacementPass(
+        nativeLayer3Used: Boolean,
+        hasCustomDisplacementEffects: Boolean,
+    ): Boolean = !nativeLayer3Used && !hasCustomDisplacementEffects
+
     fun isDisplacementPassDisabled(imageObj: Any): Boolean {
         val image = imageObj as? InGameImage ?: return false
         if (image.isDisabled) return true
@@ -696,6 +702,10 @@ internal object NativeEnginePerformanceOptimizer {
         val effects = engine.effectEngine ?: return false
         val layerUsed = effectLayerUsedField?.let { runCatching { it.get(effects) as? BooleanArray }.getOrNull() }
             ?: return false
-        return layerUsed.size > 3 && !layerUsed[3]
+        val nativeLayer3Used = layerUsed.size > 3 && layerUsed[3]
+        return shouldSkipDisplacementPass(
+            nativeLayer3Used = nativeLayer3Used,
+            hasCustomDisplacementEffects = WorldGraphicsBridge.hasCustomDisplacementEffects(),
+        )
     }
 }

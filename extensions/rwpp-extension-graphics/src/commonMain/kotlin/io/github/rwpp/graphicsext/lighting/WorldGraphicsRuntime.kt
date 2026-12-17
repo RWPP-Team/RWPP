@@ -128,6 +128,9 @@ internal object WorldGraphicsRenderBackend : WorldGraphicsRenderHook {
         }
     }
 
+    override fun hasCustomDisplacementEffects(): Boolean =
+        WorldCombatParticles.hasActiveHeatShimmers()
+
     override fun onMemoryPressure(aggressive: Boolean) {
         trimWorldGraphicsBackendMemory(aggressive)
     }

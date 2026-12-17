@@ -4,6 +4,8 @@ import io.github.rwpp.mixin.building.AeroTerrainEdgeBuildingCommandMixin
 import io.github.rwpp.mixin.building.AeroTerrainEdgeBuildingPreviewMixin
 import io.github.rwpp.mixin.hud.AeroPlacementPromptMixin
 import io.github.rwpp.mixin.hud.NativeResourceHudMixin
+import io.github.rwpp.mixin.hud.ReverseMoveInputMixin
+import io.github.rwpp.mixin.hud.TouchShiftInputMixin
 import io.github.rwpp.mixin.nativeaccess.NativeCommandsAccessMixin
 import io.github.rwpp.mixin.orders.AeroNativeOrderClickMixin
 import io.github.rwpp.mixin.orders.AeroNativeOrderEffectCaptureMixin
@@ -26,6 +28,8 @@ class InterfaceEngineMixinSignatureTest {
             NativeCommandsAccessMixin::class.java,
             NativeResourceHudMixin::class.java,
             AeroPlacementPromptMixin::class.java,
+            ReverseMoveInputMixin::class.java,
+            TouchShiftInputMixin::class.java,
             NativeSandboxEditorCommandAccessMixin::class.java,
             SandboxEditorForceBuildMixin::class.java,
         )

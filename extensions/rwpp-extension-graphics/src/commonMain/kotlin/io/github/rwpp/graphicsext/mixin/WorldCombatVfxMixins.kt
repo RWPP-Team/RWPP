@@ -31,10 +31,12 @@ import io.github.rwpp.graphicsext.lighting.WorldTurretHeatRenderer
 import io.github.rwpp.graphicsext.lighting.WorldUnitAmbientDetailsRenderer
 import kim.der.relaycn.asm.api.annotation.AsmInject
 import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.At
 import kim.der.relaycn.asm.api.annotation.CallbackInfo
 import kim.der.relaycn.asm.api.annotation.InjectionPoint
 import kim.der.relaycn.asm.api.annotation.Operation
 import kim.der.relaycn.asm.api.annotation.WrapMethod
+import kim.der.relaycn.asm.api.annotation.WrapOperation
 
 /**
  * Replaces bare-dot shells (HeavyTank, GunShip, cannons), HoverTank/HeavyHoverTank plasma blobs,
@@ -49,6 +51,27 @@ object WorldProjectileVfxMixin {
         if (handled != null) {
             callback.setReturnValue(handled)
         }
+    }
+
+    /**
+     * Captures the active firing turret index for Java units that call `Projectile.createProjectile`
+     * directly (without `turretNumber`), storing the mapping client-side without mutating game state.
+     */
+    @WrapMethod(
+        method = "createProjectile(Lcom/corrodinggames/rts/game/units/Unit;FF)Lcom/corrodinggames/rts/game/Projectile;",
+        require = 1,
+    )
+    fun captureCreatedProjectileTurret(
+        source: Any?,
+        x: Float,
+        y: Float,
+        original: Operation<Any?>,
+    ): Any? {
+        val created = original.call(source, x, y)
+        if (created is Projectile && source is OrderableUnit) {
+            WorldTurretHeatRenderer.onProjectileCreated(created, source)
+        }
+        return created
     }
 }
 
@@ -273,7 +296,9 @@ object WorldExperimentalHoverTankShieldMixin {
 /**
  * Suppresses vanilla `mechFactory` `[arm_1]` (`mechFactoryDoor.png`) drawn during `CustomUnit.draw`
  * at `renderOrder = 3` while our under-unit twin sliding hydraulic doors are active, preventing
- * double doors and `renderOrder = 3` clipping over exiting mechs.
+ * double doors and `renderOrder = 3` clipping over exiting mechs. Also draws under-body leg
+ * overlays (such as `experimentalGunship` swivel turbines) immediately after `LegManager.draw`
+ * finishes the under-body pass so retracting turbines tuck cleanly beneath the ship's hull.
  */
 @AsmMixin("com/corrodinggames/rts/game/units/custom/components/LegManager")
 object WorldMechFactoryNativeDoorSuppressMixin {
@@ -292,6 +317,23 @@ object WorldMechFactoryNativeDoorSuppressMixin {
     ) {
         if (WorldFactoryAnimations.shouldSuppressNativeMechFactoryDoor(unit as CustomUnit)) {
             callback.cancel()
+        }
+    }
+
+    @AsmInject(
+        method = "draw(Lcom/corrodinggames/rts/game/units/custom/CustomUnit;FZZ)V",
+        target = InjectionPoint.RETURN,
+        require = 1,
+    )
+    fun drawUnderBodyLegOverlays(
+        callback: CallbackInfo,
+        unit: Any,
+        frameDelta: Float,
+        drawOnTop: Boolean,
+        underAllUnits: Boolean,
+    ) {
+        if (!drawOnTop && !underAllUnits) {
+            WorldUnitAmbientDetailsRenderer.onAfterCustomUnitLegsUnderBody(unit as CustomUnit)
         }
     }
 }
@@ -314,8 +356,22 @@ object WorldTurretHeatMixin {
 }
 
 /**
+ * Renders shape-exact Mindustry-style `-heat` overlays on vanilla Java building turrets
+ * (`TurretGunT1/T2/T3`, `TurretArtillery`, `TurretFlamethrower`, `AntiAirTurret`), which draw
+ * their rotating top directly in `Turret.drawTurretTop()` instead of `GameUtils.drawTurret()`.
+ */
+@AsmMixin("com/corrodinggames/rts/game/units/buildings/turrets/Turret")
+object WorldBuildingTurretHeatMixin {
+    @AsmInject(method = "drawTurretTop()V", target = InjectionPoint.RETURN, require = 1)
+    fun drawBuildingTurretHeat(callback: CallbackInfo, self: Any) {
+        WorldTurretHeatRenderer.drawBuildingTurretHeatOverlay(self as OrderableUnit)
+    }
+}
+
+/**
  * Renders body-baked shape-exact MDT `-heat` overlays on fixed-barrel Java units (ArtilleryTank,
- * HoverTank, HeavyHoverTank) immediately after `OrderableUnit.draw(F)Z`.
+ * HoverTank, HeavyHoverTank) immediately after `OrderableUnit.draw(F)Z`, and tracks active
+ * `tryFireTurret -> fireTurret` turret index scopes (read-only) for per-turret heat attribution.
  */
 @AsmMixin("com/corrodinggames/rts/game/units/OrderableUnit")
 object WorldFixedBodyHeatOrderableUnitMixin {
@@ -324,6 +380,30 @@ object WorldFixedBodyHeatOrderableUnitMixin {
         val unit = self as OrderableUnit
         WorldTurretHeatRenderer.drawFixedBodyHeatOverlay(unit)
         WorldUnitAmbientDetailsRenderer.onOrderableUnitOverlay(unit)
+    }
+
+    @JvmStatic
+    @WrapOperation(
+        method = "tryFireTurret(FLcom/corrodinggames/rts/game/units/Unit;I)Z",
+        at = At(
+            InjectionPoint.INVOKE,
+            target = "com/corrodinggames/rts/game/units/OrderableUnit.fireTurret(Lcom/corrodinggames/rts/game/units/Unit;I)V",
+        ),
+        require = 1,
+    )
+    fun captureFiringTurretScope(
+        unit: Any,
+        target: Any?,
+        turretIndex: Int,
+        original: Operation<Unit>,
+    ) {
+        val orderable = unit as OrderableUnit
+        WorldTurretHeatRenderer.beginFiringTurretScope(orderable.id, turretIndex)
+        try {
+            original.call(unit, target, turretIndex)
+        } finally {
+            WorldTurretHeatRenderer.endFiringTurretScope()
+        }
     }
 }
 

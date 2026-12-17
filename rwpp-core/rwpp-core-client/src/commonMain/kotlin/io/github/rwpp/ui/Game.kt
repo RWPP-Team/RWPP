@@ -107,26 +107,7 @@ class GameScreen : Screen {
             .also {
                 normalizeHudComponents(it)
                 if (appKoin.get<AppContext>().isAndroid()) {
-                    if (!dataListInstance.touchControlsInitialized) {
-                        val existingIds = it.mapTo(mutableSetOf()) { data -> data.id }
-                        for (quick in defaultTouchQuickButtonComponents()) {
-                            if (quick.id !in existingIds) {
-                                it.add(quick)
-                                existingIds.add(quick.id)
-                            }
-                        }
-                        dataListInstance.touchControlsInitialized = true
-                    }
-                    if (!dataListInstance.touchNativeControlsInitialized) {
-                        val existingIds = it.mapTo(mutableSetOf()) { data -> data.id }
-                        for (nativeControl in defaultTouchNativeControlComponents()) {
-                            if (nativeControl.id !in existingIds) {
-                                it.add(nativeControl)
-                                existingIds.add(nativeControl.id)
-                            }
-                        }
-                        dataListInstance.touchNativeControlsInitialized = true
-                    }
+                    seedAndroidTouchControls(it, dataListInstance)
                 }
                 dataListInstance.hudComponentDataList = it
             }
@@ -740,6 +721,10 @@ class GameScreen : Screen {
 
         // showImportantScreenMessage and friends are painted by the Aero HUD while the native one is hidden.
         AeroScreenMessage(visible = hideOriginalHud && !showPauseMenu && !isEditMode && !interfaceHidden)
+        AeroSelectionHotkeyToast(
+            visible = hideOriginalHud && !showPauseMenu && !isEditMode && !interfaceHidden && !isShowSendMessageDialog,
+            topPadding = if (reverseMoveActive) 58.dp else 14.dp,
+        )
         if (android) SmartSelectionExtraBuilderTypePickerHost(hotkeySettings)
 
         val boundSessionToken = boundOriginToken

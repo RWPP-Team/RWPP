@@ -4,8 +4,8 @@
 Stable releases also have GitHub fallback links. Preview archives are uploaded
 to R2 only. Shared per-module fragments retain their content-addressed names and
 are skipped via HEAD when unchanged. Official optional extensions (map editor,
-diplomacy, late join, and official themes) are published alongside the unified
-RWPP client extension.
+diplomacy, late join, graphics, and official themes) are published alongside the
+unified RWPP client extension.
 """
 
 from __future__ import annotations
@@ -77,6 +77,18 @@ OFFICIAL_OPTIONAL_EXTENSIONS: tuple[dict[str, object], ...] = (
         "license": "Apache-2.0",
         "homepage": "https://github.com/RWPP-Team/RWPP",
         "notes": "需安装 RWPP {version} 或更高版本。",
+    },
+    {
+        "id": "io.github.rwpp.graphics",
+        "file_prefix": "rwpp-extension-graphics",
+        "name": "RWPP 增强画质与特效",
+        "summary": "官方世界光影、战斗视觉特效、天气、高清重绘材质与社区 DLSS 控制器扩展，支持桌面与 Android。",
+        "description": "为 RWPP 提供可选的动态光影、水面/地面反射、武器过热、核弹/激光/热浪等战斗视觉特效、动态天气、高清重绘材质与桌面端外部社区 DLSS 控制器入口，针对桌面与移动端专项优化。依赖 RWPP 客户端（io.github.rwpp）。",
+        "authors": ["RWPP Team"],
+        "categories": ["画质特效"],
+        "license": "Apache-2.0",
+        "homepage": "https://github.com/RWPP-Team/RWPP",
+        "notes": "需安装 RWPP {version} 或更高版本，并在 RWML 扩展页启用。",
     },
     {
         "id": "io.github.rwpp.theme.gemini",
