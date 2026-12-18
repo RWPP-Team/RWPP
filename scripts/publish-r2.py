@@ -11,6 +11,7 @@ unified RWPP client extension.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import datetime
 import hashlib
 import hmac
@@ -28,11 +29,12 @@ import zipfile
 REGION = "auto"
 SERVICE = "s3"
 ARCHIVE_BASE = "https://rwpp-team.top/api/archives"
+DEFAULT_PUBLIC_INDEX_URL = "https://rwpp-team.top/api/v1/index.json"
 ENTRY_ID = "io.github.rwpp"
 DESCRIPTOR = "META-INF/extension.properties"
 PLATFORM_ORDER = ("jvm", "android")
 MANAGED_NAME = re.compile(
-    r"rwpp-(?:(?:api|client|extension-[0-9A-Za-z-]+|api-legacy-tombstone)-[0-9A-Za-z.+-]+-(?:jvm|android)\.jar|"
+    r"rwpp-(?:(?:api|client|extension-[0-9A-Za-z-]+|api-legacy-tombstone)-[0-9A-Za-z.+-]+-(?:jvm|android)(?:-[0-9a-f]{16})?\.jar|"
     r"(?:part-[0-9A-Za-z-]+|compose|skia|skiko)-[0-9A-Za-z.+-]+-[0-9a-f]{16}\.jar)"
 )
 FRAGMENT_NAME = re.compile(
@@ -178,14 +180,14 @@ ARCHIVE_CACHE_CONTROL = "public, max-age=31536000, immutable"
 REGISTRY_CACHE_CONTROL = "public, max-age=60, must-revalidate"
 
 
-def s3_request(
+def s3_request_full(
     method: str,
     key: str,
     body: bytes | None = None,
     content_type: str | None = None,
     cache_control: str | None = None,
     attempts: int = 3,
-) -> tuple[int, bytes]:
+) -> tuple[int, bytes, dict[str, str]]:
     canonical_uri = "/" + BUCKET + "/" + urllib.parse.quote(key, safe="/")
     payload = body if body is not None else b""
     payload_hash = hashlib.sha256(payload).hexdigest()
@@ -205,14 +207,16 @@ def s3_request(
         )
         try:
             with urllib.request.urlopen(request, timeout=900) as response:
-                return response.status, response.read()
+                resp_headers = {k.lower(): v for k, v in response.headers.items()}
+                return response.status, response.read(), resp_headers
         except urllib.error.HTTPError as error:
             status, response_body = error.code, error.read()
+            resp_headers = {k.lower(): v for k, v in error.headers.items()}
             if 500 <= status < 600 and attempt + 1 < attempts:
                 print(f"retry {method} {key}: HTTP {status}", file=sys.stderr)
                 time.sleep(2 ** attempt)
                 continue
-            return status, response_body
+            return status, response_body, resp_headers
         except (urllib.error.URLError, TimeoutError, OSError) as error:
             last_error = error
             if attempt + 1 < attempts:
@@ -220,6 +224,197 @@ def s3_request(
                 time.sleep(2 ** attempt)
                 continue
     raise SystemExit(f"{method} {key} failed after {attempts} attempts: {last_error}")
+
+
+def s3_request(
+    method: str,
+    key: str,
+    body: bytes | None = None,
+    content_type: str | None = None,
+    cache_control: str | None = None,
+    attempts: int = 3,
+) -> tuple[int, bytes]:
+    status, body_out, _ = s3_request_full(method, key, body, content_type, cache_control, attempts)
+    return status, body_out
+
+
+def s3_ensure_immutable(name: str, path: pathlib.Path, expected_size: int) -> None:
+    """Upload a content-addressed archive to R2 if missing or mismatched, then verify size via HEAD."""
+    key = f"extensions/{name}"
+    status, body, headers = s3_request_full("HEAD", key)
+    if status == 200 and headers.get("content-length") == str(expected_size):
+        print(f"SKIP {key}: already present ({expected_size} bytes)")
+        return
+    if status not in (200, 404):
+        ok(status, body, f"check {name}")
+    status, body, _ = s3_request_full(
+        "PUT",
+        key,
+        path.read_bytes(),
+        "application/java-archive",
+        cache_control=ARCHIVE_CACHE_CONTROL,
+    )
+    ok(status, body, f"upload {name}")
+    h_status, h_body, h_headers = s3_request_full("HEAD", key)
+    ok(h_status, h_body, f"verify HEAD {name}")
+    actual_len = h_headers.get("content-length")
+    if actual_len != str(expected_size):
+        raise SystemExit(f"R2 size mismatch after PUT {key}: expected {expected_size}, got {actual_len}")
+    print(f"PUT  {key}: {expected_size} bytes HTTP {status}")
+
+
+def published_archive_name(path: pathlib.Path, sha: str) -> str:
+    """Return a content-addressed filename so immutable CDN/Worker caches never collide on rebuild."""
+    if path.name.endswith(".jar"):
+        stem = path.name[:-4]
+        if re.search(r"-[0-9a-f]{16}$", stem):
+            return path.name
+        return f"{stem}-{sha[:16]}.jar"
+    return path.name
+
+
+def verify_single_download(
+    url: str,
+    expected_size: int,
+    expected_sha: str,
+    label: str,
+) -> tuple[bool, str]:
+    """Stream-download a public archive URL (via GET, bypassing HEAD-only shortcuts) and check size + SHA-256."""
+    req = urllib.request.Request(url, method="GET", headers={"User-Agent": "RWPP-PublishVerify/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            if resp.status != 200:
+                return False, f"HTTP {resp.status} for {label}"
+            cf = resp.headers.get("CF-Cache-Status", "-")
+            eo = resp.headers.get("EO-Cache-Status", "-")
+            rw = resp.headers.get("X-RWPP-Cache", "-")
+            lm = resp.headers.get("Last-Modified", "-")
+            hasher = hashlib.sha256()
+            received = 0
+            while True:
+                chunk = resp.read(1 << 20)
+                if not chunk:
+                    break
+                received += len(chunk)
+                if expected_size > 0 and received > expected_size:
+                    return (
+                        False,
+                        f"SIZE_TOO_LARGE {label}: received>{expected_size} declared={expected_size} "
+                        f"cf={cf} eo={eo} rw={rw} lm={lm}",
+                    )
+                hasher.update(chunk)
+            if expected_size > 0 and received != expected_size:
+                return (
+                    False,
+                    f"SIZE_MISMATCH {label}: got={received} declared={expected_size} "
+                    f"cf={cf} eo={eo} rw={rw} lm={lm}",
+                )
+            actual_sha = hasher.hexdigest()
+            if expected_sha and actual_sha.lower() != expected_sha.lower():
+                return (
+                    False,
+                    f"SHA256_MISMATCH {label}: got={actual_sha[:12]} declared={expected_sha[:12]} "
+                    f"size={received} cf={cf} eo={eo} rw={rw} lm={lm}",
+                )
+            return True, f"OK {label}: {received} bytes sha={actual_sha[:12]} cf={cf} eo={eo} rw={rw}"
+    except Exception as exc:
+        return False, f"ERROR {label}: {exc}"
+
+
+def fetch_public_index(index_url: str) -> dict:
+    sep = "&" if "?" in index_url else "?"
+    req = urllib.request.Request(
+        f"{index_url}{sep}_verify={int(time.time())}",
+        headers={"User-Agent": "RWPP-PublishVerify/1.0", "Cache-Control": "no-cache"},
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def collect_index_downloads(
+    index_doc: dict,
+    sections: tuple[str, ...],
+    id_prefix: str | None = ENTRY_ID,
+) -> dict[str, tuple[str, int, str, str]]:
+    """Return mapping of archive basename -> (url, size, sha256, label)."""
+    targets: dict[str, tuple[str, int, str, str]] = {}
+    for section in sections:
+        for ext in index_doc.get(section, []):
+            eid = str(ext.get("id", ""))
+            if id_prefix and not (eid == id_prefix or eid.startswith(id_prefix + ".")):
+                continue
+            for art in ext.get("artifacts", []):
+                items = [(f"{eid}({art.get('platform')})", art)] + [
+                    (f"{eid}({art.get('platform')}):part:{p.get('name')}", p)
+                    for p in art.get("parts", [])
+                ]
+                for label, item in items:
+                    url = str(item.get("url", ""))
+                    if not url:
+                        continue
+                    fname = urllib.parse.unquote(url.split("?", 1)[0].rsplit("/", 1)[-1])
+                    targets[fname] = (
+                        url,
+                        int(item.get("size") or 0),
+                        str(item.get("sha256") or ""),
+                        f"{fname} [{label}]",
+                    )
+    return targets
+
+
+def verify_public_index(
+    index_url: str,
+    sections: tuple[str, ...],
+    expected_sources: dict[str, dict[str, object]] | None = None,
+    wait_seconds: int = 0,
+    id_prefix: str | None = ENTRY_ID,
+) -> None:
+    """Poll the public RWML index until expected entries are visible, then GET+SHA-256 every archive."""
+    deadline = time.monotonic() + max(0, wait_seconds)
+    targets: dict[str, tuple[str, int, str, str]] = {}
+    last_missing: list[str] = []
+    while True:
+        try:
+            doc = fetch_public_index(index_url)
+            targets = collect_index_downloads(doc, sections, id_prefix=id_prefix)
+            if not expected_sources:
+                break
+            missing = []
+            for name, meta in expected_sources.items():
+                got = targets.get(name)
+                if got is None or got[1] != int(meta["size"]) or got[2].lower() != str(meta["sha256"]).lower():
+                    missing.append(name)
+            if not missing:
+                break
+            last_missing = missing
+        except Exception as exc:
+            last_missing = [f"index fetch error: {exc}"]
+        if time.monotonic() >= deadline:
+            raise SystemExit(
+                f"public index {index_url} did not reflect published release within {wait_seconds}s; "
+                f"missing/stale: {last_missing[:10]}"
+            )
+        print(f"waiting for public index refresh ({len(last_missing)} pending)...", flush=True)
+        time.sleep(5)
+
+    if not targets:
+        raise SystemExit(f"no archives found in {index_url} for sections={sections} id_prefix={id_prefix}")
+
+    print(f"verifying {len(targets)} public archives via GET from {index_url}...", flush=True)
+    failures: list[str] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        future_map = {
+            pool.submit(verify_single_download, url, size, sha, label): fname
+            for fname, (url, size, sha, label) in sorted(targets.items())
+        }
+        for fut in concurrent.futures.as_completed(future_map):
+            passed, message = fut.result()
+            print(f"  {message}", flush=True)
+            if not passed:
+                failures.append(message)
+    if failures:
+        raise SystemExit(f"public download verification FAILED ({len(failures)}/{len(targets)}):\n" + "\n".join(failures))
+    print(f"public download verification PASSED ({len(targets)}/{len(targets)}).", flush=True)
 
 
 def ok(status: int, body: bytes, action: str) -> None:
@@ -315,7 +510,46 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="compute the registry without writing to R2")
     mode.add_argument("--print-version", action="store_true", help="print the archive version without contacting R2")
+    mode.add_argument("--verify-public", action="store_true", help="download and verify every archive in the public index (no R2 credentials required)")
+    parser.add_argument(
+        "--verify-index-url",
+        default=os.environ.get("PUBLIC_INDEX_URL", DEFAULT_PUBLIC_INDEX_URL),
+        help="public RWML index.json URL to verify after publishing",
+    )
+    parser.add_argument(
+        "--verify-channel",
+        choices=("stable", "preview", "both"),
+        default=None,
+        help="which catalog section(s) to verify with --verify-public (default: both)",
+    )
+    parser.add_argument(
+        "--verify-all",
+        action="store_true",
+        help="verify all extensions in the public index instead of only io.github.rwpp*",
+    )
+    parser.add_argument(
+        "--verify-wait-seconds",
+        type=int,
+        default=None,
+        help="seconds to wait for the public index to reflect a new publish (default: 150 on publish, 0 on --verify-public)",
+    )
+    parser.add_argument(
+        "--skip-verify-public",
+        action="store_true",
+        help="skip automatic post-publish public download verification (not recommended)",
+    )
     arguments = parser.parse_args()
+    if arguments.verify_public:
+        vchan = arguments.verify_channel or "both"
+        sections = ("extensions", "previews") if vchan == "both" else ("previews",) if vchan == "preview" else ("extensions",)
+        wait_sec = 0 if arguments.verify_wait_seconds is None else arguments.verify_wait_seconds
+        verify_public_index(
+            arguments.verify_index_url,
+            sections=sections,
+            wait_seconds=wait_sec,
+            id_prefix=None if arguments.verify_all else ENTRY_ID,
+        )
+        return 0
     tag = required("RELEASE_TAG")
     channel = os.environ.get("RELEASE_CHANNEL", "stable")
     tag_pattern = r"v[0-9]+(?:\.[0-9]+)+"
@@ -401,11 +635,11 @@ def main() -> int:
     today = datetime.date.today().isoformat()
     artifacts = []
     sources = {}
-    fragments = {}
-    upload_archives: list[tuple[pathlib.Path, int]] = []
+    fragments: dict[str, tuple[pathlib.Path, int]] = {}
+    upload_archives: list[tuple[str, pathlib.Path, int]] = []
 
     for platform, path, properties, sha, size in archives:
-        name = path.name
+        name = published_archive_name(path, sha)
         artifact = {
             "id": properties["id"],
             "version": properties["version"],
@@ -423,16 +657,16 @@ def main() -> int:
                 path_part = assets / file
                 if digest(path_part) != (part["sha256"], part["size"]):
                     raise SystemExit(f"Fragment does not match manifest: {file}")
-                fragments[file] = path_part
+                fragments[file] = (path_part, int(part["size"]))
                 sources[file] = {"size": part["size"], "sha256": part["sha256"]}
                 artifact["parts"].append(
                     {key: part[key] for key in ("name", "version", "target", "sha256", "size")}
                     | {"url": f"{ARCHIVE_BASE}/{urllib.parse.quote(file)}"}
                 )
         artifacts.append(artifact)
-        upload_archives.append((path, size))
+        upload_archives.append((name, path, size))
         sources[name] = {"size": size, "sha256": sha}
-        print(f"{platform:7} {properties['id']:28} {size:>10} bytes  {sha[:12]}...")
+        print(f"{platform:7} {properties['id']:28} {size:>10} bytes  {sha[:12]}...  -> {name}")
 
     entry["version"] = version
     entry["summary"] = "Rusted Warfare 统一客户端扩展与扩展平台，提供 Aero 界面、自定义 HUD、建造辅助、沙盒工具与模块化 API。"
@@ -462,7 +696,7 @@ def main() -> int:
         ext_artifacts = []
         ext_platforms = []
         for platform, path, properties, sha, size in per_platform:
-            name = path.name
+            name = published_archive_name(path, sha)
             ext_platforms.append(platform)
             ext_artifacts.append({
                 "id": properties["id"],
@@ -472,9 +706,9 @@ def main() -> int:
                 "sha256": sha,
                 "size": size,
             })
-            upload_archives.append((path, size))
+            upload_archives.append((name, path, size))
             sources[name] = {"size": size, "sha256": sha}
-            print(f"{platform:7} {properties['id']:28} {size:>10} bytes  {sha[:12]}...")
+            print(f"{platform:7} {properties['id']:28} {size:>10} bytes  {sha[:12]}...  -> {name}")
 
         tags = [t.strip() for t in first_props.get("tags", "").split(",") if t.strip()]
         ext_entry["name"] = str(spec["name"])
@@ -499,6 +733,14 @@ def main() -> int:
 
     obsolete = old_files - set().union(*(managed_names(item) for item in (*entries, *previews, *archived)))
     old_sources = registry.get("sources", {})
+    for name, meta in sources.items():
+        previous = old_sources.get(name)
+        if previous and (previous.get("sha256") != meta["sha256"] or previous.get("size") != meta["size"]):
+            raise SystemExit(
+                f"refusing to overwrite immutable archive key {name}: "
+                f"existing=({previous.get('size')}, {previous.get('sha256')}) "
+                f"new=({meta['size']}, {meta['sha256']})"
+            )
     stable_files = set().union(*(managed_names(item) for item in (*entries, *archived)))
     for name in sources.keys() & stable_files:
         previous = old_sources.get(name, {})
@@ -524,30 +766,11 @@ def main() -> int:
         print(f"GitHub retirement: {github_retirement}")
         return 0
 
-    for name, path in fragments.items():
-        status, body = s3_request("HEAD", f"extensions/{name}")
-        if status == 404:
-            status, body = s3_request(
-                "PUT",
-                f"extensions/{name}",
-                path.read_bytes(),
-                "application/java-archive",
-                cache_control=ARCHIVE_CACHE_CONTROL,
-            )
-            ok(status, body, f"upload {name}")
-        else:
-            ok(status, body, f"check {name}")
+    for name, (path, size) in fragments.items():
+        s3_ensure_immutable(name, path, size)
 
-    for path, size in upload_archives:
-        status, body = s3_request(
-            "PUT",
-            f"extensions/{path.name}",
-            path.read_bytes(),
-            "application/java-archive",
-            cache_control=ARCHIVE_CACHE_CONTROL,
-        )
-        ok(status, body, f"upload {path.name}")
-        print(f"PUT extensions/{path.name}: {size} bytes HTTP {status}")
+    for name, path, size in upload_archives:
+        s3_ensure_immutable(name, path, size)
 
     status, body = s3_request(
         "PUT",
@@ -562,6 +785,18 @@ def main() -> int:
     ok(status, readback, f"read back {registry_key}")
     if hashlib.sha256(readback).hexdigest() != wanted:
         raise SystemExit("registry read-back digest mismatch")
+
+    if not arguments.skip_verify_public:
+        sections = ("previews",) if channel == "preview" else ("extensions",)
+        wait_sec = 150 if arguments.verify_wait_seconds is None else arguments.verify_wait_seconds
+        verify_public_index(
+            arguments.verify_index_url,
+            sections=sections,
+            expected_sources=sources,
+            wait_seconds=wait_sec,
+            id_prefix=ENTRY_ID,
+        )
+
     for name in sorted(obsolete):
         status, body = s3_request("DELETE", f"extensions/{name}")
         if status != 404:
