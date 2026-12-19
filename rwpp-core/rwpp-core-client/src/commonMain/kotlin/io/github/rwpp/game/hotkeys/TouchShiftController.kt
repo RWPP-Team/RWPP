@@ -78,7 +78,9 @@ internal object TouchShiftController {
         val isSpectator = runCatching { engine.playerTeam?.isSpectator == true }.getOrDefault(false)
         val next = toggleForState(engine.map, isReplay, isSpectator) ?: return false
         val message = readI18n(if (next) "rwpp.selection.toast.shiftOn" else "rwpp.selection.toast.shiftOff")
-        SelectionHotkeyFeedback.publish("SHIFT", message)
+        if (settings?.hideOriginalHud == true && settings.showHotkeyHints) {
+            SelectionHotkeyFeedback.publish("SHIFT", message)
+        }
         if (settings != null && !settings.hideOriginalHud) {
             runCatching { engine.interfaceEngine.showScreenMessage(message, 75) }
         }

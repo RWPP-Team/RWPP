@@ -37,6 +37,10 @@ internal fun ClientHudSettings(settings: Settings) {
                 settings.hideOriginalHud
             ) { appKoin.get<GameScreen>().setOriginalHudHidden(it, persist = false) }
             AeroSettingToggle(
+                readI18n("rwpp.settings.showHotkeyHints"),
+                settings.showHotkeyHints,
+            ) { settings.showHotkeyHints = it }
+            AeroSettingToggle(
                 readI18n("rwpp.settings.hideOriginalCredits"),
                 settings.hideOriginalCredits,
             ) { settings.hideOriginalCredits = it }

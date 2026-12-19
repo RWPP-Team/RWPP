@@ -163,4 +163,32 @@ class WorldNukeVfxClassificationTest {
             ),
         )
     }
+
+    @Test
+    fun nukeImpactTrackRejectsLiftoffAndHighAltitudeProjectiles() {
+        // Silo liftoff (timeAlive < 45) must never arm tracking, even near the ground.
+        assertFalse(WorldCombatParticles.shouldArmNukeImpactTrack(altitudeZ = 6f, timeAlive = 10f, dxToHit = 0f, dyToHit = 0f, lifeTimer = 300f))
+        assertFalse(WorldCombatParticles.shouldArmNukeImpactTrack(altitudeZ = 18f, timeAlive = 40f, dxToHit = 0f, dyToHit = 0f, lifeTimer = 300f))
+        // High-altitude flight passing over target must never arm tracking.
+        assertFalse(WorldCombatParticles.shouldArmNukeImpactTrack(altitudeZ = 80f, timeAlive = 120f, dxToHit = 5f, dyToHit = 5f, lifeTimer = 200f))
+        // Low altitude but far from target and not expiring.
+        assertFalse(WorldCombatParticles.shouldArmNukeImpactTrack(altitudeZ = 12f, timeAlive = 120f, dxToHit = 90f, dyToHit = 0f, lifeTimer = 100f))
+        // Genuine low-altitude terminal impact arms cleanly.
+        assertTrue(WorldCombatParticles.shouldArmNukeImpactTrack(altitudeZ = 10f, timeAlive = 140f, dxToHit = 12f, dyToHit = -8f, lifeTimer = 50f))
+        assertTrue(WorldCombatParticles.shouldArmNukeImpactTrack(altitudeZ = 16f, timeAlive = 140f, dxToHit = 60f, dyToHit = 0f, lifeTimer = 3f))
+    }
+
+    @Test
+    fun fallbackNukeExplosionRejectsNearbyOrdinaryBlastsAndLiveNukes() {
+        // Explosion near a still-flying/live nuke must NEVER be classified as a nuclear detonation.
+        assertFalse(WorldCombatParticles.isFallbackNukeExplosionCandidate(scale = 2.5f, ageSec = 0.02f, distSq = 100f, projectileStillAlive = true))
+        // Small ordinary explosion (e.g. tank shell / turret / flak) even right after detonation.
+        assertFalse(WorldCombatParticles.isFallbackNukeExplosionCandidate(scale = 1.1f, ageSec = 0.02f, distSq = 100f, projectileStillAlive = false))
+        // Too far from tracked nuke impact (> 32f).
+        assertFalse(WorldCombatParticles.isFallbackNukeExplosionCandidate(scale = 2.2f, ageSec = 0.02f, distSq = 40f * 40f, projectileStillAlive = false))
+        // Too late (> 0.14s) after tracked nuke vanished.
+        assertFalse(WorldCombatParticles.isFallbackNukeExplosionCandidate(scale = 2.2f, ageSec = 0.20f, distSq = 100f, projectileStillAlive = false))
+        // Large explosion immediately at the vanished nuke's impact spot matches.
+        assertTrue(WorldCombatParticles.isFallbackNukeExplosionCandidate(scale = 2.0f, ageSec = 0.03f, distSq = 10f * 10f, projectileStillAlive = false))
+    }
 }

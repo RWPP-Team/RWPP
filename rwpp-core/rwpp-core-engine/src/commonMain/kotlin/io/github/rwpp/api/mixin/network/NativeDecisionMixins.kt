@@ -9,12 +9,17 @@
 
 package io.github.rwpp.api.mixin.network
 
+import com.corrodinggames.rts.gameFramework.GameEngine
+import com.corrodinggames.rts.gameFramework.network.NetworkEngine
+import com.corrodinggames.rts.gameFramework.network.Packet
 import io.github.rwpp.api.event.hooks.NativeDecisionCallbacks
 import io.github.rwpp.api.event.hooks.NativeJoinDecisionCallbacks
+import io.github.rwpp.api.game.impl.NativeResyncPacketAuthorityGuard
 import kim.der.relaycn.asm.api.annotation.AsmInject
 import kim.der.relaycn.asm.api.annotation.AsmMixin
 import kim.der.relaycn.asm.api.annotation.CallbackInfo
 import kim.der.relaycn.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.ModifyReturnValue
 
 @AsmMixin("com/corrodinggames/rts/gameFramework/network/NetworkCallbacks")
 object NativeJoinDecisionMixin {
@@ -42,6 +47,10 @@ object NativeJoinDecisionMixin {
 /** Native injection entry points; event policy remains in the event hook callbacks. */
 @AsmMixin("com/corrodinggames/rts/gameFramework/network/NetworkEngine")
 object NativeDecisionMixin {
+    @ModifyReturnValue(method = "isPacketFiltered(Lcom/corrodinggames/rts/gameFramework/network/Packet;)Z", require = 1)
+    fun filterClientStateResync(result: Boolean, packet: Packet): Boolean = result ||
+        NativeResyncPacketAuthorityGuard.shouldReject(GameEngine.getInstance().networkEngine, packet)
+
     @AsmInject(
         method = "handleChatCommand(Lcom/corrodinggames/rts/gameFramework/network/Connection;Lcom/corrodinggames/rts/game/Team;Ljava/lang/String;Ljava/lang/String;)Z",
         target = InjectionPoint.HEAD, cancellable = true, require = 1,

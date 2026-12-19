@@ -119,6 +119,8 @@ data class Settings(
     /** Draw a bright, paint-matched silhouette edge around units. */
     @Volatile var unitAppearanceOutlineBrighteningEnabled: Boolean = false,
     var hideOriginalHud: Boolean = true,
+    /** Show shortcut feedback in the Aero HUD while the native HUD is hidden. */
+    var showHotkeyHints: Boolean = true,
     @Volatile var hideOriginalCredits: Boolean = false,
     var hotkeyBindings: Map<String, String> = emptyMap(),
     @SerialName("mouseOrderButton") private var savedMouseOrderButton: Int = 0,

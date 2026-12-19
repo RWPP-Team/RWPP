@@ -12,6 +12,9 @@ package io.github.rwpp.api
 import io.github.rwpp.api.mixin.coroutines.GameDispatcherMixin
 import io.github.rwpp.api.mixin.event.*
 import io.github.rwpp.api.mixin.game.NativeEngineLifecycleMixin
+import io.github.rwpp.api.mixin.game.NativeInitialTurretAllocationMixin
+import io.github.rwpp.api.mixin.game.NativeProduceUnitsAllocationMixin
+import io.github.rwpp.api.mixin.game.NativeProduceUnitsScratchMixin
 import io.github.rwpp.api.mixin.game.NativeReplayLifecycleMixin
 import io.github.rwpp.api.mixin.game.DiplomacyCombatUnitMixin
 import io.github.rwpp.api.mixin.game.DiplomacyProjectileMixin
@@ -51,6 +54,9 @@ object ApiMixins {
         NativeDecisionMixin::class.java,
         NativeNetworkLifecycleMixin::class.java,
         NativeEngineLifecycleMixin::class.java,
+        NativeInitialTurretAllocationMixin::class.java,
+        NativeProduceUnitsAllocationMixin::class.java,
+        NativeProduceUnitsScratchMixin::class.java,
         NativeReplayLifecycleMixin::class.java,
         PersistenceEventMixin::class.java,
         FileSaveCommitMixin::class.java,

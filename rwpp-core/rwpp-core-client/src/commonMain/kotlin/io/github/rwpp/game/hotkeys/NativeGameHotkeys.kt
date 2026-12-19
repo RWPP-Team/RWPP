@@ -652,7 +652,9 @@ internal object NativeGameHotkeys {
         message: String,
         mirrorToNative: Boolean = true,
     ) {
-        SelectionHotkeyFeedback.publish(keyBadge, message)
+        if (settings?.hideOriginalHud == true && settings.showHotkeyHints) {
+            SelectionHotkeyFeedback.publish(keyBadge, message)
+        }
         if (mirrorToNative && settings != null && !settings.hideOriginalHud) {
             runCatching { engine.interfaceEngine.showScreenMessage(message, 75) }
         }

@@ -17,7 +17,7 @@ import io.github.rwpp.api.ui.aero.AeroButton
 import io.github.rwpp.api.ui.aero.AeroPanel
 import io.github.rwpp.api.ui.aero.AnimatedAlertDialog
 
-/** Closing the prompt resumes editing; only an explicit choice may commit or discard. */
+/** The compact HUD editor exit button opens this explicit save, discard, or continue choice. */
 @Composable
 internal fun UnsavedChangesDialog(
     visible: Boolean,

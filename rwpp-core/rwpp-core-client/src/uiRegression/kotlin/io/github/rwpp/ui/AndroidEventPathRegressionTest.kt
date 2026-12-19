@@ -49,7 +49,7 @@ class AndroidEventPathRegressionTest {
     }
 
     @Test
-    fun lateNetworkInitializationRemovesOnlyTheLegacyQRoomListEntry() {
+    fun lateNetworkInitializationLeavesRoomListUnselectedUnlessUserSelectedOne() {
         val roomListProviders = mutableMapOf<String, Any>()
         val roomListProtocols = mutableMapOf<String, Any>()
         val net = Proxy.newProxyInstance(Net::class.java.classLoader, arrayOf(Net::class.java)) { proxy, method, args ->
@@ -88,10 +88,7 @@ class AndroidEventPathRegressionTest {
         assertEquals(1, preferences.allServerConfig.count { it.name == "Official Room List" })
         assertTrue(roomListProviders.containsKey(io.github.rwpp.net.RcnRoomList.PROVIDER))
         assertTrue(roomListProtocols.containsKey(io.github.rwpp.net.Ipv6RoomDirectory.PROVIDER))
-        val defaultList = preferences.allServerConfig.single { it.useAsDefaultList }
-        assertTrue(io.github.rwpp.net.Ipv6RoomDirectory.matches(defaultList))
-        assertEquals(defaultList, preferences.allServerConfig.first())
-        defaultList.useAsDefaultList = false
+        assertTrue(preferences.allServerConfig.none { it.useAsDefaultList })
         userRoomListWithSameName.useAsDefaultList = true
         initialization.init()
         assertEquals(userRoomListWithSameName, preferences.allServerConfig.single { it.useAsDefaultList })

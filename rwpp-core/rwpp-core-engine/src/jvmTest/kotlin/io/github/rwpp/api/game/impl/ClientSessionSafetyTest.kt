@@ -5,6 +5,11 @@ import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.gameFramework.network.Connection
 import com.corrodinggames.rts.gameFramework.network.NetworkEngine
 import com.corrodinggames.rts.gameFramework.network.Packet
+import io.github.rwpp.api.ApiMixins
+import io.github.rwpp.api.mixin.network.NativeDecisionMixin
+import io.github.rwpp.api.net.InternalPacketType
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
 import java.lang.reflect.InvocationTargetException
 import java.net.Socket
 import kotlin.test.*
@@ -16,6 +21,62 @@ class ClientSessionSafetyTest {
     private fun network() = unsafe.allocateInstance(NetworkEngine::class.java) as NetworkEngine
     private fun connection(socket: Socket) = (unsafe.allocateInstance(Connection::class.java) as Connection).apply {
         this.socket = socket; connected = true
+    }
+
+    private fun syncPacket(connection: Connection, diagnosticSave: Boolean) = Packet(InternalPacketType.SYNC.type).apply {
+        this.connection = connection
+        data = ByteArrayOutputStream().also { bytes ->
+            DataOutputStream(bytes).use { output ->
+                output.writeByte(0)
+                output.writeInt(1)
+                output.writeInt(1)
+                output.writeFloat(1f)
+                output.writeFloat(1f)
+                output.writeBoolean(false)
+                output.writeBoolean(diagnosticSave)
+                output.writeUTF("gameSave")
+                output.writeInt(0)
+            }
+        }.toByteArray()
+    }
+
+    @Test
+    fun hostRejectsClientStateResyncButPreservesLocalAndDiagnosticSyncPackets() {
+        val host = network().apply { isServer = true }
+        val local = connection(Socket())
+        NetworkEngine::class.java.getDeclaredField("localConnection").apply { isAccessible = true }.set(host, local)
+        Socket().use { remoteSocket ->
+            val remote = connection(remoteSocket)
+
+            assertFalse(NativeResyncPacketAuthorityGuard.shouldReject(host, syncPacket(local, diagnosticSave = false)))
+            assertTrue(NativeResyncPacketAuthorityGuard.shouldReject(host, syncPacket(remote, diagnosticSave = false)))
+            assertTrue(NativeResyncPacketAuthorityGuard.shouldReject(host, syncPacket(remote, diagnosticSave = true)))
+            host.saveDesyncSaves = true
+            assertFalse(NativeResyncPacketAuthorityGuard.shouldReject(host, syncPacket(remote, diagnosticSave = true)))
+            assertTrue(NativeResyncPacketAuthorityGuard.shouldReject(host, Packet(InternalPacketType.SYNC.type).apply {
+                connection = remote
+                data = byteArrayOf(0)
+            }))
+            assertTrue(NativeResyncPacketAuthorityGuard.shouldReject(host, Packet(InternalPacketType.SYNC.type).apply {
+                connection = remote
+                data = syncPacket(remote, diagnosticSave = true).data!!.copyOf(25)
+            }))
+        }
+    }
+
+    @Test
+    fun clientStillAcceptsServerSyncPackets() {
+        val client = network().apply { isServer = false }
+        Socket().use { serverSocket ->
+            assertFalse(
+                NativeResyncPacketAuthorityGuard.shouldReject(client, syncPacket(connection(serverSocket), diagnosticSave = false))
+            )
+        }
+    }
+
+    @Test
+    fun syncAuthorityFilterIsRegisteredWithTheBuiltInApiMixins() {
+        assertTrue(NativeDecisionMixin::class.java in ApiMixins.classes())
     }
 
     @Test

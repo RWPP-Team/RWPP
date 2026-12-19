@@ -38,9 +38,11 @@ class NetProductInitialization(
         val ipv6 = serverConfigs.firstOrNull(Ipv6RoomDirectory::matches)
             ?: Ipv6RoomDirectory.config()
         ipv6.name = Ipv6RoomDirectory.config().name
+        // Older clients selected the built-in RWPP directory automatically. Remove that
+        // persisted default during upgrade, while keeping every user-selected list intact.
+        if (Ipv6RoomDirectory.matches(ipv6)) ipv6.useAsDefaultList = false
         serverConfigs.removeAll(Ipv6RoomDirectory::matches)
         serverConfigs.add(0, ipv6)
-        if (serverConfigs.none { it.type == ServerType.RoomList && it.useAsDefaultList }) ipv6.useAsDefaultList = true
     }
 
     private companion object {

@@ -722,7 +722,8 @@ class GameScreen : Screen {
         // showImportantScreenMessage and friends are painted by the Aero HUD while the native one is hidden.
         AeroScreenMessage(visible = hideOriginalHud && !showPauseMenu && !isEditMode && !interfaceHidden)
         AeroSelectionHotkeyToast(
-            visible = hideOriginalHud && !showPauseMenu && !isEditMode && !interfaceHidden && !isShowSendMessageDialog,
+            visible = hideOriginalHud && hotkeySettings.showHotkeyHints && !showPauseMenu && !isEditMode &&
+                    !interfaceHidden && !isShowSendMessageDialog,
             topPadding = if (reverseMoveActive) 58.dp else 14.dp,
         )
         if (android) SmartSelectionExtraBuilderTypePickerHost(hotkeySettings)

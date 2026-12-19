@@ -249,7 +249,9 @@ internal object WorldCombatParticles {
     private val skEmitAccum = FloatArray(MAX_SINKING_ZONES)
     private var activeSinkingZoneCount = 0
 
-    // Active nuke projectile position ring & multi-stage nuclear detonation sequencer.
+    // Active nuke projectile position ring (keyed by projectile ID to avoid duplicate slots per nuke)
+    // & multi-stage nuclear detonation sequencer.
+    private val nkId = LongArray(MAX_NUKE_TRACK) { Long.MIN_VALUE }
     private val nkX = FloatArray(MAX_NUKE_TRACK)
     private val nkY = FloatArray(MAX_NUKE_TRACK)
     private val nkTime = FloatArray(MAX_NUKE_TRACK) { -10f }
@@ -543,6 +545,7 @@ internal object WorldCombatParticles {
         hasLiveFlameStream = false
         activeScorchZoneCount = 0
         activeSinkingZoneCount = 0
+        nkId.fill(Long.MIN_VALUE)
         nkTime.fill(-10f)
         nkWrite = 0
         activeNukeStageCount = 0
@@ -1743,18 +1746,12 @@ internal object WorldCombatParticles {
             when {
                 (pf and VfxFrameFeed.PFLAG_NUKE) != 0 -> {
                     // Only arm nuke-impact proximity tracking when a real nuke projectile is near
-                    // terminal descent / detonation so mid-air nukes or silo liftoff waves never
-                    // misattribute nearby flak/turret explosions as nuclear detonations.
+                    // low-altitude terminal impact/detonation (never during silo liftoff or mid-air
+                    // flight), keyed by projectile ID so one nuke never floods all 8 slots.
                     val dxHit = wx - feed.pHitX[i]
                     val dyHit = wy - feed.pHitY[i]
-                    val nearImpact = (wz <= 34f && feed.pTimeAlive[i] >= 25f) ||
-                        (dxHit * dxHit + dyHit * dyHit <= 48f * 48f) ||
-                        feed.pLifeTimer[i] in 0.001f..10f
-                    if (nearImpact) {
-                        nkX[nkWrite] = wx
-                        nkY[nkWrite] = wy
-                        nkTime[nkWrite] = workerVisualTime
-                        nkWrite = (nkWrite + 1) % MAX_NUKE_TRACK
+                    if (shouldArmNukeImpactTrack(wz, feed.pTimeAlive[i], dxHit, dyHit, feed.pLifeTimer[i])) {
+                        recordTrackedNukeImpact(feed.pId[i], wx, wy)
                     }
                     emitTrailSmoke(wx, wy, wz, 0.34f, 0.30f, 0.28f, 7.5f, 20f, 0.70f, 0.34f)
                     emitTrailEmber(wx, wy, wz, 1.0f, 0.68f, 0.20f, 3.4f, 0.22f)
@@ -1936,20 +1933,25 @@ internal object WorldCombatParticles {
             val overWater = feed.fxOverWater[i]
             when (feed.fxStripKind[i]) {
                 STRIP_NUKE_DETONATION -> {
-                    consumeNearbyNukeDetonation(wx, wy)
+                    clearTrackedNukesNear(wx, wy, 128f)
                     triggerNukeEvolution(overWater, wx, wy, wz)
                 }
                 STRIP_EXPLOSION_BIG -> {
-                    if (consumeNearbyNukeDetonation(wx, wy)) {
+                    if (consumeFallbackNukeDetonation(feed, wx, wy, scale)) {
                         triggerNukeEvolution(overWater, wx, wy, wz)
                     } else if (allowExplosionAt(wx, wy, 18f, 0.14f)) {
                         emitExplosionBurst(overWater, wx, wy, wz, scale, color, isShockwave = false)
                     }
                 }
-                STRIP_SHOCKWAVE, STRIP_SHOCKWAVE_LARGE -> {
-                    if (consumeNearbyNukeDetonation(wx, wy)) {
+                STRIP_SHOCKWAVE_LARGE -> {
+                    if (consumeFallbackNukeDetonation(feed, wx, wy, scale)) {
                         triggerNukeEvolution(overWater, wx, wy, wz)
                     } else if (allowExplosionAt(wx, wy, 22f, 0.16f)) {
+                        emitExplosionBurst(overWater, wx, wy, wz, (scale * 1.15f).coerceAtMost(2.35f), color, isShockwave = true)
+                    }
+                }
+                STRIP_SHOCKWAVE -> {
+                    if (allowExplosionAt(wx, wy, 22f, 0.16f)) {
                         emitExplosionBurst(overWater, wx, wy, wz, (scale * 1.15f).coerceAtMost(2.35f), color, isShockwave = true)
                     }
                 }
@@ -5008,15 +5010,79 @@ internal object WorldCombatParticles {
         return false
     }
 
-    private fun consumeNearbyNukeDetonation(x: Float, y: Float): Boolean {
-        val r2 = 54f * 54f
+    internal fun shouldArmNukeImpactTrack(
+        altitudeZ: Float,
+        timeAlive: Float,
+        dxToHit: Float,
+        dyToHit: Float,
+        lifeTimer: Float,
+    ): Boolean {
+        if (altitudeZ > 24f || timeAlive < 45f) return false
+        return (dxToHit * dxToHit + dyToHit * dyToHit <= 36f * 36f) || (lifeTimer in 0.001f..6f)
+    }
+
+    internal fun isFallbackNukeExplosionCandidate(
+        scale: Float,
+        ageSec: Float,
+        distSq: Float,
+        projectileStillAlive: Boolean,
+    ): Boolean {
+        if (projectileStillAlive) return false
+        if (scale < 1.6f) return false
+        if (ageSec < 0f || ageSec > 0.14f) return false
+        return distSq <= 32f * 32f
+    }
+
+    private fun recordTrackedNukeImpact(id: Long, x: Float, y: Float) {
+        if (id != Long.MIN_VALUE) {
+            for (i in 0 until MAX_NUKE_TRACK) {
+                if (nkId[i] == id) {
+                    nkX[i] = x
+                    nkY[i] = y
+                    nkTime[i] = workerVisualTime
+                    return
+                }
+            }
+        }
+        nkId[nkWrite] = id
+        nkX[nkWrite] = x
+        nkY[nkWrite] = y
+        nkTime[nkWrite] = workerVisualTime
+        nkWrite = (nkWrite + 1) % MAX_NUKE_TRACK
+    }
+
+    private fun isNukeProjectileStillAlive(feed: VfxFrameFeed, id: Long): Boolean {
+        if (id == Long.MIN_VALUE) return false
+        for (j in 0 until feed.projCount) {
+            if ((feed.pFlags[j] and VfxFrameFeed.PFLAG_NUKE) != 0 && feed.pId[j] == id) {
+                return feed.pLifeTimer[j] > 0f
+            }
+        }
+        return false
+    }
+
+    private fun clearTrackedNukesNear(x: Float, y: Float, radius: Float) {
+        val r2 = radius * radius
         for (i in 0 until MAX_NUKE_TRACK) {
-            val dt = workerVisualTime - nkTime[i]
-            if (dt < 0f || dt > 0.30f) continue
+            if (nkTime[i] <= -5f) continue
             val ddx = x - nkX[i]
             val ddy = y - nkY[i]
             if (ddx * ddx + ddy * ddy <= r2) {
+                nkId[i] = Long.MIN_VALUE
                 nkTime[i] = -10f
+            }
+        }
+    }
+
+    private fun consumeFallbackNukeDetonation(feed: VfxFrameFeed, x: Float, y: Float, scale: Float): Boolean {
+        if (scale < 1.6f) return false
+        for (i in 0 until MAX_NUKE_TRACK) {
+            val dt = workerVisualTime - nkTime[i]
+            if (dt < 0f || dt > 0.14f) continue
+            val ddx = x - nkX[i]
+            val ddy = y - nkY[i]
+            if (isFallbackNukeExplosionCandidate(scale, dt, ddx * ddx + ddy * ddy, isNukeProjectileStillAlive(feed, nkId[i]))) {
+                clearTrackedNukesNear(x, y, 128f)
                 return true
             }
         }
@@ -5029,7 +5095,7 @@ internal object WorldCombatParticles {
         for (i in 0 until activeNukeStageCount) {
             val ddx = x - nsX[i]
             val ddy = y - nsY[i]
-            if (ddx * ddx + ddy * ddy <= 84f * 84f && nsAge[i] < 1.5f) return
+            if (ddx * ddx + ddy * ddy <= 120f * 120f && nsAge[i] < 1.5f) return
         }
         val slot = if (activeNukeStageCount < MAX_NUKE_STAGES) {
             activeNukeStageCount++

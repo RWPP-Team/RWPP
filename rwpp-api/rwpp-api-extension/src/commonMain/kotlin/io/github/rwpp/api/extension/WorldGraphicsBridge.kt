@@ -19,6 +19,7 @@ import com.corrodinggames.rts.gameFramework.render.BitmapOrTexture
 import com.corrodinggames.rts.gameFramework.render.CanvasLike
 import com.corrodinggames.rts.gameFramework.render.GraphicsEngine
 import com.corrodinggames.rts.gameFramework.utility.GameObjectList
+import java.lang.ref.WeakReference
 
 /** Active connected-map slice viewport geometry exposed to world graphics render hooks. */
 data class ConnectedWorldSlice(
@@ -134,8 +135,8 @@ interface WorldTextureOverrideHook {
  */
 object WorldGraphicsBridge {
     private val lock = Any()
-    private val recordedDrawables = LinkedHashMap<Int, BitmapOrTexture>()
-    private val recordedAssets = LinkedHashMap<String, BitmapOrTexture>()
+    private val recordedDrawables = LinkedHashMap<Int, WeakReference<BitmapOrTexture>>()
+    private val recordedAssets = LinkedHashMap<String, WeakReference<BitmapOrTexture>>()
 
     @Volatile
     var host: WorldGraphicsHost? = null
@@ -164,8 +165,10 @@ object WorldGraphicsBridge {
         val replayAssets: List<Pair<String, BitmapOrTexture>>
         synchronized(lock) {
             textureHook = hook
-            replayDrawables = recordedDrawables.entries.map { it.key to it.value }
-            replayAssets = recordedAssets.entries.map { it.key to it.value }
+            recordedDrawables.values.removeAll { it.get() == null }
+            recordedAssets.values.removeAll { it.get() == null }
+            replayDrawables = recordedDrawables.mapNotNull { (id, ref) -> ref.get()?.let { id to it } }
+            replayAssets = recordedAssets.mapNotNull { (path, ref) -> ref.get()?.let { path to it } }
         }
         for ((resId, texture) in replayDrawables) {
             hook.onVanillaDrawableLoaded(resId, texture)
@@ -193,7 +196,7 @@ object WorldGraphicsBridge {
         if (texture == null) return
         val hook = synchronized(lock) {
             if (recordedDrawables.size < 512 || recordedDrawables.containsKey(resId)) {
-                recordedDrawables[resId] = texture
+                recordedDrawables[resId] = WeakReference(texture)
             }
             textureHook
         }
@@ -204,7 +207,7 @@ object WorldGraphicsBridge {
         if (path.isNullOrBlank() || texture == null) return
         val hook = synchronized(lock) {
             if (isRecordableVanillaAsset(path) && (recordedAssets.size < 1024 || recordedAssets.containsKey(path))) {
-                recordedAssets[path] = texture
+                recordedAssets[path] = WeakReference(texture)
             }
             textureHook
         }
@@ -213,6 +216,10 @@ object WorldGraphicsBridge {
 
     /** Invoked on Android memory trim, before large mod loads, and when leaving a match. */
     fun trimMemory(aggressive: Boolean = false) {
+        synchronized(lock) {
+            recordedDrawables.values.removeAll { it.get() == null }
+            recordedAssets.values.removeAll { it.get() == null }
+        }
         val currentRender = renderHook
         val currentTexture = textureHook
         runCatching { currentTexture?.onMemoryPressure(aggressive) }

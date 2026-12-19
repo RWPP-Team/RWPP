@@ -12,6 +12,7 @@ package io.github.rwpp.mixin.android
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
+import android.os.SystemClock
 import android.util.Log
 import com.corrodinggames.rts.game.Team
 import com.corrodinggames.rts.game.TeamColorMode
@@ -25,6 +26,7 @@ import io.github.rwpp.api.extension.WorldGraphicsBridge
 import io.github.rwpp.api.i18n.readI18n
 import io.github.rwpp.api.ui.coil.RwppImageLoader
 import io.github.rwpp.game.NativeModLoadProgress
+import io.github.rwpp.game.RuntimeHeapPressure
 import io.github.rwpp.graphics.ActionImages
 import kim.der.relaycn.asm.api.annotation.*
 import java.io.InputStream
@@ -39,11 +41,26 @@ private const val LOADER = "com/corrodinggames/rts/game/units/custom/CustomUnitM
  */
 internal object AndroidMemoryOptimizer {
     private val lastReclaimMs = AtomicLong(0L)
+    private val matchPressure = RuntimeHeapPressure()
 
     fun trimCaches(aggressive: Boolean) {
         runCatching { RwppImageLoader.clearMemoryCache() }
         runCatching { if (aggressive) ActionImages.clear() else ActionImages.trimTo(32) }
         runCatching { WorldGraphicsBridge.trimMemory(aggressive = aggressive) }
+    }
+
+    fun reclaimDuringMatch() {
+        val now = SystemClock.uptimeMillis()
+        if (!matchPressure.shouldSample(now)) return
+        val runtime = Runtime.getRuntime()
+        val max = runtime.maxMemory()
+        val used = runtime.totalMemory() - runtime.freeMemory()
+        val reclaim = matchPressure.observe(now, max, used)
+        if (reclaim == RuntimeHeapPressure.Reclaim.NONE) return
+        val critical = reclaim == RuntimeHeapPressure.Reclaim.CRITICAL
+        trimCaches(aggressive = critical)
+        if (critical) System.gc()
+        Log.i("RWPP", "Match heap trim ($reclaim): used=${used shr 20} MiB, limit=${max shr 20} MiB")
     }
 
     /** Proactively trims RWPP caches and triggers GC when Java heap headroom gets tight during large-mod decode. */
@@ -55,12 +72,20 @@ internal object AndroidMemoryOptimizer {
         val freeHeadroom = max - used
         val threshold = maxOf(24L * 1024L * 1024L, (max * 16L) / 100L)
         if (freeHeadroom >= threshold) return
-        val now = System.currentTimeMillis()
+        val now = SystemClock.uptimeMillis()
         val prev = lastReclaimMs.get()
         if (now - prev < 1_200L) return
         if (!lastReclaimMs.compareAndSet(prev, now)) return
         trimCaches(aggressive = true)
         System.gc()
+    }
+}
+
+@AsmMixin("com/corrodinggames/rts/game/RWGameEngine")
+object AndroidMatchMemoryMixin {
+    @AsmInject(method = "updateAllGame(F)V", target = InjectionPoint.HEAD, require = 1, allow = 1)
+    fun beforeSimulation(callback: CallbackInfo, engine: Any, delta: Float) {
+        if ((engine as GameEngine).map != null) AndroidMemoryOptimizer.reclaimDuringMatch()
     }
 }
 
