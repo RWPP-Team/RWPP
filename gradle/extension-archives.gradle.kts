@@ -486,7 +486,9 @@ val generateAndroidExtensionPartsManifest = tasks.register("generateAndroidExten
         ":rwpp-api-ui-aero:copyReleaseComposeResourcesToAndroidAssets"
     )
     inputs.files(androidRuntimeJars, androidRuntimeAars)
-    inputs.dir(clientCommonResources)
+    // The client common resource directory may be absent when all shared resources
+    // are owned by optional extensions. Track its files without requiring the dir.
+    inputs.files(project(":rwpp-core-client").fileTree(clientCommonResources))
     inputs.file(rootProject.file("gradle/module-versions.properties"))
     inputs.property("version", provider { project.version.toString() })
     outputs.file(androidPartsManifestFile)
