@@ -9,11 +9,28 @@
 
 package io.github.rwpp.mixin.desktop
 
+import com.corrodinggames.rts.gameFramework.GameEngine
+import com.corrodinggames.rts.java.MainLauncher
+import com.corrodinggames.rts.java.SlickLibRocket
 import io.github.rwpp.ui.DesktopComposeRuntime
 import kim.der.relaycn.asm.api.annotation.*
 
+interface DesktopComposeGameAccess {
+    fun gameEngine(): GameEngine?
+    fun loadStarted(): Boolean
+    fun mainLauncher(): MainLauncher?
+}
+
+interface DesktopComposeLauncherAccess {
+    fun libRocket(): SlickLibRocket?
+}
+
 @AsmMixin("com/corrodinggames/rts/java/SlickMainGame")
-object DesktopComposeMixin {
+@AddInterface(interfaces = ["io/github/rwpp/mixin/desktop/DesktopComposeGameAccess"])
+object DesktopComposeMixin : DesktopComposeGameAccess {
+    @Accessor("gameEngine") override fun gameEngine(): GameEngine? = error("Replaced by ASM-Framework")
+    @Accessor("loadStarted") override fun loadStarted(): Boolean = error("Replaced by ASM-Framework")
+    @Accessor("mainLauncher") override fun mainLauncher(): MainLauncher? = error("Replaced by ASM-Framework")
     @AsmInject(
         method = "render(Lorg/newdawn/slick/GameContainer;Lorg/newdawn/slick/Graphics;)V",
         target = InjectionPoint.RETURN,
@@ -29,6 +46,12 @@ object DesktopComposeMixin {
             io.github.rwpp.appKoin.get<io.github.rwpp.AppContext>().exit()
         }
     }
+}
+
+@AsmMixin("com/corrodinggames/rts/java/MainLauncher")
+@AddInterface(interfaces = ["io/github/rwpp/mixin/desktop/DesktopComposeLauncherAccess"])
+object DesktopComposeLauncherMixin : DesktopComposeLauncherAccess {
+    @Accessor("libRocket") override fun libRocket(): SlickLibRocket? = error("Replaced by ASM-Framework")
 }
 
 /** Retain native scripts and game rendering, but let Compose own menu drawing and input. */

@@ -273,6 +273,9 @@ class GameScreen : Screen {
         return true
     }
 
+    private fun selectionSnapshot(engineList: List<GameUnit>): List<GameUnit> =
+        if (isSelectionUnchanged(selectedUnits, engineList)) selectedUnits else engineList.toList()
+
     @Composable
     override fun Content() {
         val android = appKoin.get<AppContext>().isAndroid()
@@ -354,7 +357,7 @@ class GameScreen : Screen {
             }
             AdvancedRally.refresh(engine)
             interfaceHidden = engine.cameraScrollActive
-            NativeHudVisibility.update()
+            NativeHudVisibility.update(hotkeySettings)
             val endVisible = shouldShowEndGameSummary(
                 engine.victoryScreenShown,
                 engine.defeatScreenShown,
@@ -402,8 +405,9 @@ class GameScreen : Screen {
             ) {
                 selectionEngine = selectionUi
                 selectionRevision = selectionUi.selectionChangeCounter
-                if (!isSelectionUnchanged(selectedUnits, engineUnits)) {
-                    selectedUnits = engineUnits.toList()
+                val nextSelection = selectionSnapshot(engineUnits)
+                if (nextSelection !== selectedUnits) {
+                    selectedUnits = nextSelection
                     CommandHover.clear()
                 }
             }
@@ -466,39 +470,7 @@ class GameScreen : Screen {
                 openExtensionSurface = null
             }
         }
-        LaunchedEffect(selectedUnits, extensionSurfaceKeys) {
-            if (!io.github.rwpp.api.extension.SelectionObserver.hasObservers) return@LaunchedEffect
-            val viewer = GameEngine.getInstance()?.playerTeam
-            val viewerId = viewer?.teamId ?: -1
-            val external = selectedUnits.singleOrNull()?.takeIf {
-                !it.dead && viewer != null && it.team !== viewer &&
-                    it.team?.teamId?.let { id -> id >= 0 } == true && it.isVisibleToTeam(viewer)
-            }
-            var ownedCount = 0
-            var left = Float.MAX_VALUE
-            var top = Float.MAX_VALUE
-            var right = -Float.MAX_VALUE
-            var bottom = -Float.MAX_VALUE
-            for (unit in selectedUnits) {
-                if (unit.dead || unit.team?.teamId != viewerId) continue
-                ownedCount++
-                left = minOf(left, unit.x)
-                top = minOf(top, unit.y)
-                right = maxOf(right, unit.x)
-                bottom = maxOf(bottom, unit.y)
-            }
-            io.github.rwpp.api.extension.SelectionObserver.report(
-                io.github.rwpp.api.extension.LocalSelectionSnapshot(
-                    primaryExternalUnit = external,
-                    ownedUnitCount = ownedCount,
-                    ownedLeft = if (ownedCount > 0) left - 32f else 0f,
-                    ownedTop = if (ownedCount > 0) top - 32f else 0f,
-                    ownedRight = if (ownedCount > 0) right + 32f else 0f,
-                    ownedBottom = if (ownedCount > 0) bottom + 32f else 0f,
-                    primaryExternalUnitId = external?.id ?: 0L,
-                )
-            )
-        }
+        SelectionNotifications(extensionSurfaceKeys)
         val surfaceTemplates = remember(extensionSurfaceKeys) {
             extensionSurfaceKeys.associate { surfaceKey ->
                 val hudId = extensionSurfaceHudId(surfaceKey)
@@ -809,6 +781,46 @@ class GameScreen : Screen {
                 saveDialog = null
                 showPauseMenu = false
             })
+        }
+    }
+
+    // Keep selection reads out of GameContent's composition scope. The observer gate is live,
+    // so an extension installed during the match still receives the next selection change.
+    @Composable
+    private fun SelectionNotifications(extensionSurfaceKeys: Set<io.github.rwpp.api.extension.ExtensionSurfaceKey>) {
+        val selection = selectedUnits
+        if (!io.github.rwpp.api.extension.SelectionObserver.hasObservers) return
+        LaunchedEffect(selection, extensionSurfaceKeys) {
+            val viewer = GameEngine.getInstance()?.playerTeam
+            val viewerId = viewer?.teamId ?: -1
+            val external = selection.singleOrNull()?.takeIf {
+                !it.dead && viewer != null && it.team !== viewer &&
+                    it.team?.teamId?.let { id -> id >= 0 } == true && it.isVisibleToTeam(viewer)
+            }
+            var ownedCount = 0
+            var left = Float.MAX_VALUE
+            var top = Float.MAX_VALUE
+            var right = -Float.MAX_VALUE
+            var bottom = -Float.MAX_VALUE
+            for (unit in selection) {
+                if (unit.dead || unit.team?.teamId != viewerId) continue
+                ownedCount++
+                left = minOf(left, unit.x)
+                top = minOf(top, unit.y)
+                right = maxOf(right, unit.x)
+                bottom = maxOf(bottom, unit.y)
+            }
+            io.github.rwpp.api.extension.SelectionObserver.report(
+                io.github.rwpp.api.extension.LocalSelectionSnapshot(
+                    primaryExternalUnit = external,
+                    ownedUnitCount = ownedCount,
+                    ownedLeft = if (ownedCount > 0) left - 32f else 0f,
+                    ownedTop = if (ownedCount > 0) top - 32f else 0f,
+                    ownedRight = if (ownedCount > 0) right + 32f else 0f,
+                    ownedBottom = if (ownedCount > 0) bottom + 32f else 0f,
+                    primaryExternalUnitId = external?.id ?: 0L,
+                )
+            )
         }
     }
 

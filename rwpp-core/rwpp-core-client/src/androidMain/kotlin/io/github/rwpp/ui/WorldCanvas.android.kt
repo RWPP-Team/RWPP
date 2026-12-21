@@ -84,4 +84,5 @@ internal actual fun requestWorldPresentationFrame() = Unit
 internal actual class WorldRangeShaderBinding actual constructor() {
     actual fun register(density: Density, frame: () -> WorldVisuals): AutoCloseable = AutoCloseable {}
     actual fun drew(frame: WorldVisuals): Boolean = false
+    actual fun drewSimpleEffects(frame: WorldVisuals): Boolean = false
 }

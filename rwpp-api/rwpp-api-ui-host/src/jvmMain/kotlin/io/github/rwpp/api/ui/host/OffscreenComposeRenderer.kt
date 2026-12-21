@@ -67,6 +67,7 @@ class OffscreenComposeRenderer(
     private val renderScope = CoroutineScope(SupervisorJob() + renderDispatcher)
 
     private val directContext = DirectContext.makeGL()
+    private val hudRecorder = PictureRecorder()
 
     /** OpenGL framebuffer size in device pixels (Compose scene size is expressed in the same pixels). */
     var framebufferWidth: Int = 0
@@ -306,7 +307,21 @@ class OffscreenComposeRenderer(
         return needRender || scene.hasInvalidations() || shouldUpdate()
     }
 
-    /** Phase 2 (AWT EDT with borrowed GL context): resizes FBO if needed and draws dirty Skia UI. */
+    /** Record on the EDT. Slick consumes and closes this picture before the next HUD recording. */
+    @OptIn(InternalComposeUiApi::class)
+    fun recordPreparedHud(): Picture? {
+        // A resize changes both the GL target and scene layout. Keep those together on the EDT.
+        if (getDisplayWidth() != framebufferWidth || getDisplayHeight() != framebufferHeight) return null
+        needRender = false
+        val recording = hudRecorder.beginRecording(Rect.makeWH(framebufferWidth.toFloat(), framebufferHeight.toFloat()))
+        scene.draw(recording.asComposeCanvas())
+        return hudRecorder.finishRecordingAsPicture()
+    }
+
+    /** Replay on the context owner, without transferring the window context twice per HUD frame. */
+    fun drawRecordedHud(picture: Picture) = drawToTexture { surface.canvas.drawPicture(picture) }
+
+    /** Menus, loading progress and resizing run on the EDT with the borrowed GL context. */
     @OptIn(InternalComposeUiApi::class)
     fun drawPreparedFrame() {
         val width = getDisplayWidth()
@@ -316,7 +331,13 @@ class OffscreenComposeRenderer(
             scene.measureAndLayout()
         }
         needRender = false
+        drawToTexture {
+            scene.size = IntSize(framebufferWidth, framebufferHeight)
+            scene.draw(canvas)
+        }
+    }
 
+    private inline fun drawToTexture(draw: () -> Unit) {
         withWindowFixedFunctionGlState(hasOpenGL33) {
             GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, fboId)
             GL11.glViewport(0, 0, framebufferWidth, framebufferHeight)
@@ -336,8 +357,7 @@ class OffscreenComposeRenderer(
             directContext.resetGLAll()
             surface.canvas.clear(Color.TRANSPARENT)
 
-            scene.size = IntSize(framebufferWidth, framebufferHeight)
-            scene.draw(canvas)
+            draw()
 
             directContext.flush()
         }
@@ -498,6 +518,7 @@ class OffscreenComposeRenderer(
         scene.close()
         frameRecomposer.close()
         renderScope.cancel()
+        hudRecorder.close()
         cleanupOpenGLResources()
         directContext.close()
         SwingUtilities.invokeLater {
@@ -529,18 +550,29 @@ class OffscreenComposeRenderer(
 
     @OptIn(InternalComposeUiApi::class)
     override fun mousePressed(button: Int, x: Int, y: Int) {
-        SwingUtilities.invokeLater {
-            imeDialog.resetFocus()
-        }
+        mousePressedConsumed(button, x, y)
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    internal fun mousePressedConsumed(button: Int, x: Int, y: Int): Boolean {
+        if (imeDialog.inputMethodsEnabled) SwingUtilities.invokeLater { imeDialog.resetFocus() }
         val result = sendPointerEvent(PointerEventType.Press, x.toFloat(), y.toFloat(), slickButton = button)
-        if (result.anyChangeConsumed || menuOwnsInput()) _input.consumeEvent()
+        val consumed = result.anyChangeConsumed || menuOwnsInput()
+        if (consumed) _input.consumeEvent()
+        return consumed
     }
 
     @OptIn(InternalComposeUiApi::class)
     override fun mouseReleased(button: Int, x: Int, y: Int) {
-        sendPointerEvent(PointerEventType.Release, x.toFloat(), y.toFloat(), slickButton = button)
+        mouseReleasedConsumed(button, x, y)
+    }
+
+    @OptIn(InternalComposeUiApi::class)
+    internal fun mouseReleasedConsumed(button: Int, x: Int, y: Int): Boolean {
+        val result = sendPointerEvent(PointerEventType.Release, x.toFloat(), y.toFloat(), slickButton = button)
         // Selection can reveal a consuming HUD between native press and release.
         // Always forward button-up so the native listener cannot retain a held button.
+        return result.anyChangeConsumed
     }
 
     @OptIn(InternalComposeUiApi::class)
@@ -608,7 +640,7 @@ class OffscreenComposeRenderer(
         )
         // Compose's invalidateDraw/invalidateLayout already marks needRender when hover/scroll state
         // changes; avoid forcing a full-screen FBO repaint on unconsumed world mouse moves/zooms.
-        if (type == PointerEventType.Press || type == PointerEventType.Release || result.anyChangeConsumed) {
+        if (result.anyChangeConsumed || ((type == PointerEventType.Press || type == PointerEventType.Release) && menuOwnsInput())) {
             needRender = true
         }
         return result
@@ -642,6 +674,10 @@ class OffscreenComposeRenderer(
 
     /** Pause menu or HUD edit mode is open over gameplay, with no other screen or chat on top. */
     private fun gameOverlayOwnsEscape(): Boolean = bridge.isBackKeyRoutable()
+
+    internal fun canContinueWorldDrag(): Boolean = !bridge.hasExternalMouseCapture() && inGameWorld()
+
+    internal fun inGameWorld(): Boolean = bridge.isGameplayActive() && !bridge.blocksGameWorldInput()
 
     private fun menuOwnsInput(): Boolean = bridge.blocksGameWorldInput()
 

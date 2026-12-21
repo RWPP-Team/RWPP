@@ -74,6 +74,14 @@ object SkiaNativeTextures {
         }
     }
 
+    /** Release decoded images for mod assets before native mod textures are replaced. */
+    fun clearForModReload() {
+        cache.values.forEach { entry -> runCatching { entry.image.close() } }
+        cache.clear()
+        colorSources.clear()
+        eagerColorSources.clear()
+    }
+
     private val path = JavaBitmap::class.java.getDeclaredField("filepath").apply { isAccessible = true }
     private val buffer = JavaBitmap::class.java.getDeclaredField("imageByteBuffer").apply { isAccessible = true }
     private val slickImageData = JavaBitmap::class.java.getDeclaredField("slickImageData").apply { isAccessible = true }

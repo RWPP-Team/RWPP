@@ -128,33 +128,38 @@ object ActionImages {
         null
     }
 
-    fun renderPending(render: (HudIconRequest) -> ImageBitmap = ::renderNativeHudIcon) {
+    fun renderPending() = renderNextHudIcons()
+
+    internal fun takeRequest(): Pair<HudIconRequest, Long>? = synchronized(lock) {
+        val queue = visiblePending.ifEmpty { pending }
+        val key = queue.keys.firstOrNull() ?: return null
+        inFlight.add(key)
+        queue.remove(key)!! to generation
+    }
+
+    internal fun publish(key: HudIconKey, requestGeneration: Long, image: ImageBitmap?) = synchronized(lock) {
+        if (requestGeneration != generation) return@synchronized
+        // Publication follows drawing, flushing and copying. Do not retry failed recipes every frame.
+        inFlight.remove(key)
+        images[key] = image
+        val cacheCap = maxCachedImages
+        while (images.size > cacheCap) images.remove(images.keys.first())
+    }
+
+    internal fun failed(key: HudIconKey, requestGeneration: Long, failure: Exception) {
+        io.github.rwpp.api.logging.logger().warn("Native HUD image failed: $key", failure)
+        publish(key, requestGeneration, null)
+    }
+
+    fun renderPending(render: (HudIconRequest) -> ImageBitmap) {
         val started = System.nanoTime()
         repeat(4) {
             if (it > 0 && System.nanoTime() - started >= 2_000_000L) return
-            val (request, requestGeneration) = synchronized(lock) {
-                val queue = visiblePending.ifEmpty { pending }
-                val key = queue.keys.firstOrNull() ?: return
-                inFlight.add(key)
-                queue.remove(key)!! to generation
-            }
-            val image = try {
-                // Transparent pixels are valid native output (for example modularSpider_emptySlot).
-                render(request)
+            val (request, requestGeneration) = takeRequest() ?: return
+            try {
+                publish(request.key, requestGeneration, render(request))
             } catch (failure: Exception) {
-                io.github.rwpp.api.logging.logger().warn(
-                    "Native HUD image failed: ${request.key.actionId} (${request.key})", failure
-                )
-                null
-            }
-            synchronized(lock) {
-                if (requestGeneration != generation) return@synchronized
-                // Publication follows drawing, flushing and copying. Failure is terminal for these
-                // inputs, never a timer/frame retry. Native version changes produce a new recipe.
-                inFlight.remove(request.key)
-                images[request.key] = image
-                val cacheCap = maxCachedImages
-                while (images.size > cacheCap) images.remove(images.keys.first())
+                failed(request.key, requestGeneration, failure)
             }
         }
     }

@@ -9,6 +9,7 @@ package io.github.rwpp.api.ui.host
 
 import io.github.rwpp.api.ui.host.OffscreenComposeRenderer
 import org.lwjgl.opengl.Display
+import org.newdawn.slick.Input
 import org.newdawn.slick.InputListener
 import java.lang.reflect.InvocationTargetException
 import java.util.concurrent.CountDownLatch
@@ -146,22 +147,40 @@ class SlickAwtComposeInputListener(
     private val bridge: SlickAwtGlContextBridge,
     private val onRequestFrame: () -> Unit = {},
 ) : InputListener by renderer {
+    private var buttonsDown = 0
+    private var nativeWorldDrag = false
+
     override fun mouseMoved(oldx: Int, oldy: Int, newx: Int, newy: Int) = bridge.callOnAwt {
         renderer.mouseMoved(oldx, oldy, newx, newy)
     }
 
-    override fun mouseDragged(oldx: Int, oldy: Int, newx: Int, newy: Int) = bridge.callOnAwt {
-        if (renderer.mouseDraggedConsumed(oldx, oldy, newx, newy)) onRequestFrame()
+    override fun mouseDragged(oldx: Int, oldy: Int, newx: Int, newy: Int) {
+        // The press was hit-tested on the EDT. Slick delivers world movement directly to the
+        // native listener, including when the selection reveals new HUD controls mid-gesture.
+        if (nativeWorldDrag && renderer.canContinueWorldDrag()) return
+        nativeWorldDrag = false
+        bridge.callOnAwt {
+            if (renderer.mouseDraggedConsumed(oldx, oldy, newx, newy)) onRequestFrame()
+        }
     }
 
-    override fun mousePressed(button: Int, x: Int, y: Int) = bridge.call {
-        renderer.mousePressed(button, x, y)
-        onRequestFrame()
+    override fun mousePressed(button: Int, x: Int, y: Int) {
+        val world = renderer.inGameWorld()
+        buttonsDown = buttonsDown or (1 shl button)
+        val consumed = if (world) bridge.callOnAwt { renderer.mousePressedConsumed(button, x, y) }
+            else bridge.call { renderer.mousePressedConsumed(button, x, y) }
+        nativeWorldDrag = world && !consumed && buttonsDown == (1 shl button) &&
+                (button == Input.MOUSE_LEFT_BUTTON || button == Input.MOUSE_RIGHT_BUTTON)
+        if (!world || consumed) onRequestFrame()
     }
 
-    override fun mouseReleased(button: Int, x: Int, y: Int) = bridge.call {
-        renderer.mouseReleased(button, x, y)
-        onRequestFrame()
+    override fun mouseReleased(button: Int, x: Int, y: Int) {
+        buttonsDown = buttonsDown and (1 shl button).inv()
+        nativeWorldDrag = false
+        val world = renderer.inGameWorld()
+        val consumed = if (world) bridge.callOnAwt { renderer.mouseReleasedConsumed(button, x, y) }
+            else bridge.call { renderer.mouseReleasedConsumed(button, x, y) }
+        if (!world || consumed) onRequestFrame()
     }
 
     override fun mouseWheelMoved(change: Int) = bridge.callOnAwt {

@@ -8,8 +8,7 @@
 package io.github.rwpp.mixin.camera
 
 import com.corrodinggames.rts.gameFramework.GameEngine
-import io.github.rwpp.appKoin
-import io.github.rwpp.config.Settings
+import io.github.rwpp.logic.GameVisualSettings
 import io.github.rwpp.game.camera.clampOverscrollCamera
 import io.github.rwpp.game.camera.clampConnectedMapCamera
 import io.github.rwpp.game.camera.roomMapEdges
@@ -27,7 +26,7 @@ object CameraOverscrollMixin {
             callback.cancel()
             return
         }
-        val settings = runCatching { appKoin.get<Settings>() }.getOrNull() ?: return
+        val settings = GameVisualSettings.get() ?: return
         if (!settings.allowCameraOverscroll || engine.map == null) return
         clampOverscrollCamera(engine, settings.cameraOverscrollPixels)
         callback.cancel()

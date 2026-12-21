@@ -8,6 +8,10 @@
 package io.github.rwpp.game
 
 import com.corrodinggames.rts.gameFramework.GameEngine
+import com.corrodinggames.rts.game.units.custom.CustomUnitMetadataLoader
+import com.corrodinggames.rts.gameFramework.mod.Mod
+import com.corrodinggames.rts.gameFramework.render.BitmapOrTexture
+import com.corrodinggames.rts.gameFramework.sound.SoundHandle
 import com.corrodinggames.rts.java.JavaCanvas
 import io.github.rwpp.api.coroutines.GameMainDispatcher
 import io.github.rwpp.ui.DesktopComposeRuntime
@@ -41,7 +45,36 @@ internal fun <T> withSlickTextureUploadState(block: () -> T): T {
 }
 
 internal actual fun reloadNativeMods(engine: GameEngine) = withNativeModReloadGraphics(engine) {
-    engine.modManager.reloadModData()
+    // Release RWPP references to textures owned by the current mod table before the native
+    // loader invalidates and rebuilds its caches.
+    io.github.rwpp.graphics.releaseNativeHudTarget()
+    io.github.rwpp.graphics.UnitAppearanceRenderBridge.clearForModReload()
+    io.github.rwpp.graphics.SkiaNativeTextures.clearForModReload()
+    io.github.rwpp.graphics.NativeWorldPresentation.clearForModReload()
+    try {
+        engine.modManager.reloadModData()
+    } finally {
+        sweepUnreferencedModAssets()
+    }
+}
+
+/** Native reload marks assets used by the rebuilt unit table but leaves stale cache entries behind. */
+private fun sweepUnreferencedModAssets() {
+    val images = CustomUnitMetadataLoader.imageCache.entries.iterator()
+    while (images.hasNext()) {
+        val entry = images.next() as Map.Entry<*, *>
+        val texture = entry.value as? BitmapOrTexture
+        if (texture == null || !texture.PENDING_boolean_v || texture.isErrorImage) {
+            images.remove()
+            if (texture != null && !texture.isErrorImage) runCatching { texture.disposeBitmap() }
+        }
+    }
+
+    val sounds = CustomUnitMetadataLoader.soundCache.entries.iterator()
+    while (sounds.hasNext()) {
+        val sound = (sounds.next() as Map.Entry<*, *>).value as? SoundHandle
+        if (sound == null || !sound.g) sounds.remove()
+    }
 }
 
 private fun withNativeModReloadGraphics(engine: GameEngine, reload: () -> Unit) {

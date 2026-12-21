@@ -13,8 +13,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.unit.dp
 import com.corrodinggames.rts.game.units.EditorUnit
 import com.corrodinggames.rts.gameFramework.GameEngine
-import io.github.rwpp.game.sandbox.SandboxUnitDataSnapshot
-import io.github.rwpp.game.sandbox.requestSandboxUnitDataSnapshot
+import io.github.rwpp.game.sandbox.SandboxSelectionSummary
+import io.github.rwpp.game.sandbox.sandboxSelectionSummary
 import io.github.rwpp.game.sandbox.sandboxNativeEditorActionsAllowed
 import io.github.rwpp.game.sandbox.sandboxUnitDataUiAllowed
 import com.corrodinggames.rts.game.units.Unit as GameUnit
@@ -27,7 +27,7 @@ import com.corrodinggames.rts.game.units.Unit as GameUnit
 @Composable
 internal fun GameScreen.SandboxEditorHud() {
     val source = remember { SandboxEditorSnapshotSource() }
-    var snapshot by remember { mutableStateOf<SandboxUnitDataSnapshot?>(null) }
+    var snapshot by remember { mutableStateOf<SandboxSelectionSummary?>(null) }
     OnGameUpdate {
         val next = source.update(GameEngine.getInstance(), selectedUnits)
         if (next !== snapshot) snapshot = next
@@ -42,57 +42,27 @@ internal fun GameScreen.SandboxEditorHud() {
     }
 }
 
-/**
- * Mirrors the sampling the command console used to run: throttled, cancelled on selection change,
- * and only active for editable units in a local sandbox. The snapshot stays a plain field because
- * update and callback both run on the game thread; the HUD publishes it as Compose state.
- */
+/** OnGameUpdate already holds gameUpdateLock. Sample the live selection there, without
+ * queuing work that might resolve every ID again after the selection has changed. */
 private class SandboxEditorSnapshotSource {
-    private var selectionIds: List<Long> = emptyList()
-    private var generation = 0
-    private var lastSampleAt = Long.MIN_VALUE
-    private var pending = false
-    private var snapshot: SandboxUnitDataSnapshot? = null
+    private var previousSelection: List<GameUnit>? = null
+    private var lastSampleAt = 0L
+    private var summary: SandboxSelectionSummary? = null
 
-    fun update(engine: GameEngine, selection: List<GameUnit>): SandboxUnitDataSnapshot? {
-        val editable = selection.isNotEmpty() &&
-                selection.none { it is EditorUnit }
-        if (!editable || !sandboxUnitDataUiAllowed(engine)) {
-            reset()
+    fun update(engine: GameEngine, selection: List<GameUnit>): SandboxSelectionSummary? {
+        if (selection.isEmpty() || !sandboxUnitDataUiAllowed(engine)) {
+            previousSelection = null
+            summary = null
             return null
         }
-        val ids = selection.map { it.id }.distinct()
-        if (ids != selectionIds) {
-            selectionIds = ids
-            generation++
-            pending = false
-            snapshot = null
-        }
+        // GameScreen publishes a new list only when membership or order changes.
         val now = System.nanoTime()
-        if (!pending && (snapshot == null || now - lastSampleAt >= SAMPLE_INTERVAL_NANOS)) {
+        if (selection !== previousSelection || now - lastSampleAt >= 200_000_000L) {
+            previousSelection = selection
             lastSampleAt = now
-            pending = true
-            val requestGeneration = generation
-            val requestIds = selectionIds
-            requestSandboxUnitDataSnapshot(requestIds) { next ->
-                if (requestGeneration == generation && requestIds == selectionIds) {
-                    pending = false
-                    if (snapshot != next) snapshot = next
-                }
-            }
+            val next = sandboxSelectionSummary(selection)
+            if (next != summary) summary = next
         }
-        return snapshot
-    }
-
-    private fun reset() {
-        if (selectionIds.isNotEmpty()) generation++
-        selectionIds = emptyList()
-        lastSampleAt = Long.MIN_VALUE
-        pending = false
-        snapshot = null
-    }
-
-    private companion object {
-        const val SAMPLE_INTERVAL_NANOS = 200_000_000L
+        return summary
     }
 }

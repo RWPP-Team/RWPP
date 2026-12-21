@@ -106,15 +106,15 @@ interface ConnectedMapDragAccess {
 @AsmMixin("com/corrodinggames/rts/gameFramework/gui/BattleInterface")
 @AddInterface(interfaces = ["io/github/rwpp/mixin/camera/ConnectedMapDragAccess"])
 object ConnectedMapDragSelectionMixin : ConnectedMapDragAccess {
-    private val dragPeriods = ThreadLocal<ConnectedMapPeriods>()
+    // BattleInterface scans on the game thread. Its private containment test is only called
+    // after it converts the screen box to world coordinates, including on release.
+    private var dragPeriods = ConnectedMapPeriods.Closed
 
-    @AsmInject(method = "handleDragSelection(F)V", target = InjectionPoint.HEAD, require = 1)
-    fun beginDrag(callback: CallbackInfo) {
-        dragPeriods.set(GameEngine.getInstance()?.let(::connectedMapPeriods)?.takeIf(ConnectedMapPeriods::active))
+    @Redirect(method = "handleDragSelection(F)V", target = "android.graphics.RectF.offset(FF)V", require = 1)
+    fun offsetSelection(rect: RectF, dx: Float, dy: Float) {
+        rect.offset(dx, dy)
+        dragPeriods = connectedMapPeriods(GameEngine.getInstance())
     }
-
-    @AsmInject(method = "handleDragSelection(F)V", target = InjectionPoint.RETURN, require = 1)
-    fun endDrag(callback: CallbackInfo) = dragPeriods.remove()
 
     @Accessor("dragSelectionRect")
     override fun selectionDragRect(): RectF = error("Replaced by ASM-Framework")
@@ -125,7 +125,7 @@ object ConnectedMapDragSelectionMixin : ConnectedMapDragAccess {
     )
     fun containsUnit(rect: RectF, x: Float, y: Float): Boolean {
         if (rect.contains(x, y)) return true
-        val periods = dragPeriods.get() ?: return false
-        return periods.contains(rect.left, rect.top, rect.right, rect.bottom, x, y)
+        val periods = dragPeriods
+        return periods.active && periods.contains(rect.left, rect.top, rect.right, rect.bottom, x, y)
     }
 }

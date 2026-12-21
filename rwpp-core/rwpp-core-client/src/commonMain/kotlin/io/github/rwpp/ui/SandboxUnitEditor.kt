@@ -31,17 +31,14 @@ import io.github.rwpp.api.ui.aero.*
 import kotlinx.coroutines.Dispatchers
 
 @Composable
-internal fun SandboxUnitEditorControls(snapshot: SandboxUnitDataSnapshot, onModalOpen: (Boolean) -> Unit) {
+internal fun SandboxUnitEditorControls(snapshot: SandboxSelectionSummary, onModalOpen: (Boolean) -> Unit) {
     var showUnitData by remember(snapshot.selectionIds) { mutableStateOf(false) }
     var explicitSampleVersion by remember(snapshot.selectionIds) { mutableIntStateOf(0) }
-    var displayedSnapshot by remember(snapshot.selectionIds) { mutableStateOf(snapshot) }
+    var details by remember(snapshot.selectionIds) { mutableStateOf<SandboxUnitDataSnapshot?>(null) }
     val currentSelectionIds = rememberUpdatedState(snapshot.selectionIds)
-    LaunchedEffect(snapshot) {
-        if (sandboxSnapshotMatchesSelection(snapshot, displayedSnapshot.selectionIds)) displayedSnapshot = snapshot
-    }
-    val selectionIds = displayedSnapshot.selectionIds
-    val owners = displayedSnapshot.teams
-    val ownerIndex = displayedSnapshot.ownerId?.let { id -> owners.indexOfFirst { it.id == id } } ?: -1
+    val selectionIds = snapshot.selectionIds
+    val owners = snapshot.teams
+    val ownerIndex = snapshot.ownerId?.let { id -> owners.indexOfFirst { it.id == id } } ?: -1
     var showAttachments by remember(selectionIds) { mutableStateOf(false) }
     val modalOpen = showUnitData || showAttachments
     DisposableEffect(modalOpen) {
@@ -50,31 +47,21 @@ internal fun SandboxUnitEditorControls(snapshot: SandboxUnitDataSnapshot, onModa
     }
     var attachmentOptions by remember(selectionIds) { mutableStateOf<SandboxAttachmentOptionsSnapshot?>(null) }
     val refreshAttachmentOptions = {
-        val hostIds = displayedSnapshot.attachmentHostIds
+        val hostIds = snapshot.attachmentHostIds
         requestSandboxAttachmentOptions(hostIds, Dispatchers.Main) { refreshed ->
-            if (sandboxSnapshotMatchesSelection(displayedSnapshot, currentSelectionIds.value)) {
+            if (selectionIds == currentSelectionIds.value) {
                 attachmentOptions = refreshed
             }
         }
     }
-    val refreshSnapshot = {
+    fun requestDetails(open: Boolean) {
         requestSandboxUnitDataSnapshot(selectionIds, Dispatchers.Main) { refreshed ->
             if (refreshed != null && sandboxSnapshotMatchesSelection(refreshed, selectionIds) &&
                 sandboxSnapshotMatchesSelection(refreshed, currentSelectionIds.value)
             ) {
-                displayedSnapshot = refreshed
+                details = refreshed
                 explicitSampleVersion++
-            }
-        }
-    }
-    val refreshAndOpen = {
-        requestSandboxUnitDataSnapshot(selectionIds, Dispatchers.Main) { refreshed ->
-            if (refreshed != null && sandboxSnapshotMatchesSelection(refreshed, selectionIds) &&
-                sandboxSnapshotMatchesSelection(refreshed, currentSelectionIds.value)
-            ) {
-                displayedSnapshot = refreshed
-                explicitSampleVersion++
-                showUnitData = true
+                if (open) showUnitData = true
             }
         }
     }
@@ -95,17 +82,17 @@ internal fun SandboxUnitEditorControls(snapshot: SandboxUnitDataSnapshot, onModa
             AeroDropdownMenu(
                 label = readI18n("rwpp.sandbox.editor.allianceGroup"),
                 items = (0..4).map(Int::toString),
-                selectedIndex = displayedSnapshot.allianceGroup,
+                selectedIndex = snapshot.allianceGroup,
                 onItemSelected = { submitSandboxAllianceChange(selectionIds, it) },
                 modifier = Modifier.weight(1f),
             )
             AeroButton(
                 readI18n("rwpp.sandbox.editor.unitData"),
-                onClick = refreshAndOpen,
+                onClick = { requestDetails(open = true) },
                 modifier = Modifier.weight(1f),
             )
         }
-        if (sandboxAttachmentActionAvailable(displayedSnapshot)) {
+        if (snapshot.attachmentHostIds.isNotEmpty()) {
             AeroButton(
                 text = readI18n("rwpp.sandbox.editor.manageAttachments"),
                 onClick = {
@@ -127,17 +114,19 @@ internal fun SandboxUnitEditorControls(snapshot: SandboxUnitDataSnapshot, onModa
         onDismiss = { showAttachments = false },
     )
 
-    SandboxUnitDataDialog(
-        visible = showUnitData,
-        snapshot = displayedSnapshot,
-        onDismiss = { showUnitData = false },
-        onRefresh = refreshSnapshot,
-        sampleVersion = explicitSampleVersion,
-        onApply = { targetUnitIds, edits ->
-            submitSandboxUnitData(targetUnitIds, edits.first, edits.second)
-            showUnitData = false
-        },
-    )
+    details?.let { sample ->
+        SandboxUnitDataDialog(
+            visible = showUnitData,
+            snapshot = sample,
+            onDismiss = { showUnitData = false },
+            onRefresh = { requestDetails(open = false) },
+            sampleVersion = explicitSampleVersion,
+            onApply = { targetUnitIds, edits ->
+                submitSandboxUnitData(targetUnitIds, edits.first, edits.second)
+                showUnitData = false
+            },
+        )
+    }
 }
 
 @Composable

@@ -129,12 +129,14 @@ class HudActionImagesTest {
         val image = hudImageFromPixels(intArrayOf(0xff3080c0.toInt()), 1, 1)
         fun numbered(index: Int) = recipe.copy(key = recipe.key.copy(actionId = "action-$index"))
         // Fill the bounded cache, then touch its oldest member and add another entry.
-        for (index in 0 until 512) {
+        // The native test engine may report the mobile profile until desktop boot completes.
+        val capacity = if (com.corrodinggames.rts.gameFramework.GameEngine.isDesktopVersion()) 256 else 96
+        for (index in 0 until capacity) {
             ActionImages.request(numbered(index))
             if (index % 4 == 3) ActionImages.renderPending { image }
         }
         assertSame(image, ActionImages.request(numbered(0)))
-        ActionImages.request(numbered(512)); ActionImages.renderPending { image }
+        ActionImages.request(numbered(capacity)); ActionImages.renderPending { image }
         assertSame(image, ActionImages.request(numbered(0)), "Visible use updates recency")
         assertNull(ActionImages.request(numbered(1)), "Least recently used item is evicted")
         ActionImages.clear()

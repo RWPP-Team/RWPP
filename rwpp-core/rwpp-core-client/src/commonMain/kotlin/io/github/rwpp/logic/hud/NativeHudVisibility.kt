@@ -31,8 +31,7 @@ internal object NativeHudVisibility {
     @Volatile
     var aeroRallyPoints = false
 
-    fun update() {
-        val settings = appKoin.get<Settings>()
+    fun update(settings: Settings = appKoin.get()) {
         hidden = settings.hideOriginalHud
         aeroSelection = settings.aeroSelection
         aeroBars = settings.aeroSelection

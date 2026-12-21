@@ -11,10 +11,8 @@ package io.github.rwpp.mixin.hud
 
 import com.corrodinggames.rts.game.units.BaseUnit
 import com.corrodinggames.rts.game.units.OrderableUnit
-import io.github.rwpp.appKoin
-import io.github.rwpp.config.Settings
+import io.github.rwpp.logic.GameVisualSettings
 import io.github.rwpp.logic.selection.SmartSelectionBuilderTypeRules
-import io.github.rwpp.logic.selection.countsAsCombatForSmartSelection
 import kim.der.relaycn.asm.api.annotation.*
 
 /**
@@ -24,49 +22,39 @@ import kim.der.relaycn.asm.api.annotation.*
 @AsmMixin("com/corrodinggames/rts/gameFramework/gui/BattleInterface")
 object NativeSmartSelectionBuilderTypesMixin {
     private const val ORDERABLE_CAN_ATTACK =
-        "com/corrodinggames/rts/game/units/OrderableUnit.canAttack()Z"
+        "com.corrodinggames.rts.game.units.OrderableUnit.canAttack()Z"
     private const val BASE_IS_BUILDER =
-        "com/corrodinggames/rts/game/units/BaseUnit.isBuilder()Z"
+        "com.corrodinggames.rts.game.units.BaseUnit.isBuilder()Z"
     private const val BASE_CAN_ATTACK =
-        "com/corrodinggames/rts/game/units/BaseUnit.canAttack()Z"
+        "com.corrodinggames.rts.game.units.BaseUnit.canAttack()Z"
 
     /** Native short-circuiting reaches this call only after canAttackIndependently() is true. */
-    @WrapOperation(
+    @Redirect(
         method = "handleDragSelection(F)V",
-        ordinal = 0,
-        at = At(InjectionPoint.INVOKE, target = ORDERABLE_CAN_ATTACK),
+        target = ORDERABLE_CAN_ATTACK,
         require = 1,
     )
     fun configuredBuilderDoesNotStartCombatMode(
         unit: OrderableUnit,
-        original: Operation<Boolean>,
-    ): Boolean = countsAsCombatForSmartSelection(
-        canAttackIndependently = true,
-        canAttack = original.call(unit),
-        isConfiguredExtraBuilder = SmartSelectionExtraTypes.contains(unit),
-    )
+    ): Boolean = unit.canAttack() && !SmartSelectionExtraTypes.contains(unit)
 
-    @WrapOperation(
+    @Redirect(
         method = "handleDragSelection(F)V",
-        ordinal = 0,
-        at = At(InjectionPoint.INVOKE, target = BASE_IS_BUILDER),
+        target = BASE_IS_BUILDER,
         require = 1,
     )
     fun configuredTypeIsBuilderForMixedSelection(
         unit: BaseUnit,
-        original: Operation<Boolean>,
-    ): Boolean = original.call(unit) || SmartSelectionExtraTypes.contains(unit)
+    ): Boolean = unit.isBuilder || SmartSelectionExtraTypes.contains(unit)
 
-    @WrapOperation(
+    @Redirect(
         method = "handleDragSelection(F)V",
-        ordinal = 0,
-        at = At(InjectionPoint.INVOKE, target = BASE_CAN_ATTACK),
+        target = BASE_CAN_ATTACK,
         require = 1,
     )
     fun configuredTypeIsNonCombatBuilderForMixedSelection(
         unit: BaseUnit,
-        original: Operation<Boolean>,
-    ): Boolean = original.call(unit) && !SmartSelectionExtraTypes.contains(unit)
+    ): Boolean = unit.canAttack() && !SmartSelectionExtraTypes.contains(unit)
 }
 
 private object SmartSelectionExtraTypes {
@@ -74,13 +62,14 @@ private object SmartSelectionExtraTypes {
     private var cachedRules = SmartSelectionBuilderTypeRules.fromConfig("")
 
     fun contains(unit: BaseUnit): Boolean {
-        val settings = runCatching { appKoin.get<Settings>() }.getOrNull() ?: return false
+        val settings = GameVisualSettings.get() ?: return false
         val currentText = settings.smartSelectionExtraBuilders
         if (currentText != cachedText) {
             cachedText = currentText
             cachedRules = SmartSelectionBuilderTypeRules.fromConfig(currentText)
         }
-        val internalName = runCatching { unit.unitTypeInterface?.internalName }.getOrNull().orEmpty()
-        return internalName.isNotBlank() && cachedRules.contains(internalName)
+        if (cachedRules.unitTypeIds.isEmpty()) return false
+        val internalName = unit.unitTypeInterface?.internalName ?: return false
+        return cachedRules.contains(internalName)
     }
 }

@@ -212,6 +212,40 @@ class SandboxUnitEditorTest {
     }
 
     @Test
+    fun sandboxSelectionDoesNotEnumerateModDefinitionsUntilEditingResources() {
+        val team = (unsafe.allocateInstance(Player::class.java) as Player).apply { teamId = 1; allyTeam = 2 }
+        val local = CustomResource.getOrCreate("l_rwpp_selection_probe", false, false)
+        val selected = customUnit(91L, DynamicMetadata(true)).apply {
+            this.team = team
+            meta = customMetadata(ResourceReference(false).apply { key = "rwpp_selection_probe"; resource = local })
+        }
+        setUnitResources(selected, StoredResources())
+        val original = CustomUnitMetadata.activeCustomUnits
+        var reads = 0
+        val registry = object : ArrayList<CustomUnitMetadata>() {
+            override fun toArray(): Array<Any?> {
+                reads++
+                return super.toArray()
+            }
+        }
+        registry.add(selected.meta)
+        try {
+            CustomUnitMetadata.activeCustomUnits = registry
+            val summary = assertNotNull(sandboxSelectionSummary(listOf(selected)))
+            assertEquals(listOf(91L), summary.selectionIds)
+            assertEquals(1, summary.ownerId)
+            assertEquals(2, summary.allianceGroup)
+            assertTrue(summary.attachmentHostIds.isEmpty())
+            assertEquals(0, reads)
+            val target = sandboxUnitEditTargets(listOf(selected)).single()
+            assertEquals(listOf("l_rwpp_selection_probe"), target.resources.map { it.internalName })
+            assertEquals(1, reads)
+        } finally {
+            CustomUnitMetadata.activeCustomUnits = original
+        }
+    }
+
+    @Test
     fun attachedUnitsAreIndividuallySelectableAndCyclesOrInvalidObjectsAreIgnored() {
         val root = customUnit(id = 11L, metadata = DynamicMetadata(true))
         val child = customUnit(id = 12L, metadata = DynamicMetadata(true)).apply { ammo = 5 }

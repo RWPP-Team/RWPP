@@ -43,20 +43,16 @@ object UnitAppearanceTeamColorSourceMixin {
 
 @AsmMixin("com/corrodinggames/rts/game/RWGameEngine")
 object UnitAppearanceSelectionDrawScopeMixin {
-    @WrapOperation(
+    @Redirect(
         method = "drawGame(Lcom/corrodinggames/rts/gameFramework/render/CanvasLike;F)V",
-        at = At(
-            InjectionPoint.INVOKE,
-            target = "com/corrodinggames/rts/gameFramework/GameObject.drawSelection(F)V",
-        ),
+        target = "com.corrodinggames.rts.gameFramework.GameObject.drawSelection(F)V",
         require = 1,
     )
     fun selectionDrawScope(
         gameObject: GameObject,
         deltaTime: Float,
-        original: Operation<kotlin.Unit>,
     ) {
-        val unit = gameObject as? Unit ?: return original.call(gameObject, deltaTime)
+        val unit = gameObject as? Unit ?: return gameObject.drawSelection(deltaTime)
         val engine = GameEngine.getInstance()
         // A live observer watches another player's units. Native compares against playerTeam,
         // which the observer draw already replaced, so it would pick the friendly colour. The
@@ -66,10 +62,10 @@ object UnitAppearanceSelectionDrawScopeMixin {
         if (neutralize) engine.playerTeam = Team.grayTeam
         try {
             if (GameVisualSettings.get()?.unitAppearanceSelectionRingsEnabled != true) {
-                return original.call(gameObject, deltaTime)
+                return gameObject.drawSelection(deltaTime)
             }
             UnitAppearanceRenderBridge.withUnit(unit, selection = true) {
-                original.call(gameObject, deltaTime)
+                gameObject.drawSelection(deltaTime)
             }
         } finally {
             if (neutralize) engine.playerTeam = previous

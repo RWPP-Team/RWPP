@@ -382,6 +382,7 @@ internal object BuildingPlanningController {
 
     /** Called by the game-frame hook on GameMainDispatcher. */
     fun onGameUpdate(blocked: Boolean) {
+        if (this.blocked && blocked) return
         this.blocked = blocked
         if (blocked) {
             if (gesture != null || mode == BuildingPlanningMode.RECLAIM_AREA) {
@@ -436,14 +437,17 @@ internal object BuildingPlanningController {
         // clear it, otherwise an interrupted box keeps the planner out of the input path.
         if (awaitPointerRelease && !isSelectionPointerDown(engine)) awaitPointerRelease = false
 
-        if (mode == BuildingPlanningMode.OFF || mode == BuildingPlanningMode.READY) {
+        // Blueprint and reclaim activation resolve their own live group in ensureBuilderGroup.
+        // A disabled planner has no consumer for builder scans or per-frame snapshots.
+        if (mode == BuildingPlanningMode.OFF) return
+        if (mode == BuildingPlanningMode.READY) {
             val revision = engine.interfaceEngine.selectionChangeCounter
             val now = System.nanoTime()
             if (builderSelectionRevision != revision || now >= nextBuilderSelectionSample) {
                 builderIds = selectedBuildCapableUnits(engine).map { it.id }
                 builderSelectionRevision = revision
                 nextBuilderSelectionSample = now + 83_333_333L
-            }
+            } else return
         } else {
             builderSelectionRevision = null
             builderIds = resolveBuilders(engine, builderIds).map { it.id }
@@ -461,7 +465,7 @@ internal object BuildingPlanningController {
 
     /** Called only from the native BattleInterface drag-selection render/input method. */
     internal fun handleNativeDragSelection(): Boolean {
-        if (blocked) return false
+        if (!ownsIndependentPlanningInput()) return false
         val engine = runCatching { GameEngine.getInstance() }.getOrNull() ?: return false
         val interfaceAccess = engine.interfaceEngine as? NativeInterfaceAccess ?: return false
 
@@ -1014,11 +1018,8 @@ internal object BuildingPlanningController {
     }
 
     internal fun ownsIndependentPlanningInput(): Boolean = !blocked &&
-            mode in listOf(
-        BuildingPlanningMode.SELECT_BLUEPRINT,
-        BuildingPlanningMode.PLACE_BLUEPRINT,
-        BuildingPlanningMode.RECLAIM_AREA
-    )
+            (mode == BuildingPlanningMode.SELECT_BLUEPRINT || mode == BuildingPlanningMode.PLACE_BLUEPRINT ||
+                    mode == BuildingPlanningMode.RECLAIM_AREA)
 
     internal fun suppressNativeTouchPlacementPan(): Boolean {
         if (GameEngine.isDesktopVersion() || blocked || mode != BuildingPlanningMode.PLACE_BLUEPRINT) return false
@@ -1622,6 +1623,10 @@ internal object BuildingPlanningController {
     }
 
     private fun publish(rect: BuildingPlanningScreenRect? = null) {
+        if (mode == BuildingPlanningMode.OFF) {
+            builderIds = emptyList()
+            builderSelectionRevision = null
+        }
         val blueprint = capturedBlueprint.map {
             BuildingPlanningBlueprintItem(it.typeName, it.techLevel, it.offsetX, it.offsetY)
         }

@@ -102,6 +102,10 @@ internal fun AeroWorldEffectSurface(
         onDispose { binding.close(); ranges.clear() }
     }
     val groupNumbers = remember(text, density) { AeroUnitGroupNumbers(text) }
+    val orderPath = remember { Path() }
+    val orderStroke = remember(density) { Stroke(with(density) { 1.5.dp.toPx() }) }
+    val stepLabels = remember(text, density) { arrayOfNulls<androidx.compose.ui.text.TextLayoutResult>(32) }
+    val stepStyle = remember { TextStyle(fontSize = 10.sp) }
     val damageStyle = remember(density) {
         TextStyle(
             color = Color(0xffffc18b), fontSize = 13.sp,
@@ -113,7 +117,8 @@ internal fun AeroWorldEffectSurface(
     }
     WorldCanvas(modifier.fillMaxSize(), isActive = {
         val frame = presentation?.value ?: snapshot
-        frame.hasWorldCanvasEffectsBesidesRanges || frame.ranges.isNotEmpty() && !rangeShader.drew(frame)
+        !rangeShader.drewSimpleEffects(frame) && (frame.hasWorldCanvasEffectsBesidesRanges ||
+                frame.ranges.isNotEmpty() && !rangeShader.drew(frame))
     }) {
         // Observe the native render-phase snapshot in draw, so HUD re-layout/recomposition
         // cannot pin world-space effects to an old update-phase camera while panning.
@@ -216,31 +221,31 @@ internal fun AeroWorldEffectSurface(
             drawLine(color.copy(alpha = 0.35f), from, segment.second, 1.dp.toPx())
             val steps = if (length < 12f) 0 else (length / 32.dp.toPx()).toInt().coerceIn(1, 100)
             val chevronDir = if (order.kind == AeroOrderKind.REVERSE_MOVE) -direction else direction
-            repeat(steps) { i ->
-                val t = (i + frame.phase) / steps
-                val point = from + delta * t
+            if (steps > 0) {
+                // Each chevron is a separate contour. Submit one stroke per segment instead
+                // of allocating and drawing a native path for every arrow on every frame.
+                orderPath.reset()
                 val arrow = max(5.dp.toPx(), width * 1.5f)
-                val path = Path().apply {
-                    moveTo(
-                        (point - chevronDir * arrow + normal * arrow * 0.65f).x,
-                        (point - chevronDir * arrow + normal * arrow * 0.65f).y
-                    )
-                    lineTo(point.x, point.y)
-                    lineTo(
-                        (point - chevronDir * arrow - normal * arrow * 0.65f).x,
-                        (point - chevronDir * arrow - normal * arrow * 0.65f).y
-                    )
+                val tail = chevronDir * arrow
+                val wing = normal * (arrow * 0.65f)
+                repeat(steps) { i ->
+                    val point = from + delta * ((i + frame.phase) / steps)
+                    val base = point - tail
+                    orderPath.moveTo(base.x + wing.x, base.y + wing.y)
+                    orderPath.lineTo(point.x, point.y)
+                    orderPath.lineTo(base.x - wing.x, base.y - wing.y)
                 }
-                drawPath(path, color.copy(alpha = 0.85f), style = Stroke(1.5.dp.toPx()))
+                drawPath(orderPath, color.copy(alpha = 0.85f), style = orderStroke)
             }
             val marker = 6.dp.toPx()
             if (viewport.contains(to)) when (order.kind) {
                 AeroOrderKind.RALLY -> {
-                    val path = Path().apply {
+                    val path = orderPath.apply {
+                        reset()
                         moveTo(to.x, to.y + marker); lineTo(to.x, to.y - marker * 1.6f)
                         lineTo(to.x + marker * 1.5f, to.y - marker * 0.8f); lineTo(to.x, to.y)
                     }
-                    drawPath(path, color, style = Stroke(1.5.dp.toPx()))
+                    drawPath(path, color, style = orderStroke)
                     drawLine(color, to + Offset(-marker, marker), to + Offset(marker, marker), 1.dp.toPx())
                 }
 
@@ -320,12 +325,13 @@ internal fun AeroWorldEffectSurface(
                 }
 
                 AeroOrderKind.GUARD -> {
-                    val path = Path().apply {
+                    val path = orderPath.apply {
+                        reset()
                         moveTo(to.x - marker, to.y - marker); lineTo(to.x + marker, to.y - marker)
                         lineTo(to.x + marker * 0.8f, to.y + marker * 0.3f); lineTo(to.x, to.y + marker)
                         lineTo(to.x - marker * 0.8f, to.y + marker * 0.3f); close()
                     }
-                    drawPath(path, color, style = Stroke(1.5.dp.toPx()))
+                    drawPath(path, color, style = orderStroke)
                 }
 
                 AeroOrderKind.REPAIR, AeroOrderKind.RECLAIM -> {
@@ -342,25 +348,30 @@ internal fun AeroWorldEffectSurface(
                     val outer = if (order.preview) marker * 1.75f else marker * 1.35f
                     drawCircle(color.copy(alpha = 0.14f), outer, to)
                     drawCircle(color, outer, to, style = Stroke(1.5.dp.toPx()))
-                    val path = Path().apply {
+                    val path = orderPath.apply {
+                        reset()
                         moveTo(to.x, to.y - marker); lineTo(to.x + marker, to.y)
                         lineTo(to.x, to.y + marker); lineTo(to.x - marker, to.y); close()
                     }
-                    drawPath(path, color, style = Stroke(1.5.dp.toPx()))
+                    drawPath(path, color, style = orderStroke)
                 }
 
                 else -> {
-                    val path = Path().apply {
+                    val path = orderPath.apply {
+                        reset()
                         moveTo(to.x, to.y - marker); lineTo(to.x + marker, to.y)
                         lineTo(to.x, to.y + marker); lineTo(to.x - marker, to.y); close()
                     }
-                    drawPath(path, color, style = Stroke(1.5.dp.toPx()))
+                    drawPath(path, color, style = orderStroke)
                 }
             }
-            if (viewport.contains(to) && (order.step > 0 || order.kind == AeroOrderKind.PATROL)) drawText(
-                text, "${order.step + 1}",
-                topLeft = to + Offset(marker + 3.dp.toPx(), -marker), style = TextStyle(color = color, fontSize = 10.sp)
-            )
+            if (viewport.contains(to) && (order.step > 0 || order.kind == AeroOrderKind.PATROL)) {
+                val label = stepLabels.getOrNull(order.step)
+                    ?: text.measure((order.step + 1).toString(), style = stepStyle, maxLines = 1).also {
+                        if (order.step in stepLabels.indices) stepLabels[order.step] = it
+                    }
+                drawText(label, color = color, topLeft = to + Offset(marker + 3.dp.toPx(), -marker))
+            }
             if (order.count > 1) {
                 val label = text.measure("×${order.count}", TextStyle(color = color, fontSize = 11.sp))
                 val position = from + delta * 0.5f + normal * (width * 2f)

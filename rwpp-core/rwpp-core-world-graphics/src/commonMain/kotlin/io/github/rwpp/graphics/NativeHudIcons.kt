@@ -13,7 +13,11 @@ import androidx.compose.ui.graphics.ImageBitmap
 expect fun withNativeHudCanvas(draw: (com.corrodinggames.rts.gameFramework.render.GraphicsEngine) -> Unit): ImageBitmap
 expect fun nativeHudCanvasAvailable(): Boolean
 
-fun renderNativeHudIcon(request: HudIconRequest): ImageBitmap = withNativeHudCanvas { canvas ->
+fun renderNativeHudIcon(request: HudIconRequest): ImageBitmap = withNativeHudCanvas { drawHudIcon(request, it) }
+
+internal expect fun renderNextHudIcons()
+
+internal fun drawHudIcon(request: HudIconRequest, canvas: com.corrodinggames.rts.gameFramework.render.GraphicsEngine) {
     val key = request.key
     val icon = request.icon
     if (icon != null) {

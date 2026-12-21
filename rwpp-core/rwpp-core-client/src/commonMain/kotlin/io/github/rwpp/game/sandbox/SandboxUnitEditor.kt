@@ -38,6 +38,15 @@ import com.corrodinggames.rts.game.units.Unit as GameUnit
 
 internal data class SandboxTeamOption(val id: Int, val name: String)
 
+/** Only fields displayed beside the map. Resource and attached-unit data belong to the dialog. */
+internal data class SandboxSelectionSummary(
+    val selectionIds: List<Long>,
+    val teams: List<SandboxTeamOption>,
+    val ownerId: Int?,
+    val allianceGroup: Int,
+    val attachmentHostIds: List<Long>,
+)
+
 internal data class SandboxUnitDataSnapshot(
     val selectionIds: List<Long>,
     val editableCount: Int,
@@ -166,37 +175,57 @@ internal fun sandboxNativeEditorActionsAllowed(
     debugEditor: Boolean,
 ): Boolean = sandboxMode || (singlePlayer && debugEditor)
 
-internal fun sandboxUnitDataSnapshot(engine: GameEngine, units: List<GameUnit>): SandboxUnitDataSnapshot? {
-    if (!sandboxUnitDataUiAllowed(engine)) return null
-    val editable = units.asSequence().filterIsInstance<OrderableUnit>()
-        .filterNot { it is EditorUnit }
-        .filterNot { it.dead }
-        .toList()
-    if (editable.isEmpty()) return null
-    val first = editable.first()
-    val editTargets = sandboxUnitEditTargets(editable)
+private fun editableUnits(units: List<GameUnit>): List<OrderableUnit> =
+    units.filterIsInstance<OrderableUnit>().filterNot { it is EditorUnit || it.dead }
+
+/** Called under gameUpdateLock by the HUD or on the serialized game dispatcher. */
+internal fun sandboxSelectionSummary(units: List<GameUnit>): SandboxSelectionSummary? {
+    if (units.any { it is EditorUnit }) return null
+    return summarizeEditableUnits(editableUnits(units))
+}
+
+private fun summarizeEditableUnits(editable: List<OrderableUnit>): SandboxSelectionSummary? {
+    val first = editable.firstOrNull() ?: return null
     val teams = Team.getTeams().filterIsInstance<Team>().mapNotNull { team ->
         if (team.teamId < 0) null else SandboxTeamOption(team.teamId, team.name ?: "Team ${team.teamId + 1}")
     }
-    val owner = first.team.takeIf { editable.all { unit -> unit.team === first.team } }?.teamId
-    val attachmentHostIds = editable.asSequence().filterIsInstance<CustomUnit>()
-        .filter { sandboxAttachmentSlotOptions(it).isNotEmpty() }
-        .map { it.id }
-        .toList()
-    return SandboxUnitDataSnapshot(
+    val hosts = editable.mapNotNull { unit ->
+        val slots = (unit as? CustomUnit)?.meta?.attachmentSlots ?: return@mapNotNull null
+        val items = slots.items()
+        for (index in 0 until minOf(slots.size, items.size)) {
+            val slot = items[index] as? UnitAttachmentsAttachmentSlot ?: continue
+            if (slot.slotIndex >= 0) return@mapNotNull unit.id
+        }
+        null
+    }
+    return SandboxSelectionSummary(
         selectionIds = immutableSnapshotList(editable.map { it.id }),
-        editableCount = editable.size,
         teams = immutableSnapshotList(teams),
-        ownerId = owner,
+        ownerId = first.team.takeIf { editable.all { unit -> unit.team === first.team } }?.teamId,
         allianceGroup = first.team.allyTeam.coerceIn(0, 4),
+        attachmentHostIds = immutableSnapshotList(hosts),
+    )
+}
+
+internal fun sandboxUnitDataSnapshot(engine: GameEngine, units: List<GameUnit>): SandboxUnitDataSnapshot? {
+    if (!sandboxUnitDataUiAllowed(engine)) return null
+    val editable = editableUnits(units)
+    val summary = summarizeEditableUnits(editable) ?: return null
+    val first = editable.first()
+    return SandboxUnitDataSnapshot(
+        selectionIds = summary.selectionIds,
+        editableCount = editable.size,
+        teams = summary.teams,
+        ownerId = summary.ownerId,
+        allianceGroup = summary.allianceGroup,
         hp = first.hp,
         maxHp = first.maxHp,
         shield = first.shield,
         maxShield = first.maxShield,
         energy = first.currentEnergy,
         buildProgress = first.buildProgress,
-        editTargets = immutableSnapshotList(editTargets),
-        attachmentHostIds = immutableSnapshotList(attachmentHostIds),
+        editTargets = sandboxUnitEditTargets(editable),
+        attachmentHostIds = summary.attachmentHostIds,
     )
 }
 
@@ -570,7 +599,13 @@ private data class ResolvedSandboxUnitEditTarget(
 )
 
 internal fun sandboxUnitEditTargets(units: List<GameUnit>): List<SandboxUnitEditTarget> {
-    val snapshots = collectSandboxUnitEditTargets(units).map { target ->
+    val targets = collectSandboxUnitEditTargets(units)
+    // All targets in one editor request share the same loaded mod definitions. Discard this
+    // set when the request completes so a reload cannot leave stale resource names behind.
+    val collisions by lazy(LazyThreadSafetyMode.NONE) {
+        sandboxCollidingResourceNames(sandboxKnownLocalResourceNames(targets.flatMap { it.units }))
+    }
+    val snapshots = targets.map { target ->
         val dataValues = immutableSnapshotList(sandboxUnitDataFields(target.units).mapNotNull { field ->
             val source = if (field.customOnly) target.units.filterIsInstance<CustomUnit>().firstOrNull()
             else target.units.firstOrNull()
@@ -583,7 +618,7 @@ internal fun sandboxUnitEditTargets(units: List<GameUnit>): List<SandboxUnitEdit
             labelUnitName = target.labelUnitName,
             unitIds = immutableSnapshotList(target.units.map { it.id }),
             dataValues = dataValues,
-            resources = immutableSnapshotList(sandboxUnitResourceFields(target.units)),
+            resources = immutableSnapshotList(sandboxUnitResourceFields(target.units) { collisions }),
         )
     }
     return immutableSnapshotList(snapshots)
@@ -679,7 +714,10 @@ internal fun sandboxJoinResourceAmount(
     return Double.fromBits(bits).takeIf(Double::isFinite)
 }
 
-internal fun sandboxUnitResourceFields(units: List<GameUnit>): List<SandboxUnitResourceField> {
+internal fun sandboxUnitResourceFields(
+    units: List<GameUnit>,
+    findCollisions: () -> Set<String> = { sandboxCollidingResourceNames(sandboxKnownLocalResourceNames(units)) },
+): List<SandboxUnitResourceField> {
     val referencesByName = linkedMapOf<String, MutableList<Pair<CustomUnit, CustomResource>>>()
     for (unit in units.filterIsInstance<CustomUnit>()) {
         for ((internalName, resource) in sandboxUnitLocalResources(unit)) {
@@ -689,8 +727,7 @@ internal fun sandboxUnitResourceFields(units: List<GameUnit>): List<SandboxUnitR
     }
     if (referencesByName.isEmpty()) return emptyList()
 
-    val knownNames = sandboxKnownLocalResourceNames(units) + referencesByName.keys
-    val collisions = sandboxCollidingResourceNames(knownNames)
+    val collisions = findCollisions()
     return referencesByName.mapNotNull { (internalName, references) ->
         if (internalName in collisions) return@mapNotNull null
         val (unit, resource) = references.firstOrNull() ?: return@mapNotNull null
@@ -720,17 +757,24 @@ internal fun sandboxChangedUnitResourceEdits(
 
 /** Discovers local resources from loaded metadata plus the edited custom units. */
 private fun sandboxKnownLocalResourceNames(units: List<GameUnit>): Set<String> = buildSet {
-    val metadata = mutableListOf<CustomUnitMetadata>()
-    runCatching {
-        val active = CustomUnitMetadata.activeCustomUnits
-        val backing = active.toArray()
-        val count = active.size.coerceIn(0, backing.size)
-        for (index in 0 until count) (backing[index] as? CustomUnitMetadata)?.let(metadata::add)
+    // A mod can repeat the same local resource in thousands of definitions. Only mark it
+    // seen after native name validation succeeds, so an invalid alias cannot hide a valid one.
+    val seen = Collections.newSetFromMap(IdentityHashMap<CustomResource, Boolean>())
+    fun collect(metadata: CustomUnitMetadata) {
+        val list = metadata.resourceReferences ?: return
+        val items = list.items()
+        for (index in 0 until minOf(list.size, items.size)) {
+            val reference = items[index] as? ResourceReference ?: continue
+            val resource = reference.resource ?: continue
+            if (resource in seen) continue
+            val name = sandboxLocalResourceInternalName(reference) ?: continue
+            seen.add(resource)
+            add(name)
+        }
     }
-    units.filterIsInstance<CustomUnit>().forEach { unit -> unit.meta?.let(metadata::add) }
-    metadata.forEach { customMetadata ->
-        sandboxMetadataLocalResources(customMetadata).forEach { (name, _) -> add(name) }
-    }
+    val active = runCatching { CustomUnitMetadata.activeCustomUnits.toArray() }.getOrNull()
+    active?.forEach { if (it is CustomUnitMetadata) collect(it) }
+    for (unit in units) if (unit is CustomUnit) unit.meta?.let(::collect)
 }
 
 private fun sandboxUnitLocalResources(unit: CustomUnit): List<Pair<String, CustomResource>> {

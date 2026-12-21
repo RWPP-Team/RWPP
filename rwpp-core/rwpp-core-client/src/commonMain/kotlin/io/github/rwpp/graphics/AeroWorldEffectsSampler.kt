@@ -441,7 +441,10 @@ internal class AeroWorldEffectsSampler(
                         }
                     }
                 }
-                if (settings.aeroOrderEffects || (settings.aeroRallyPointEffects || settings.advancedRallyPoints) && unit.selected || showAllOrders) {
+                val hasOrders = (settings.aeroOrderEffects || showAllOrders) && unit.waypointCount > 0
+                val checkRally = showAllOrders || unit.selected &&
+                        (settings.aeroRallyPointEffects || settings.advancedRallyPoints)
+                if (hasOrders || checkRally) {
                     val sameReplayTeam = unit.team === viewer
                     val sharedReplayControl =
                         unit.team != null && viewer != null && unit.team.canControlTeam(
@@ -476,7 +479,7 @@ internal class AeroWorldEffectsSampler(
                             }
                         }
                     }
-                    if ((settings.aeroOrderEffects || showAllOrders) && mayShowOrders) {
+                    if (hasOrders && mayShowOrders) {
                         var from = Offset(unit.x, unit.y)
                         val count = if (showAllOrders || settings.aeroWaypointEffects) unit.waypointCount
                         else min(1, unit.waypointCount)
@@ -503,14 +506,11 @@ internal class AeroWorldEffectsSampler(
                                 aeroOrderKind(waypoint.type.name) ?: continue
                             }
                             val to = Offset(waypoint.targetX, waypoint.targetY)
-                            val allowed = showAllOrders ||
-                                    ((kind != AeroOrderKind.GUARD || settings.aeroGuardEffects) &&
-                                            (kind !in listOf(
-                                                AeroOrderKind.BUILD,
-                                                AeroOrderKind.REPAIR,
-                                                AeroOrderKind.RECLAIM
-                                            ) ||
-                                                    settings.aeroBuildEffects))
+                            val allowed = showAllOrders || when (kind) {
+                                AeroOrderKind.GUARD -> settings.aeroGuardEffects
+                                AeroOrderKind.BUILD, AeroOrderKind.REPAIR, AeroOrderKind.RECLAIM -> settings.aeroBuildEffects
+                                else -> true
+                            }
                             if (allowed) {
                                 val radius = target?.radius ?: 16f
                                 orders += AeroOrder(

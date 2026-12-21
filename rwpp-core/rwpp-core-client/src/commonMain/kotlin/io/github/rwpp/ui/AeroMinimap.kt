@@ -161,7 +161,6 @@ internal fun GameScreen.AeroMinimap(reservedControlsHeight: Dp, compactAndroid: 
         val now = System.currentTimeMillis()
         clickSignals = AeroMinimapOrders.snapshot(now)
         if (clickSignals.isNotEmpty()) clickTime = now
-        // Camera changes invalidate drawing only, at the native frame rate.
         camera.value =
             MinimapCamera(engine.cameraWorldX, engine.cameraWorldY, engine.gameAreaWorldWidth, engine.viewHeight)
         if (schedule.unitsDue(now)) {

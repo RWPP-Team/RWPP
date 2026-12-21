@@ -17,7 +17,7 @@ import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.api.coroutines.GameScope
 import io.github.rwpp.api.game.impl.ReverseMoveProtocol
 import io.github.rwpp.api.logging.logger
-import io.github.rwpp.appKoin
+import io.github.rwpp.logic.GameVisualSettings
 import io.github.rwpp.config.Settings
 import io.github.rwpp.game.camera.connectedMapPeriods
 import io.github.rwpp.logic.hud.GameUiPauseState
@@ -534,7 +534,7 @@ internal object SingleUnitMoveController {
     private fun commandDelay(engine: GameEngine): Float = if (engine.networkEngine.networked)
         max(1f, (engine.networkEngine.nextBlockingFrame - engine.simulationTick).coerceIn(0, 60).toFloat() + 2f) else 1f
 
-    private fun settings(): Settings? = runCatching { appKoin.get<Settings>() }.getOrNull()
+    private fun settings(): Settings? = GameVisualSettings.get()
     private fun owns(engine: GameEngine, unit: OrderableUnit): Boolean = !unit.dead && !unit.removed &&
         unit.transportedBy == null && unit.team === engine.playerTeam && !engine.playerTeam.isSpectator &&
         engine.interfaceEngine.canPlayerControlUnit(unit)

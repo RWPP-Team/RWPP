@@ -1,6 +1,11 @@
 package io.github.rwpp.logic.mouse
 
 import io.github.rwpp.mixin.building.BuildingPlanningDragSelectionMixin
+import io.github.rwpp.mixin.camera.ConnectedMapDragSelectionMixin
+import io.github.rwpp.mixin.desktop.DesktopComposeMixin
+import io.github.rwpp.mixin.desktop.DesktopComposeLauncherMixin
+import io.github.rwpp.mixin.graphics.UnitAppearanceSelectionDrawScopeMixin
+import org.objectweb.asm.tree.FieldInsnNode
 import io.github.rwpp.mixin.hud.NativeInterfaceAccessMixin
 import io.github.rwpp.mixin.hud.NativeMouseOrderButtonsMixin
 import io.github.rwpp.mixin.hud.NativeMouseSelectionButtonMixin
@@ -31,16 +36,52 @@ class NativeMouseControlMixinCompositionTest {
         assertTransformContainsHooks(
             "com/corrodinggames/rts/gameFramework/gui/BattleInterface",
             listOf(
+                ConnectedMapDragSelectionMixin::class.java,
                 NativeMouseSelectionButtonMixin::class.java,
                 NativeSmartSelectionBuilderTypesMixin::class.java,
                 BuildingPlanningDragSelectionMixin::class.java,
             ),
             listOf(
+                "ConnectedMapDragSelectionMixin" to "offsetSelection",
+                "ConnectedMapDragSelectionMixin" to "containsUnit",
                 "NativeMouseSelectionButtonMixin" to "dragSelectionMouseOrders",
                 "NativeSmartSelectionBuilderTypesMixin" to "configuredTypeIsBuilderForMixedSelection",
                 "BuildingPlanningDragSelectionMixin" to "routePlanningDrag",
             ),
         )
+    }
+
+    @Test
+    fun selectionDrawingRedirectCallsNativeScope() {
+        assertTransformContainsHooks(
+            "com/corrodinggames/rts/game/RWGameEngine",
+            listOf(UnitAppearanceSelectionDrawScopeMixin::class.java),
+            listOf("UnitAppearanceSelectionDrawScopeMixin" to "selectionDrawScope"),
+        )
+    }
+
+    @Test
+    fun desktopAccessorsReadNativeFieldsDirectly() {
+        fun verify(name: String, mixin: Class<*>, vararg fields: String) {
+            val target = "com/corrodinggames/rts/java/$name"
+            AsmRegistry.clear()
+            try {
+                val source = javaClass.classLoader.getResourceAsStream("$target.class")!!.use { it.readBytes() }
+                AsmRegistry.register(mixin)
+                val transformed = AsmProcessor().transform(target, source, javaClass.classLoader)
+                val node = ClassNode().also { ClassReader(transformed).accept(it, 0) }
+                for (field in fields) {
+                    val getter = node.methods.single { it.name == field }
+                    assertTrue(getter.instructions.toArray().filterIsInstance<FieldInsnNode>().any {
+                        it.owner == target && it.name == field && it.opcode == org.objectweb.asm.Opcodes.GETFIELD
+                    }, "Missing direct read of $name.$field")
+                }
+            } finally {
+                AsmRegistry.clear()
+            }
+        }
+        verify("SlickMainGame", DesktopComposeMixin::class.java, "loadStarted", "gameEngine", "mainLauncher")
+        verify("MainLauncher", DesktopComposeLauncherMixin::class.java, "libRocket")
     }
 
     private fun assertTransformContainsHooks(

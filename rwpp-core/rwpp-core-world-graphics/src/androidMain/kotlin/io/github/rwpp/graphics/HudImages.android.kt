@@ -77,3 +77,5 @@ actual fun withNativeHudCanvas(draw: (com.corrodinggames.rts.gameFramework.rende
         }
     }
 }
+
+internal actual fun renderNextHudIcons() = ActionImages.renderPending(::renderNativeHudIcon)

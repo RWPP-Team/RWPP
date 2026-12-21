@@ -562,7 +562,7 @@ internal object NativeGameHotkeys {
             if (down && !wasDown && triggered == null) {
                 triggered = PendingNativeSelectionNotice(
                     kind = kind,
-                    keyBadge = buttonBadgeLabel(button, fallbackBadge),
+                    keyBadge = buttonBadgeLabel(button, if (groupNumber > 0) fallbackBadge + groupNumber else fallbackBadge),
                     groupNumber = groupNumber,
                     previousSelectedCount = prevCount,
                 )
@@ -571,13 +571,13 @@ internal object NativeGameHotkeys {
 
         // Check modified group chords (Ctrl+1..9, Shift+1..9) before plain 1..9 so group badges stay exact.
         input.createGroupButtons?.forEachIndexed { idx, btn ->
-            watch(btn, NativeSelectionKind.CREATE_GROUP, "CTRL+${idx + 1}", groupNumber = idx + 1)
+            watch(btn, NativeSelectionKind.CREATE_GROUP, "CTRL+", groupNumber = idx + 1)
         }
         input.addGroupToSelectionButtons?.forEachIndexed { idx, btn ->
-            watch(btn, NativeSelectionKind.ADD_GROUP, "SHIFT+${idx + 1}", groupNumber = idx + 1)
+            watch(btn, NativeSelectionKind.ADD_GROUP, "SHIFT+", groupNumber = idx + 1)
         }
         input.selectGroupButtons?.forEachIndexed { idx, btn ->
-            watch(btn, NativeSelectionKind.SELECT_GROUP, "${idx + 1}", groupNumber = idx + 1)
+            watch(btn, NativeSelectionKind.SELECT_GROUP, "", groupNumber = idx + 1)
         }
         watch(input.selectWholeArmyButton, NativeSelectionKind.WHOLE_ARMY, "CTRL+A")
         watch(input.selectCommandCenterButton, NativeSelectionKind.COMMAND_CENTER, "CTRL+C")

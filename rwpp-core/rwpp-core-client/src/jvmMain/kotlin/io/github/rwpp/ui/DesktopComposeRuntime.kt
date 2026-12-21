@@ -9,7 +9,8 @@ package io.github.rwpp.ui
 import io.github.rwpp.logic.hud.GameUiPauseState
 
 import com.corrodinggames.rts.gameFramework.GameEngine
-import com.corrodinggames.rts.java.SlickMainGame
+import io.github.rwpp.mixin.desktop.DesktopComposeGameAccess
+import io.github.rwpp.mixin.desktop.DesktopComposeLauncherAccess
 import io.github.rwpp.api.game.Game
 import io.github.rwpp.api.logging.logger
 import io.github.rwpp.appKoin
@@ -25,9 +26,11 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import org.lwjgl.opengl.Display
 import org.newdawn.slick.GameContainer
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CompletableFuture
+import org.jetbrains.skia.Picture
 import javax.swing.SwingUtilities
 
-/** Compose owns its scene on AWT; each operation borrows Slick's current Display context. */
+/** AWT owns the scene. During gameplay Slick plays the recorded HUD on its own GL context. */
 internal object DesktopComposeRuntime {
     @Volatile
     private var enabled = false
@@ -65,6 +68,25 @@ internal object DesktopComposeRuntime {
     private var perfMaxFrameNs = 0L
     private var perfLastFrameNs = 0L
 
+    // Exactly one outstanding recording. The EDT owns the scene, Slick owns all GL objects.
+    // Never queue up frames if a cold mod action panel takes longer than one game frame.
+    private var pendingHud: CompletableFuture<Picture?>? = null
+
+    private fun discardHud() {
+        val pending = pendingHud ?: return
+        pendingHud = null
+        pending.thenAccept { it?.close() }
+    }
+
+    private fun presentHud(scene: OffscreenComposeRenderer, picture: Picture) {
+        val start = if (perfLogEnabled) System.nanoTime() else 0L
+        picture.use { scene.drawRecordedHud(it) }
+        if (perfLogEnabled) {
+            perfDrawCount++
+            perfDrawNs += System.nanoTime() - start
+        }
+    }
+
     fun requestFrame() {
         framePacer.request()
     }
@@ -95,13 +117,6 @@ internal object DesktopComposeRuntime {
         Display.swapBuffers()
     }
 
-    private val engineField by lazy {
-        SlickMainGame::class.java.getDeclaredField("gameEngine").apply { isAccessible = true }
-    }
-    private val loadedField by lazy {
-        SlickMainGame::class.java.getDeclaredField("loadStarted").apply { isAccessible = true }
-    }
-
     fun enable() {
         enabled = true
     }
@@ -109,7 +124,8 @@ internal object DesktopComposeRuntime {
     fun isAttached(): Boolean = renderer != null || attaching
 
     fun render(game: Any, nativeContainer: Any) {
-        if (!enabled || !loadedField.getBoolean(game) || engineField.get(game) == null) return
+        val nativeGame = game as? DesktopComposeGameAccess ?: return
+        if (!enabled || !nativeGame.loadStarted() || nativeGame.gameEngine() == null) return
         val container = nativeContainer as GameContainer
         // The engine skips updateFrameInternal while its main menu is open.
         io.github.rwpp.api.ApiRuntime.pumpHeadlessFrame()
@@ -118,7 +134,7 @@ internal object DesktopComposeRuntime {
             try {
                 // Game startup invokes the Slick-owned game dispatcher. Keep this phase on the
                 // Slick thread and finish it before the Compose dispatcher is created on AWT.
-                cleanupNativeMenuDocuments(game)
+                cleanupNativeMenuDocuments(nativeGame)
                 runBlocking { appKoin.get<Game>().load { } }
 
                 val bridge = SlickAwtGlContextBridge()
@@ -129,6 +145,8 @@ internal object DesktopComposeRuntime {
                                 "awtEdt=${SwingUtilities.isEventDispatchThread()}, Display.isCurrent=$displayCurrent"
                     )
                     check(displayCurrent) { "Slick's Display context is not current while creating Compose scene" }
+                    val gameScreen = appKoin.get<GameScreen>()
+                    val activeGame = appKoin.get<Game>()
                     val hostBridge = object : DesktopComposeHostBridge {
                         override fun onFrameTick() = HudFrameClock.tick()
                         override fun isGameplayActive(): Boolean = navigatorHoldsGameScreen()
@@ -136,20 +154,19 @@ internal object DesktopComposeRuntime {
                             io.github.rwpp.game.building.BuildingPlanningController.hasDesktopMouseCapture()
                         override fun isBackKeyRoutable(): Boolean {
                             if (gameInputBlockedByNavigator() || isShowSendMessageDialog) return false
-                            val screen = appKoin.get<GameScreen>()
-                            return screen.showPauseMenu || screen.isEditMode
+                            return gameScreen.showPauseMenu || gameScreen.isEditMode
                         }
                         override fun blocksGameWorldInput(): Boolean =
                             gameInputBlockedByNavigator() ||
-                                    appKoin.get<Game>().state.state == io.github.rwpp.api.State.Menu ||
-                                    appKoin.get<GameScreen>().showPauseMenu ||
-                                    appKoin.get<GameScreen>().isEditMode ||
-                                    appKoin.get<GameScreen>().sandboxEditorDialogOpen ||
-                                    appKoin.get<GameScreen>().endGameSummaryOpen ||
+                                    activeGame.state.state == io.github.rwpp.api.State.Menu ||
+                                    gameScreen.showPauseMenu ||
+                                    gameScreen.isEditMode ||
+                                    gameScreen.sandboxEditorDialogOpen ||
+                                    gameScreen.endGameSummaryOpen ||
                                     isShowSendMessageDialog
                         override fun allowsNativeOverlayHotkeys(): Boolean =
                             !GameUiPauseState.blocked && !UI.showPlayerList &&
-                                    !appKoin.get<GameScreen>().endGameSummaryOpen &&
+                                    !gameScreen.endGameSummaryOpen &&
                                     UI.dialogContent == null && UI.briefing == null &&
                                     UI.warning == null && UI.question == null
                     }
@@ -175,7 +192,12 @@ internal object DesktopComposeRuntime {
                     // Compose callbacks run inside the synchronous Slick input bridge, so this
                     // call is reentrant on AWT with the same Display context already borrowed.
                     container.input.removeListener(listener)
-                    bridge.call { DesktopWorldCanvases.close(); createdRenderer.close() }
+                    bridge.call {
+                        discardHud()
+                        io.github.rwpp.graphics.releaseNativeHudTarget()
+                        DesktopWorldCanvases.close()
+                        createdRenderer.close()
+                    }
                     renderer = null
                     inputListener = null
                     contextBridge = null
@@ -204,19 +226,41 @@ internal object DesktopComposeRuntime {
             framePacer.request()
         }
         val perfFrameStart = if (perfLogEnabled) System.nanoTime() else 0L
-        if (wallpaperChanged || framePacer.shouldRender(System.nanoTime(), settings.hudRefreshRate)) {
-            // Phase 1 on AWT without borrowing the GL context avoids 60Hz wglMakeCurrent GPU stalls
-            // on idle frames where Compose has no visual invalidations.
+        val resize = scene.framebufferWidth != Display.getWidth() || scene.framebufferHeight != Display.getHeight()
+        val transition = wallpaperChanged || gameplayChanged || resize
+        val pending = pendingHud
+        if (transition || !gameplay) {
+            discardHud()
+        } else if (pending != null && pending.isDone) {
+            pendingHud = null
+            pending.join()?.let { presentHud(scene, it) }
+        }
+        if (pendingHud == null && (transition || framePacer.shouldRender(System.nanoTime(), settings.hudRefreshRate))) {
             val prepStart = if (perfLogEnabled) System.nanoTime() else 0L
+            // Keep native sampling, input callbacks and layout synchronized with the game.
+            // Only the CPU recording of the prepared scene overlaps the next native frame.
+            val record = gameplay && !transition
             val needsDraw = bridge.callOnAwt {
-                if (wallpaperChanged || gameplayChanged) scene.forceFrame()
-                scene.prepareFrame()
+                if (transition) scene.forceFrame()
+                val dirty = scene.prepareFrame()
+                if (dirty && record) {
+                    val result = CompletableFuture<Picture?>()
+                    pendingHud = result
+                    SwingUtilities.invokeLater {
+                        try {
+                            result.complete(scene.recordPreparedHud())
+                        } catch (failure: Throwable) {
+                            result.completeExceptionally(failure)
+                        }
+                    }
+                }
+                dirty
             }
             if (perfLogEnabled) {
                 perfPrepareCount++
                 perfPrepareNs += System.nanoTime() - prepStart
             }
-            if (needsDraw) {
+            if (needsDraw && !record) {
                 val drawStart = if (perfLogEnabled) System.nanoTime() else 0L
                 bridge.call { scene.drawPreparedFrame() }
                 if (perfLogEnabled) {
@@ -281,17 +325,14 @@ internal object DesktopComposeRuntime {
     }
 
     /** Compose replaces the native menu stack, so release the hidden LibRocket document stack once. */
-    private fun cleanupNativeMenuDocuments(game: Any) {
+    private fun cleanupNativeMenuDocuments(game: DesktopComposeGameAccess) {
         if (nativeDocumentsCleanupAttempted) return
         nativeDocumentsCleanupAttempted = true
         runCatching {
-            val launcher =
-                SlickMainGame::class.java.getDeclaredField("mainLauncher").apply { isAccessible = true }.get(game)
-                    ?: return
-            val rocket = launcher.javaClass.getDeclaredField("libRocket").apply { isAccessible = true }.get(launcher)
-                ?: return
-            rocket.javaClass.getMethod("closeActiveDocument").invoke(rocket)
-            rocket.javaClass.getMethod("clearHistory").invoke(rocket)
+            val launcher = game.mainLauncher() ?: return
+            val rocket = (launcher as? DesktopComposeLauncherAccess)?.libRocket() ?: return
+            rocket.closeActiveDocument()
+            rocket.clearHistory()
         }.onFailure { error ->
             logger().info("Could not release the hidden LibRocket menu stack: ${error.message}")
         }

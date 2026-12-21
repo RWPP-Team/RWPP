@@ -17,6 +17,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
@@ -59,8 +60,6 @@ import io.github.rwpp.api.ui.host.AndroidExtensionResources
 import io.github.rwpp.api.ui.host.AndroidHudSurface
 import kotlinx.coroutines.runBlocking
 import org.koin.plugin.module.dsl.modules
-import java.lang.reflect.InvocationHandler
-import java.lang.reflect.Proxy
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -399,42 +398,44 @@ class RwppUiFramework : UiFramework {
         val closed = AtomicBoolean(false)
         var volumeUpDownTime = 0L
         var volumeDownDownTime = 0L
-        lateinit var wrapped: Window.Callback
-
-        val handler = InvocationHandler { _, method, args ->
-            if (gameWindow) {
-                if (method.name == "dispatchTouchEvent") {
-                    val event = args?.firstOrNull() as? MotionEvent
-                    when (event?.actionMasked) {
-                        MotionEvent.ACTION_DOWN -> {
-                            val point = Offset(event.x, event.y)
-                            HudQueuePopupTouch.down(point)
-                            CommandHover.touchDown(point)
-                        }
-                        MotionEvent.ACTION_CANCEL -> {
-                            HudQueuePopupTouch.dismiss()
-                            CommandHover.clear()
-                        }
+        val wrapped = object : Window.Callback by original {
+            override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                if (!gameWindow) return original.dispatchTouchEvent(event)
+                val action = event.actionMasked
+                when (action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        val point = Offset(event.x, event.y)
+                        HudQueuePopupTouch.down(point)
+                        CommandHover.touchDown(point)
                     }
-                    val handled = original.dispatchTouchEvent(event)
-                    // Publish pointer state changes before the next Compose traversal.
-                    Snapshot.sendApplyNotifications()
-                    return@InvocationHandler handled
+                    MotionEvent.ACTION_CANCEL -> {
+                        HudQueuePopupTouch.dismiss()
+                        CommandHover.clear()
+                    }
                 }
-                if (method.name == "onMenuItemSelected" &&
-                    (args?.getOrNull(1) as? MenuItem)?.itemId == ANDROID_SETTINGS_OPTION && openAndroidAeroSettings()
-                ) return@InvocationHandler true
-                if (method.name == "onMenuOpened" && args?.firstOrNull() == Window.FEATURE_OPTIONS_PANEL &&
-                    showAndroidAeroPauseMenu()
-                ) return@InvocationHandler false
+                val handled = original.dispatchTouchEvent(event)
+                // Preserve immediate tap feedback. Move events use the normal frame scheduler,
+                // including when both pointers belong to a native selection box.
+                if (action != MotionEvent.ACTION_MOVE) Snapshot.sendApplyNotifications()
+                return handled
             }
-            if (method.name == "dispatchKeyEvent" && args?.firstOrNull() is KeyEvent) {
-                val event = args[0] as KeyEvent
+
+            override fun onMenuItemSelected(featureId: Int, item: MenuItem): Boolean {
+                if (gameWindow && item.itemId == ANDROID_SETTINGS_OPTION && openAndroidAeroSettings()) return true
+                return original.onMenuItemSelected(featureId, item)
+            }
+
+            override fun onMenuOpened(featureId: Int, menu: Menu): Boolean {
+                if (gameWindow && featureId == Window.FEATURE_OPTIONS_PANEL && showAndroidAeroPauseMenu()) return false
+                return original.onMenuOpened(featureId, menu)
+            }
+
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 if (gameWindow && event.keyCode == KeyEvent.KEYCODE_MENU &&
                     UI.liveNavigator?.current is GameScreen
                 ) {
                     if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) showAndroidAeroPauseMenu()
-                    return@InvocationHandler true
+                    return true
                 }
                 if (runCatching { appKoin.get<Settings>().enableVolumeKeyMapping }.getOrDefault(false)) {
                     when (event.keyCode) {
@@ -460,7 +461,7 @@ class RwppUiFramework : UiFramework {
                                     volumeUpDownTime = 0L
                                 }
                             }
-                            return@InvocationHandler true
+                            return true
                         }
 
                         KeyEvent.KEYCODE_VOLUME_DOWN -> {
@@ -485,23 +486,13 @@ class RwppUiFramework : UiFramework {
                                     volumeDownDownTime = 0L
                                 }
                             }
-                            return@InvocationHandler true
+                            return true
                         }
                     }
                 }
-            }
-
-            try {
-                method.invoke(original, *(args ?: emptyArray()))
-            } catch (failure: java.lang.reflect.InvocationTargetException) {
-                throw failure.targetException
+                return original.dispatchKeyEvent(event)
             }
         }
-        wrapped = Proxy.newProxyInstance(
-            Window.Callback::class.java.classLoader,
-            arrayOf(Window.Callback::class.java),
-            handler
-        ) as Window.Callback
         window.callback = wrapped
 
         return {

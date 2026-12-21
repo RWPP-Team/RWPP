@@ -49,4 +49,5 @@ internal expect fun drawNativeWorldCanvases(engine: GameEngine)
 internal expect class WorldRangeShaderBinding() {
     fun register(density: Density, frame: () -> WorldVisuals): AutoCloseable
     fun drew(frame: WorldVisuals): Boolean
+    fun drewSimpleEffects(frame: WorldVisuals): Boolean
 }

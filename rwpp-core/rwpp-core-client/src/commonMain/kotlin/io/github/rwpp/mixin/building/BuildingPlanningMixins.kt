@@ -50,6 +50,7 @@ object BuildingPlanningDragSelectionMixin {
         require = 1,
     )
     fun routePlanningDrag(callback: CallbackInfo) {
+        if (!BuildingPlanningController.ownsIndependentPlanningInput()) return
         val captured = BuildingPlanningController.handleNativeDragSelection()
         BuildingPlanningController.drawIndependentBlueprintPreview()
         if (BuildingPlanningController.ownsIndependentPlanningInput()) {

@@ -149,6 +149,19 @@ internal object UnitAppearanceRenderBridge {
         )
     }
 
+    /** Drop source texture references before native mod reload replaces the texture tables. */
+    fun clearForModReload() = synchronized(lock) {
+        variantSources.clear()
+        coloredTextures.clear()
+        outlinedTextures.values.forEach { texture ->
+            runCatching { texture.disposeBitmap() }
+        }
+        outlinedTextures.clear()
+        pendingOutlines.clear()
+        failedOutlines.clear()
+        outlinedPixelCount = 0L
+    }
+
     /** Called at native Canvas draw time, while an OrderableUnit/CustomUnit draw is in scope. */
     fun drawOverride(texture: BitmapOrTexture, sourceRect: Rect? = null): DrawOverride? {
         val current = context.get() ?: return null

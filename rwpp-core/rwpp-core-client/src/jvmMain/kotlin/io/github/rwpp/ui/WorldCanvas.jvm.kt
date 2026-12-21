@@ -7,8 +7,11 @@
 
 package io.github.rwpp.ui
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.unit.Density
@@ -32,7 +35,7 @@ internal actual val nativeFastTerritoryOverlay: Boolean get() = DesktopComposeRu
  * [DirectContext.flush] completely so active territory overlays maintain 300+ FPS with ~0.02 ms
  * frame cost and zero per-frame allocations.
  */
-private object DesktopTerritoryOverlayRenderer {
+private object DesktopOverlayRenderer {
     fun draw(engine: GameEngine) {
         if (!engine.gameLoopActive || !TerritoryOverlayVisibility.visible) return
         val layers = io.github.rwpp.api.extension.MapOverlays.layers.value
@@ -85,34 +88,7 @@ private object DesktopTerritoryOverlayRenderer {
         val viewWorldRight = cameraX + clipW / scaleX
         val viewWorldBottom = cameraY + maxH / scaleY
 
-        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0)
-        GL20.glUseProgram(0)
-        GL11.glPushAttrib(
-            GL11.GL_ENABLE_BIT or GL11.GL_COLOR_BUFFER_BIT or GL11.GL_SCISSOR_BIT or GL11.GL_CURRENT_BIT or GL11.GL_VIEWPORT_BIT
-        )
-        GL11.glViewport(0, 0, width, height)
-        GL11.glDisable(GL11.GL_TEXTURE_2D)
-        GL11.glDisable(GL11.GL_DEPTH_TEST)
-        GL11.glDisable(GL11.GL_STENCIL_TEST)
-        GL11.glDisable(GL11.GL_CULL_FACE)
-        GL11.glDisable(GL11.GL_LIGHTING)
-        GL11.glDisable(GL11.GL_ALPHA_TEST)
-        GL11.glDisable(GL11.GL_FOG)
-        GL11.glColorMask(true, true, true, true)
-        GL11.glEnable(GL11.GL_BLEND)
-        GL14.glBlendEquation(GL14.GL_FUNC_ADD)
-        GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA)
-        GL11.glEnable(GL11.GL_SCISSOR_TEST)
-        GL11.glScissor(0, 0, clipWInt, height)
-
-        GL11.glMatrixMode(GL11.GL_PROJECTION)
-        GL11.glPushMatrix()
-        GL11.glLoadIdentity()
-        GL11.glOrtho(0.0, width.toDouble(), height.toDouble(), 0.0, -1.0, 1.0)
-        GL11.glMatrixMode(GL11.GL_MODELVIEW)
-        GL11.glPushMatrix()
-        GL11.glLoadIdentity()
-
+        beginWindowQuads(width, height, clipWInt)
         var lastColorKey = Long.MIN_VALUE
         fun setColor(argb: Int, alphaMul: Float) {
             val a = ((argb ushr 24) and 0xFF) / 255f * alphaMul
@@ -195,6 +171,41 @@ private object DesktopTerritoryOverlayRenderer {
         }
         GL11.glEnd()
 
+        endWindowQuads()
+    }
+
+    private fun beginWindowQuads(width: Int, height: Int, clipWInt: Int) {
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0)
+        GL20.glUseProgram(0)
+        GL11.glPushAttrib(
+            GL11.GL_ENABLE_BIT or GL11.GL_COLOR_BUFFER_BIT or GL11.GL_SCISSOR_BIT or GL11.GL_CURRENT_BIT or GL11.GL_VIEWPORT_BIT
+        )
+        GL11.glViewport(0, 0, width, height)
+        GL13.glActiveTexture(GL13.GL_TEXTURE0)
+        GL11.glDisable(GL11.GL_TEXTURE_2D)
+        GL11.glDisable(GL11.GL_DEPTH_TEST)
+        GL11.glDisable(GL11.GL_STENCIL_TEST)
+        GL11.glDisable(GL11.GL_CULL_FACE)
+        GL11.glDisable(GL11.GL_LIGHTING)
+        GL11.glDisable(GL11.GL_ALPHA_TEST)
+        GL11.glDisable(GL11.GL_FOG)
+        GL11.glColorMask(true, true, true, true)
+        GL11.glEnable(GL11.GL_BLEND)
+        GL14.glBlendEquation(GL14.GL_FUNC_ADD)
+        GL11.glBlendFunc(GL11.GL_SRC_ALPHA, GL11.GL_ONE_MINUS_SRC_ALPHA)
+        GL11.glEnable(GL11.GL_SCISSOR_TEST)
+        GL11.glScissor(0, 0, clipWInt, height)
+
+        GL11.glMatrixMode(GL11.GL_PROJECTION)
+        GL11.glPushMatrix()
+        GL11.glLoadIdentity()
+        GL11.glOrtho(0.0, width.toDouble(), height.toDouble(), 0.0, -1.0, 1.0)
+        GL11.glMatrixMode(GL11.GL_MODELVIEW)
+        GL11.glPushMatrix()
+        GL11.glLoadIdentity()
+    }
+
+    private fun endWindowQuads() {
         GL11.glPopMatrix()
         GL11.glMatrixMode(GL11.GL_PROJECTION)
         GL11.glPopMatrix()
@@ -203,6 +214,79 @@ private object DesktopTerritoryOverlayRenderer {
         com.corrodinggames.rts.java.JavaCanvas.currentShader = null
         com.corrodinggames.rts.java.JavaCanvas.lastBoundGraphics = null
         org.newdawn.slick.opengl.TextureImpl.unbind()
+    }
+
+    /** Bind a small digit atlas once per batch, including during selection changes. */
+    fun drawSimpleEffects(frame: WorldVisuals, scale: Density, engine: GameEngine): Boolean {
+        val density = scale.density
+        if (frame.selectionMarks.isEmpty() && frame.selected.isEmpty() && frame.damageNumbers.isEmpty()) return false
+        if (frame.selectionMarks.size + frame.selected.size > 128 || frame.denseSelection.boxes.isNotEmpty() ||
+            frame.orders.isNotEmpty() || frame.production.isNotEmpty() ||
+            frame.collisionBounds.isNotEmpty() || frame.targetLines.isNotEmpty() || frame.unitGroups.isNotEmpty() ||
+            frame.ranges.isNotEmpty() || frame.mapPeriods.active
+        ) return false
+        // A hovered unit can replace a regular selection mark. Keep the atlas path for unit bars.
+        if (frame.selected.any { it.healthVisible || it.shieldVisible || it.transportCapacity > 0 ||
+                    it.construction >= 0f || it.secondary >= 0f }) return false
+        val width = Display.getWidth()
+        val height = Display.getHeight()
+        val sx = width / frame.width
+        val sy = height / frame.height
+        val zoom = frame.zoom
+        if (sx <= 0f || sy <= 0f || zoom <= 0f || !sx.isFinite() || !sy.isFinite() || !zoom.isFinite()) return false
+        val clip = (engine.gameAreaWidth * sx).toInt().coerceIn(0, width)
+        beginWindowQuads(width, height, clip)
+        try {
+            if (frame.damageNumbers.isNotEmpty()) DesktopDamageDigits.draw(frame, scale, sx, sy, clip, height)
+        } catch (failure: Exception) {
+            endWindowQuads()
+            warnHudFailure("damage atlas", failure)
+            return false
+        }
+        GL11.glBegin(GL11.GL_QUADS)
+        try {
+            fun bracket(center: Offset, radius: Float, color: Color, emphasized: Boolean) {
+                val x = (center.x - frame.camera.x) * zoom * sx
+                val y = (center.y - frame.camera.y) * zoom * sy
+                val r = maxOf(8f * density, radius * zoom * minOf(sx, sy))
+                if (!x.isFinite() || !y.isFinite() || !r.isFinite() || r > maxOf(width, height) * 4f ||
+                    x + r + density < 0f || x - r - density > clip || y + r + density < 0f || y - r - density > height) return
+                val argb = color.toArgb()
+                GL11.glColor4ub((argb ushr 16).toByte(), (argb ushr 8).toByte(), argb.toByte(), (argb ushr 24).toByte())
+                val half = density * if (emphasized) 1f else 0.75f
+                val arm = (r * 0.36f).coerceIn(4f * density, 12f * density)
+                for (corner in 0..3) {
+                    val dx = if (corner and 1 == 0) -1f else 1f
+                    val dy = if (corner and 2 == 0) -1f else 1f
+                    val cx = x + dx * r
+                    val cy = y + dy * r
+                    val ex = cx - dx * arm
+                    val ey = cy - dy * arm
+                    GL11.glVertex2f(cx, cy - half)
+                    GL11.glVertex2f(ex, cy - half)
+                    GL11.glVertex2f(ex, cy + half)
+                    GL11.glVertex2f(cx, cy + half)
+                    GL11.glVertex2f(cx - half, cy)
+                    GL11.glVertex2f(cx + half, cy)
+                    GL11.glVertex2f(cx + half, ey)
+                    GL11.glVertex2f(cx - half, ey)
+                }
+            }
+            for ((index, mark) in frame.selectionMarks.withIndex()) {
+                if (index != frame.hoveredSelectionIndex && !frame.denseSelection.contains(index)) {
+                    bracket(mark.center, mark.radius, mark.color, mark.emphasized)
+                }
+            }
+            for (unit in frame.selected) {
+                if (unit.selected || unit.hovered || unit.glowHighlight) {
+                    bracket(unit.center, unit.radius, unit.selectionColor, unit.glowHighlight)
+                }
+            }
+        } finally {
+            GL11.glEnd()
+            endWindowQuads()
+        }
+        return true
     }
 }
 
@@ -217,6 +301,7 @@ internal object DesktopWorldCanvases : AutoCloseable {
 
     private val entries = CopyOnWriteArrayList<Entry>()
     internal class RangeEntry(val density: Density, val frame: () -> WorldVisuals) {
+        var simpleEffectsRendered: WorldVisuals? = null
         var rendered: WorldVisuals? = null
         var pending: WorldVisuals? = null
     }
@@ -252,11 +337,15 @@ internal object DesktopWorldCanvases : AutoCloseable {
     }
 
     fun draw(engine: GameEngine) {
-        DesktopTerritoryOverlayRenderer.draw(engine)
+        DesktopOverlayRenderer.draw(engine)
         var hasRanges = false
         for (entry in rangeEntries) {
             entry.rendered = null
-            entry.pending = if (rangeShaderFailed) null else entry.frame().takeIf { it.ranges.isNotEmpty() }
+            val frame = entry.frame()
+            entry.simpleEffectsRendered = if (engine.gameLoopActive &&
+                DesktopOverlayRenderer.drawSimpleEffects(frame, entry.density, engine)
+            ) frame else null
+            entry.pending = if (rangeShaderFailed) null else frame.takeIf { it.ranges.isNotEmpty() }
             hasRanges = hasRanges || entry.pending != null
         }
         if (!engine.gameLoopActive || !hasRanges && entries.none { active(it) }) return
@@ -354,6 +443,7 @@ internal object DesktopWorldCanvases : AutoCloseable {
     }
 
     override fun close() {
+        DesktopDamageDigits.close()
         rangeShader.close()
         rangeShaderFailed = false
         surface?.close(); surface = null
@@ -378,6 +468,7 @@ internal actual class WorldRangeShaderBinding actual constructor() {
     private var entry: DesktopWorldCanvases.RangeEntry? = null
 
     actual fun register(density: Density, frame: () -> WorldVisuals): AutoCloseable {
+        DesktopDamageDigits.prepare()
         val registered = DesktopWorldCanvases.RangeEntry(density, frame)
         entry = registered
         val subscription = DesktopWorldCanvases.registerRange(registered)
@@ -388,4 +479,5 @@ internal actual class WorldRangeShaderBinding actual constructor() {
     }
 
     actual fun drew(frame: WorldVisuals): Boolean = entry?.rendered === frame
+    actual fun drewSimpleEffects(frame: WorldVisuals): Boolean = entry?.simpleEffectsRendered === frame
 }

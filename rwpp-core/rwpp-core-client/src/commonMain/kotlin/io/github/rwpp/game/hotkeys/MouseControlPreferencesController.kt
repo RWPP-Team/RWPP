@@ -11,8 +11,7 @@ package io.github.rwpp.game.hotkeys
 
 import com.corrodinggames.rts.game.units.actions.ActionType
 import com.corrodinggames.rts.gameFramework.GameEngine
-import io.github.rwpp.appKoin
-import io.github.rwpp.config.Settings
+import io.github.rwpp.logic.GameVisualSettings
 import io.github.rwpp.logic.mouse.MouseControlButtonRules
 import io.github.rwpp.mixin.hud.NativeInterfaceAccess
 
@@ -21,7 +20,7 @@ internal object MouseControlPreferencesController {
     fun nativeMouseOrders(nativeValue: Int): Int = MouseControlButtonRules.nativeMouseOrders(
         if (runCatching { GameEngine.isDesktopVersion() && GameEngine.getInstance().settings.mouseSupport }
                 .getOrDefault(false)
-        ) runCatching { appKoin.get<Settings>().mouseOrderButton }.getOrDefault(0) else 0,
+        ) GameVisualSettings.get()?.mouseOrderButton ?: 0 else 0,
         nativeValue,
     )
 
@@ -42,8 +41,8 @@ internal object MouseControlPreferencesController {
 
     fun confirmButton(actionType: String?): Int? = MouseControlButtonRules.confirmButton(
         actionType,
-        runCatching { appKoin.get<Settings>().mouseBuildConfirmButton }.getOrDefault(0),
-        runCatching { appKoin.get<Settings>().actionConfirmButtons }.getOrDefault(emptyMap()),
+        GameVisualSettings.get()?.mouseBuildConfirmButton ?: 0,
+        GameVisualSettings.get()?.actionConfirmButtons ?: emptyMap(),
     )
 
     fun placementButtonPressedOverride(): Boolean? {

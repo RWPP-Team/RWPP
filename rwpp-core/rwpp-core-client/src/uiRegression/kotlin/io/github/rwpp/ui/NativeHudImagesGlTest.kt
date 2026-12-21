@@ -5,6 +5,10 @@ import com.corrodinggames.rts.game.RWGameEngine
 import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.java.JavaBitmap
 import com.corrodinggames.rts.java.JavaCanvas
+import io.github.rwpp.graphics.ActionImages
+import io.github.rwpp.graphics.HudIconKey
+import io.github.rwpp.graphics.HudIconRequest
+import io.github.rwpp.graphics.releaseNativeHudTarget
 import io.github.rwpp.graphics.withNativeHudCanvas
 import org.junit.Assume
 import org.lwjgl.opengl.ContextAttribs
@@ -65,6 +69,26 @@ class NativeHudImagesGlTest {
             assertEquals(0xffe04020.toInt(), pixels[20 * 96 + 48], "top must remain red after GPU readback")
             assertEquals(0xff2040e0.toInt(), pixels[76 * 96 + 48], "bottom must remain blue after GPU readback")
             assertSame(renderer, engine.graphics)
+            val key = HudIconKey(JavaBitmap::class.java, "native-readback", 0, 1, 0, 0, 0,
+                texture.id, texture.version, 0, 0, 4, 4, -1, 0, 0, 0, 0, 0, 0)
+            val request = HudIconRequest(key, null, null, com.corrodinggames.rts.game.Team.blankPlayer, texture, null)
+            ActionImages.clear()
+            assertNull(ActionImages.request(request, visible = true))
+            synchronized(engine.renderLock) {
+                ActionImages.renderPending()
+                if (org.lwjgl.opengl.GLContext.getCapabilities().OpenGL32) {
+                    assertNull(ActionImages.request(request), "An in-flight image must not be published yet")
+                    org.lwjgl.opengl.GL11.glFinish()
+                    ActionImages.renderPending()
+                }
+            }
+            assertNotNull(ActionImages.request(request)).readPixels(pixels)
+            assertEquals(0xffe04020.toInt(), pixels[20 * 96 + 48])
+            assertEquals(0xff2040e0.toInt(), pixels[76 * 96 + 48])
+            assertEquals(0, org.lwjgl.opengl.GL11.glGetInteger(org.lwjgl.opengl.GL21.GL_PIXEL_PACK_BUFFER_BINDING))
+            val cleared = synchronized(engine.renderLock) { withNativeHudCanvas { } }
+            cleared.readPixels(pixels)
+            assertTrue(pixels.all { it == 0 }, "Reusing the icon framebuffer must clear both color and alpha")
             val failure = assertFailsWith<IllegalStateException> {
                 synchronized(engine.renderLock) { withNativeHudCanvas { error("native draw failure") } }
             }
@@ -81,6 +105,8 @@ class NativeHudImagesGlTest {
                 "Compose owns its pixels after native target/source release"
             )
         } finally {
+            releaseNativeHudTarget()
+            ActionImages.clear()
             texture?.disposeBitmap()
             singleton.set(null, previous)
             nativeFields.zip(nativeValues).forEach { (field, value) -> field.set(null, value) }

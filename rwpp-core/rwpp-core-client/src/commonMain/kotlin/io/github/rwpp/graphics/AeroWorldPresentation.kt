@@ -389,6 +389,11 @@ internal class AeroWorldPresentation {
 /** Follow tracked effects, selected units and native group members without scanning the world. */
 internal object NativeWorldPresentation {
     private val listeners = CopyOnWriteArrayList<AeroWorldPresentation>()
+
+    fun clearForModReload() {
+        listeners.forEach(AeroWorldPresentation::clear)
+    }
+
     fun register(presentation: AeroWorldPresentation): AutoCloseable {
         listeners.add(presentation)
         return AutoCloseable { listeners.remove(presentation); presentation.clear() }

@@ -519,6 +519,7 @@ internal class CommandHoverState {
 internal class CommandVisibility {
     @Volatile
     var ids: Set<String> = emptySet()
+    var hoveredId: String? = null
 }
 
 internal class CommandGeometry {
@@ -711,7 +712,7 @@ private class CommandButtonFrameBuilder {
         actions: List<SpecialAction>,
         touch: Boolean,
         productionSelection: HudProductionSelection,
-        visibleIds: Set<String>,
+        visibility: CommandVisibility,
         displayedImages: MutableMap<String, ImageBitmap>,
     ): List<CommandButton> {
         while (callbacks.size > actions.size) callbacks.removeAt(callbacks.lastIndex)
@@ -720,6 +721,7 @@ private class CommandButtonFrameBuilder {
         val showEconomy = io.github.rwpp.logic.GameVisualSettings.get()?.showFactoryEconomy ?: true
         economy.beginFrame(if (showEconomy) primary else null, nowNanos)
         val primaryType = primary?.unitTypeInterface
+        val visibleIds = visibility.ids
         val productionId = productionSelection.identity
         val allowSalvo = !engine.replayEngine.isPlayingReplay && !isAeroLiveObserver(engine)
         val roomRules = hudRoomRules()
@@ -782,18 +784,30 @@ private class CommandButtonFrameBuilder {
             // border pulse from isSpecialActionUsable. Using the pulse as "usable" turned every
             // unaffordable action red.
             val usable = hudActionAffordableForSelection(action, selection)
-            val flash = runCatching { engine.interfaceEngine.isSpecialActionUsable(action) }
-                .getOrDefault(false)
+            // Only visible, undimmed actions can show the native blinking hint.
+            val flash = visible && !restricted && !dimmed &&
+                    runCatching { engine.interfaceEngine.isSpecialActionUsable(action) }.getOrDefault(false)
             val category = action.actionCategory
             val salvoActive = TargetedSalvo.isActive(engine.interfaceEngine, action)
             val active = holdFire == HoldFireState.ON ||
                     engine.interfaceEngine.activeSpecialAction === action && !salvoActive
             val demoBlocked = BattleInterface.isSpecialActionDemoBlocked(action)
-            val statusNotice = hudActionStatusNotice(
+            // Lock reasons and cooldown text only appear in tooltips and the touch queue.
+            // Keep sampling the hovered button so an open tooltip tracks native changes.
+            val trackNotice = touch || visibility.hoveredId == identity ||
+                    showSalvo && visibility.hoveredId == actionCallbacks.salvoIdentity
+            val statusNotice = if (trackNotice) hudActionStatusNotice(
                 action, owner, selection, usable = usable, demoBlocked = demoBlocked,
-            )
+            ) else null
             val techLevel = action.unitType?.techLevel ?: action.techLevel
             val economyValue = economy.sample(action)
+            fun resolveInfo(): CommandInfo {
+                // Pointer entry can precede the next native update.
+                val notice = statusNotice ?: if (!touch && (!usable || demoBlocked)) {
+                    hudActionStatusNotice(action, owner, selection, usable, demoBlocked)
+                } else null
+                return hudActionInfo(action, owner, shortages, economyValue, notice)
+            }
             val old = published.getOrNull(buttonScratch.size)
             val hotkey = hotkeys.getOrNull(index)?.button?.getBindingLabel()
                 ?.takeUnless { it.substringAfterLast('+').equals("UNKNOWN", ignoreCase = true) }.orEmpty()
@@ -817,7 +831,7 @@ private class CommandButtonFrameBuilder {
                     cooldown = cooldown,
                     queued = queued,
                     image = image,
-                    info = { hudActionInfo(action, owner, shortages, economyValue, statusNotice) },
+                    info = { resolveInfo() },
                     activate = actionCallbacks.activate,
                     showInfo = showInfo,
                     glyph = glyph,
@@ -848,7 +862,7 @@ private class CommandButtonFrameBuilder {
                     identity = actionCallbacks.salvoIdentity,
                     hotkey = "",
                     info = {
-                        val details = hudActionInfo(action, owner, shortages, economyValue, statusNotice)
+                        val details = resolveInfo()
                         details.copy(title = readI18n("rwpp.hud.targetedSalvo", details.title))
                     },
                     activate = actionCallbacks.activateSalvo,
@@ -1042,9 +1056,11 @@ internal fun CommandSurface(
     placementActive: () -> Boolean = { false },
     touch: Boolean = false,
     productionSelection: HudProductionSelection? = null,
+    visible: Boolean = true,
 ) {
-    val geometry = remember { CommandGeometry() }
-    val text = rememberTextMeasurer()
+    val geometry = remember(visible) { CommandGeometry() }
+    // Keep visible captions and shortcuts together even on densely packed mod action grids.
+    val text = rememberTextMeasurer(cacheSize = 128)
     val colors = MaterialTheme.colorScheme
     val themeStyle = LocalRwppThemeStyle.current
     val themeClock = LocalRwppThemeClock.current
@@ -1063,7 +1079,7 @@ internal fun CommandSurface(
     var hoveredIndex by remember { mutableIntStateOf(-1) }
     val minimumThumb = if (touch) 32.dp else 18.dp
     val scrollbarWidth = if (touch) 26.dp else 12.dp
-    val hoverState = remember { CommandHoverState() }
+    val hoverState = remember(visible) { CommandHoverState() }
 
     fun tooltip(point: Offset, info: CommandInfo, placementPreview: Boolean = false): CommandTooltip {
         val y = consoleCoordinates[0]?.takeIf { it.isAttached }?.localToRoot(point)?.y
@@ -1078,6 +1094,7 @@ internal fun CommandSurface(
      */
     fun showHoverInfo(point: Offset, force: Boolean = false) {
         if (placementActive()) {
+            visibility?.hoveredId = null
             hoverState.frame = null
             CommandHover.clear()
             return
@@ -1092,6 +1109,7 @@ internal fun CommandSurface(
             else -> -2
         }
         if (!force && target == hoverState.target && currentFrame === hoverState.frame) return
+        visibility?.hoveredId = if (target >= 0) button?.identity else null
         hoverState.frame = currentFrame
         hoverState.target = target
         hoverState.point = point
@@ -1104,6 +1122,7 @@ internal fun CommandSurface(
 
     /** An external dismissal must not leave the cache claiming the panel is still shown. */
     fun invalidateHoverInfo() {
+        visibility?.hoveredId = null
         hoverState.frame = null
         hoverState.target = -2
     }
@@ -1116,7 +1135,13 @@ internal fun CommandSurface(
     }
 
     // A selection change replaces the frame while the pointer rests on the panel.
-    LaunchedEffect(Unit) {
+    LaunchedEffect(visible) {
+        if (!visible) {
+            pressed = false
+            pressedIndex = -1
+            hoveredIndex = -1
+            return@LaunchedEffect
+        }
         snapshotFlow { frame.value }.collect {
             val point = hoverState.point
             if (hoverState.mouse && point != null) showHoverInfo(point, force = true)
@@ -1141,7 +1166,7 @@ internal fun CommandSurface(
         derivedStateOf { frame.value.buttons.any { it.flash && !it.restricted && !it.dimmed } }
     }
     val staticPulseState = remember { mutableFloatStateOf(0f) }
-    val borderPulseState: State<Float> = if (animations && hasFlashingButton) {
+    val borderPulseState: State<Float> = if (visible && animations && hasFlashingButton) {
         val borderPulse = rememberInfiniteTransition(label = "actionBorder")
         borderPulse.animateFloat(
             initialValue = 0f,
@@ -1158,15 +1183,19 @@ internal fun CommandSurface(
     } else {
         staticPulseState
     }
-    DisposableEffect(productionSelection) {
+    DisposableEffect(productionSelection, visible) {
         onDispose {
             visibility?.ids = emptySet()
+            visibility?.hoveredId = null
             CommandHover.clear()
             CommandPointer.inPanel = false
             if (productionSelection != null) HudQueuePopupTouch.dismiss(productionSelection)
         }
     }
-    Canvas(modifier.onGloballyPositioned {
+    // Keep the text cache and animation state mounted across desktop deselection.
+    if (!visible) return
+    // A moving minimap viewport must not invalidate the command grid's drawing instructions.
+    Canvas(modifier.graphicsLayer().onGloballyPositioned {
         consoleCoordinates[0] = it
         anchor = it.boundsInRoot()
     }
@@ -1559,7 +1588,7 @@ internal fun CommandSurface(
                 text, value, topLeft = position, size = Size(width.coerceAtLeast(1f), height.coerceAtLeast(1f)),
                 style = TextStyle(
                     color = color, fontSize = font.sp,
-                    shadow = Shadow(Color.Black.copy(alpha = 0.85f), Offset(1f, 1f), 2f)
+                    shadow = Shadow(Color.Black.copy(alpha = 0.85f), Offset(1f, 1f), if (touch) 2f else 0f)
                 ),
                 maxLines = 2, overflow = TextOverflow.Ellipsis
             )
@@ -1686,7 +1715,7 @@ internal fun CommandSurface(
                             economyReserved = origin.x + extent.width - left
                         }
                         val captionHeight = minOf(30.dp.toPx(), extent.height - 4.dp.toPx())
-                        label(
+                        if (button.label.isNotEmpty()) label(
                             commandButtonCaption(button.label, CustomResource.CREDITS in button.shortages.upfront),
                             origin + Offset(6.dp.toPx(), extent.height - captionHeight),
                             // The caption shares the bottom edge with the economy chip.
@@ -1807,8 +1836,8 @@ internal fun GameScreen.AeroCommandConsole() {
     val target = selectedUnits.firstOrNull()
     val touch = io.github.rwpp.appKoin.get<io.github.rwpp.AppContext>().isAndroid()
     val productionSelection = remember { HudProductionSelection() }
-    val queueAction = commands.firstOrNull {
-        productionSelection.identity == "${System.identityHashCode(target)}:${it.actionIdString}"
+    val queueAction = productionSelection.identity?.let { selectedId ->
+        commands.firstOrNull { selectedId == "${System.identityHashCode(target)}:${it.actionIdString}" }
     }
     var showPingPicker by remember { mutableStateOf(false) }
     LaunchedEffect(target) {
@@ -1883,7 +1912,7 @@ internal fun GameScreen.AeroCommandConsole() {
         }
         val nextButtons = buttonFrameBuilder.build(
             engine, primary, selection, commandActions, touch, productionSelection,
-            visibleIds, displayedImages,
+            visibility, displayedImages,
         )
         val health = primary?.let { unitHealthRatio(it.hp, it.maxHp) } ?: 0f
         val shield = primary?.let { unitHealthRatio(it.shield, it.maxShield) } ?: 0f
@@ -1902,16 +1931,19 @@ internal fun GameScreen.AeroCommandConsole() {
             compactAndroid = touch && io.github.rwpp.api.ui.core.LocalWindowManager.current == WindowManager.Small,
         )
         Spacer(Modifier.height(6.dp))
-        if (target != null || isEditMode) {
-            if (touch && target !is com.corrodinggames.rts.game.units.EditorUnit) AeroButton(
+        val showCommands = target != null || isEditMode
+        if (touch && showCommands && target !is com.corrodinggames.rts.game.units.EditorUnit) {
+            AeroButton(
                 readI18n("rwpp.hud.selection.clearAll"),
                 onClick = NativeHudGroups::clearSelection, modifier = Modifier.fillMaxWidth(),
                 clickSound = io.github.rwpp.sound.Sounds.cancel
             )
-            Box(Modifier.fillMaxWidth().weight(1f)) {
+        }
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            if (!touch || showCommands) {
                 CommandSurface(model, Modifier.fillMaxSize(), isEditMode, visibility, placementActive = {
                     GameEngine.getInstance()?.interfaceEngine?.activeSpecialAction?.actionType == ActionType.placeBuilding
-                }, touch = touch, productionSelection = productionSelection.takeIf { touch })
+                }, touch = touch, productionSelection = productionSelection.takeIf { touch }, visible = showCommands)
                 val queueButton = productionSelection.identity?.let { identity ->
                     model.value.buttons.firstOrNull { it.identity == identity && it.opensTouchQueue }
                 }?.takeUnless { isEditMode || showPauseMenu }
@@ -1925,23 +1957,26 @@ internal fun GameScreen.AeroCommandConsole() {
                     SideEffect { HudQueuePopupTouch.dismiss(productionSelection) }
                 }
             }
-        } else if (showPingPicker) {
-            HudMapPingPicker(
-                onDismiss = { showPingPicker = false },
-                modifier = Modifier.fillMaxWidth().weight(1f)
-            )
-        } else {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                AeroButton(
-                    readI18n("rwpp.hud.shortcuts.chat"),
-                    onClick = { isSendingTeamChat = false; showSendMessageDialog() },
-                    modifier = Modifier.weight(1f),
-                    clickSound = io.github.rwpp.sound.Sounds.openPopup
-                )
-                AeroButton(
-                    readI18n("rwpp.hud.shortcuts.ping"), onClick = { showPingPicker = true },
-                    modifier = Modifier.weight(1f), clickSound = io.github.rwpp.sound.Sounds.select
-                )
+            if (!showCommands) {
+                if (showPingPicker) {
+                    HudMapPingPicker(
+                        onDismiss = { showPingPicker = false },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AeroButton(
+                            readI18n("rwpp.hud.shortcuts.chat"),
+                            onClick = { isSendingTeamChat = false; showSendMessageDialog() },
+                            modifier = Modifier.weight(1f),
+                            clickSound = io.github.rwpp.sound.Sounds.openPopup
+                        )
+                        AeroButton(
+                            readI18n("rwpp.hud.shortcuts.ping"), onClick = { showPingPicker = true },
+                            modifier = Modifier.weight(1f), clickSound = io.github.rwpp.sound.Sounds.select
+                        )
+                    }
+                }
             }
         }
     }
