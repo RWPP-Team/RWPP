@@ -16,5 +16,12 @@ object RwppExtensionRuntime {
         check(this.context == null) { "RWPP Extension.onLoad was called more than once" }
         this.context = context
         WorldGraphicsEnhancements.installBridgeHost()
+        io.github.rwpp.api.extension.SoundPackBridge.legacyPreferences = {
+            io.github.rwpp.logic.GameVisualSettings.get()?.let {
+                io.github.rwpp.api.extension.SoundPackPreferences(
+                    it.enhancedGameSounds, it.enhancedWorldAmbience, it.worldAmbienceVolume,
+                )
+            }
+        }
     }
 }

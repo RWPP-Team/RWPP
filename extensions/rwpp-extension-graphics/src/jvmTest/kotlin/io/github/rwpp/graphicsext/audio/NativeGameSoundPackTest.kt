@@ -1,4 +1,4 @@
-package io.github.rwpp.game.audio
+package io.github.rwpp.graphicsext.audio
 
 import com.corrodinggames.rts.game.units.MovementType
 import com.corrodinggames.rts.game.units.custom.SoundSet
@@ -6,10 +6,10 @@ import com.corrodinggames.rts.gameFramework.sound.SoundEngine
 import com.corrodinggames.rts.gameFramework.sound.SoundFactory
 import com.corrodinggames.rts.gameFramework.sound.SoundHandle
 import com.corrodinggames.rts.gameFramework.utility.AssetInputStream
-import io.github.rwpp.mixin.audio.NativeCustomUnitSilentWeaponSoundMixin
-import io.github.rwpp.mixin.audio.NativeExperimentalHoverTankSoundMixin
-import io.github.rwpp.mixin.audio.NativeSoundReplacementMixin
-import io.github.rwpp.mixin.audio.NativeWaterExplosionSoundMixin
+import io.github.rwpp.graphicsext.mixin.NativeCustomUnitSilentWeaponSoundMixin
+import io.github.rwpp.graphicsext.mixin.NativeExperimentalHoverTankSoundMixin
+import io.github.rwpp.graphicsext.mixin.NativeSoundReplacementMixin
+import io.github.rwpp.graphicsext.mixin.NativeWaterExplosionSoundMixin
 import kim.der.relaycn.asm.AsmRegistry
 import kim.der.relaycn.asm.transformer.AsmProcessor
 import org.objectweb.asm.ClassReader
@@ -102,7 +102,7 @@ class NativeGameSoundPackTest {
             }
             val invokesHook = loadSounds.instructions.toArray().any { insn ->
                 insn is MethodInsnNode &&
-                    insn.owner == "io/github/rwpp/mixin/audio/NativeSoundReplacementMixin" &&
+                    insn.owner == "io/github/rwpp/graphicsext/mixin/NativeSoundReplacementMixin" &&
                     insn.name == "installEnhancedGameSounds"
             }
             assertTrue(invokesHook, "Expected loadSounds to invoke NativeSoundReplacementMixin.installEnhancedGameSounds")

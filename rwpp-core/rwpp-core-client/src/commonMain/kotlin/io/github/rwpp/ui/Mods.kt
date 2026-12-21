@@ -79,6 +79,9 @@ private class ModCardInfo(val mod: Mod) {
 
 @Single
 class ModsScreen : Screen {
+    // Keep unapplied changes detectable when this singleton screen is reopened.
+    private var appliedSelection by mutableStateOf<Map<Int, Boolean>?>(null)
+
     @Composable
     override fun Content() {
         val navigator = LocalScreenNavigator.current
@@ -93,6 +96,11 @@ class ModsScreen : Screen {
         var reloadActive by remember { mutableStateOf(false) }
         var updated by remember { mutableStateOf(false) }
         var enabledChanged by remember { mutableStateOf(false) }
+
+        fun selection() = mods.associate { it.mod.modId to it.mod.disabled }
+        val selectionChanged = remember(mods, enabledChanged, updated, appliedSelection) {
+            appliedSelection?.let { it != selection() } == true
+        }
 
         val filteredMods = remember(mods, filter, updated) {
             mods.filter { it.title.contains(filter, ignoreCase = true) }
@@ -109,6 +117,7 @@ class ModsScreen : Screen {
         LaunchedEffect(Unit) {
             try {
                 mods = scanMods().map(::ModCardInfo)
+                if (appliedSelection == null) appliedSelection = selection()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -156,6 +165,7 @@ class ModsScreen : Screen {
 
         fun reload() = launchModReload {
             showMods(applyModSelection(reloadData = !GameEngine.getInstance().networkEngine.networked))
+            appliedSelection = selection()
             game.invalidateMapCatalog()
         }
 
@@ -183,34 +193,41 @@ class ModsScreen : Screen {
 
         }
         val filters: @Composable () -> Unit = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AeroTextField(
-                    value = filter,
-                    onValueChange = { filter = it },
-                    placeholder = readI18n("rwpp.mod.filter"),
-                    modifier = Modifier.weight(1f),
-                    leadingIcon = {
-                        Icon(
-                            Icons.Default.Search,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AeroTextField(
+                        value = filter,
+                        onValueChange = { filter = it },
+                        placeholder = readI18n("rwpp.mod.filter"),
+                        modifier = Modifier.weight(1f),
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    )
 
-                AeroButton(
-                    text = readI18n("rwpp.mod.disableAll"),
-                    modifier = Modifier.width(130.dp),
-                    isDanger = true,
-                    onClick = {
-                        mods.forEach { it.mod.disabled = true }
-                        enabledChanged = !enabledChanged
-                    }
+                    AeroButton(
+                        text = readI18n("rwpp.mod.disableAll"),
+                        modifier = Modifier.width(130.dp),
+                        isDanger = true,
+                        onClick = {
+                            mods.forEach { it.mod.disabled = true }
+                            enabledChanged = !enabledChanged
+                        }
+                    )
+                }
+                if (selectionChanged) Text(
+                    text = readI18n("rwpp.mod.reloadRequired"),
+                    color = MaterialTheme.colorScheme.tertiary,
+                    style = MaterialTheme.typography.bodyMedium,
                 )
             }
 
@@ -250,11 +267,12 @@ class ModsScreen : Screen {
                     accentColor = MaterialTheme.colorScheme.tertiary,
                     modifier = Modifier.weight(1f),
                     onClick = {
-                        launchModReload {
-                            applyModSelection(reloadData = !GameEngine.getInstance().networkEngine.networked)
+                        if (selectionChanged) launchModReload {
+                            showMods(applyModSelection(reloadData = !GameEngine.getInstance().networkEngine.networked))
+                            appliedSelection = selection()
                             game.invalidateMapCatalog()
                             navigator.pop()
-                        }
+                        } else if (!reloadActive) navigator.pop()
                     }
                 )
             }

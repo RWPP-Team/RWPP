@@ -5,14 +5,14 @@
  * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE-RWPP-SHIELD.md
  */
 
-package io.github.rwpp.game.audio
+package io.github.rwpp.graphicsext.audio
 
 import com.corrodinggames.rts.gameFramework.sound.SoundEngine
 import com.corrodinggames.rts.gameFramework.sound.SoundFactory
 import com.corrodinggames.rts.gameFramework.sound.SoundHandle
 import com.corrodinggames.rts.gameFramework.utility.AssetInputStream
 import io.github.rwpp.api.logging.logger
-import io.github.rwpp.logic.GameVisualSettings
+import io.github.rwpp.graphicsext.GraphicsExtensionSettings
 import java.io.InputStream
 
 /**
@@ -68,10 +68,16 @@ internal object NativeGameSoundPack {
     private var overridePreference: Boolean? = null
 
     fun isEnhancedEnabled(): Boolean =
-        GameVisualSettings.get()?.enhancedGameSounds ?: overridePreference ?: true
+        overridePreference ?: GraphicsExtensionSettings.audioPreferences().enhancedGameSounds
 
     fun setOverridePreference(enabled: Boolean?) {
         overridePreference = enabled
+    }
+
+    fun restoreVanilla() {
+        for (slot in slots) {
+            (slot.getter() as? SwitchableSoundHandle)?.let { slot.setter(it.vanilla) }
+        }
     }
 
     internal fun openResource(path: String): InputStream? =

@@ -551,35 +551,6 @@ class SettingsScreen(
                                         SettingsSliderRW("gameVolume")
                                         SettingsSliderRW("interfaceVolume")
                                         SettingsSliderRW("musicVolume")
-                                        AeroSettingToggle(
-                                            label = readI18n("rwpp.settings.enhancedGameSounds"),
-                                            defaultValue = settings.enhancedGameSounds,
-                                            subLabel = readI18n("rwpp.settings.enhancedGameSounds.hint"),
-                                            onCheckedChange = { settings.enhancedGameSounds = it },
-                                        )
-                                        var enhancedWorldAmbience by remember { mutableStateOf(settings.enhancedWorldAmbience) }
-                                        var worldAmbienceVolume by remember { mutableStateOf(settings.worldAmbienceVolume.coerceIn(0f, 1.5f)) }
-                                        AeroSettingToggle(
-                                            label = readI18n("rwpp.settings.enhancedWorldAmbience"),
-                                            defaultValue = enhancedWorldAmbience,
-                                            subLabel = readI18n("rwpp.settings.enhancedWorldAmbience.hint"),
-                                            onCheckedChange = {
-                                                enhancedWorldAmbience = it
-                                                settings.enhancedWorldAmbience = it
-                                            },
-                                        )
-                                        if (enhancedWorldAmbience) {
-                                            AeroSettingSlider(
-                                                value = worldAmbienceVolume,
-                                                onValueChange = {
-                                                    worldAmbienceVolume = it
-                                                    settings.worldAmbienceVolume = it
-                                                },
-                                                label = readI18n("rwpp.settings.worldAmbienceVolume"),
-                                                valueRange = 0f..1.5f,
-                                                valueFormat = { "${(it * 100f).toInt()}%" },
-                                            )
-                                        }
                                         MusicPreferences(settings)
                                     }
 

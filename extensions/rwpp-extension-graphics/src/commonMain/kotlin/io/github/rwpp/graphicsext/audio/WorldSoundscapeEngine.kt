@@ -5,7 +5,7 @@
  * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE-RWPP-SHIELD.md
  */
 
-package io.github.rwpp.game.audio
+package io.github.rwpp.graphicsext.audio
 
 import com.corrodinggames.rts.game.map.Map as NativeMap
 import com.corrodinggames.rts.game.units.MovementType
@@ -27,7 +27,7 @@ import com.corrodinggames.rts.gameFramework.sound.SoundEngine
 import com.corrodinggames.rts.gameFramework.sound.SoundHandle
 import com.corrodinggames.rts.gameFramework.utility.AssetInputStream
 import io.github.rwpp.api.logging.logger
-import io.github.rwpp.logic.GameVisualSettings
+import io.github.rwpp.graphicsext.GraphicsExtensionSettings
 import java.io.InputStream
 import java.lang.reflect.Field
 import kotlin.math.abs
@@ -240,10 +240,10 @@ internal object WorldSoundscapeEngine {
     }
 
     fun isEnabled(): Boolean =
-        GameVisualSettings.get()?.enhancedWorldAmbience ?: true
+        GraphicsExtensionSettings.audioPreferences().enhancedWorldAmbience
 
     fun ambienceVolume(): Float =
-        (GameVisualSettings.get()?.worldAmbienceVolume ?: 0.75f).coerceIn(0f, 1.5f)
+        (GraphicsExtensionSettings.audioPreferences().worldAmbienceVolume).coerceIn(0f, 1.5f)
 
     internal fun openResource(path: String): InputStream? =
         WorldSoundscapeEngine::class.java.classLoader?.getResourceAsStream(path)

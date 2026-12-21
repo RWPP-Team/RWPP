@@ -174,6 +174,9 @@ tasks.register("verifyJvmGraphicsExtension") {
                 "Graphics extension locale keys differ: ${(tables[0].keys - tables[1].keys) + (tables[1].keys - tables[0].keys)}"
             }
             check(zip.getEntry("rwpp/hd_sprites/flame.png") != null) { "Missing HD firing sprites in graphics archive" }
+            for (resource in listOf("openhv/attack.wav", "soundscape/move_tank_tread.ogg")) {
+                check(zip.getEntry("rwpp/sounds/$resource") != null) { "Missing graphics sound pack resource: $resource" }
+            }
             check(zip.getEntry("io/github/rwpp/graphicsext/dlss5/CommunityDlss5Control.cs") != null) {
                 "Missing CommunityDlss5Control.cs in JVM graphics archive"
             }

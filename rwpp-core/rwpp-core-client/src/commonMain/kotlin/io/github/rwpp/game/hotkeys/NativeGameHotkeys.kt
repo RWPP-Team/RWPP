@@ -17,7 +17,7 @@ import com.corrodinggames.rts.gameFramework.InputControllerKeyInput
 import com.corrodinggames.rts.gameFramework.gui.BattleInterface
 import io.github.rwpp.api.i18n.readI18n
 import io.github.rwpp.config.Settings
-import io.github.rwpp.game.audio.WorldSoundscapeEngine
+import io.github.rwpp.api.extension.SoundPackBridge
 import io.github.rwpp.game.building.BuildingPlanningController
 import io.github.rwpp.game.hud.HoldFireAction
 import io.github.rwpp.game.hud.isAeroLiveObserver
@@ -198,11 +198,11 @@ internal object NativeGameHotkeys {
             if (io.github.rwpp.graphics.nativeWorldFrame(engine) == null) {
                 BuildingPlanningController.onGameUpdate(true)
                 TouchShiftController.reset()
-                WorldSoundscapeEngine.reset()
+                SoundPackBridge.provider?.reset()
                 return
             }
             apply(settings)
-            WorldSoundscapeEngine.updateOnGameThread(engine)
+            SoundPackBridge.provider?.update(engine)
             BuildingPlanningController.onGameUpdate(blocked)
             if (!blocked && followSelectionButton.isPressed) toggleFollowSelection(engine, settings)
             SelectionCameraFollowController.updateOnGameThread(
@@ -527,7 +527,7 @@ internal object NativeGameHotkeys {
         TouchShiftController.reset()
         SelectionHotkeyFeedback.clear()
         ReverseMoveController.resetState()
-        WorldSoundscapeEngine.reset()
+        SoundPackBridge.provider?.reset()
     }
 
     fun toggleFollowSelection(

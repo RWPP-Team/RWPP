@@ -9,32 +9,44 @@ package io.github.rwpp.graphics
 import android.graphics.Paint
 import com.corrodinggames.rts.gameFramework.render.GraphicsEngine
 import com.corrodinggames.rts.java.JavaCanvas
+import kotlin.math.ceil
+
+private data class MapFontKey(val original: Paint, val size: Float)
+private val mapFontPaints = object : LinkedHashMap<MapFontKey, Paint>(32, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<MapFontKey, Paint>?) = size > 128
+}
 
 actual fun drawScaledMapText(
     graphics: GraphicsEngine, text: String, x: Float, y: Float, paint: Paint, scale: Float, renderScale: Float,
 ) {
+    if (!scale.isFinite() || scale <= 0f) return
+    // Round upward to quarter-size steps: generate enough glyph pixels without creating
+    // another Slick font atlas for every fractional camera zoom value.
+    val rasterScale = (ceil(scale * 4f) / 4f).coerceAtLeast(0.25f)
+    val size = paint.textSize * rasterScale
+    val scaledPaint = mapFontPaints.getOrPut(MapFontKey(paint, size)) { Paint() }.apply {
+        set(paint)
+        textSize = size
+        strokeWidth = paint.strokeWidth * rasterScale
+        isAntiAlias = true
+    }
     val slick = (graphics as? JavaCanvas)?.slickGraphics
     if (slick == null) {
-        graphics.save()
-        try {
-            graphics.scaleAroundPoint(scale, scale, x, y)
-            graphics.drawText(text, x, y, paint)
-        } finally {
-            graphics.restore()
-        }
+        scaledPaint.textSize = paint.textSize * scale
+        scaledPaint.strokeWidth = paint.strokeWidth * scale
+        graphics.drawText(text, x, y, scaledPaint)
         return
     }
 
-    // JavaCanvas transforms text coordinates only. Scale the glyphs in Slick while keeping
-    // the original paint size so zooming reuses the same font atlas and cached glyphs.
+    // Rasterize at the enlarged size, then only downsample the fractional remainder.
     val pivotX = x * renderScale
     val pivotY = y * renderScale
     slick.pushTransform()
     try {
         slick.translate(pivotX, pivotY)
-        slick.scale(scale, scale)
+        slick.scale(scale / rasterScale, scale / rasterScale)
         slick.translate(-pivotX, -pivotY)
-        graphics.drawText(text, x, y, paint)
+        graphics.drawText(text, x, y, scaledPaint)
     } finally {
         slick.popTransform()
     }

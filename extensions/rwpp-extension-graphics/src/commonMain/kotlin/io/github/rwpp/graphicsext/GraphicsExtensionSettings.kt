@@ -7,11 +7,16 @@
 
 package io.github.rwpp.graphicsext
 
+import io.github.rwpp.api.extension.SoundPackBridge
+import io.github.rwpp.api.extension.SoundPackPreferences
 import java.io.File
 import java.util.Properties
 
 /** Persistent configuration owned exclusively by `io.github.rwpp.graphics`. */
 internal data class GraphicsSettingsSnapshot(
+    val enhancedGameSounds: Boolean = true,
+    val enhancedWorldAmbience: Boolean = true,
+    val worldAmbienceVolume: Float = 0.75f,
     val enhancedWorldRendering: Boolean = false,
     val hdRedrawnTextures: Boolean = true,
     val hdTerrainTilesets: Boolean = true,
@@ -31,6 +36,10 @@ internal data class GraphicsSettingsSnapshot(
 )
 
 internal object GraphicsExtensionSettings {
+    @Volatile var enhancedGameSounds: Boolean = true
+    @Volatile var enhancedWorldAmbience: Boolean = true
+    @Volatile var worldAmbienceVolume: Float = 0.75f
+    @Volatile private var audioMigrated = false
     @Volatile var enhancedWorldRendering: Boolean = false
     @Volatile var hdRedrawnTextures: Boolean = true
     @Volatile var hdTerrainTilesets: Boolean = true
@@ -51,26 +60,48 @@ internal object GraphicsExtensionSettings {
     private val ioLock = Any()
     @Volatile private var backingFile: File? = null
 
-    fun snapshot(): GraphicsSettingsSnapshot = GraphicsSettingsSnapshot(
-        enhancedWorldRendering = enhancedWorldRendering,
-        hdRedrawnTextures = hdRedrawnTextures,
-        hdTerrainTilesets = hdTerrainTilesets,
-        worldScreenSpaceReflections = worldScreenSpaceReflections,
-        worldScreenSpaceRayTracing = worldScreenSpaceRayTracing,
-        worldRayTraceSteps = worldRayTraceSteps,
-        worldLightingStrength = worldLightingStrength,
-        worldWaterWaveStrength = worldWaterWaveStrength,
-        worldSurfaceHighlights = worldSurfaceHighlights,
-        worldDynamicBloom = worldDynamicBloom,
-        worldWetGroundStrength = worldWetGroundStrength,
-        worldDynamicLights = worldDynamicLights,
-        worldCombatParticles = worldCombatParticles,
-        worldAtmospherePreset = worldAtmospherePreset,
-        worldWeatherMode = worldWeatherMode,
-        communityDlss5Directory = communityDlss5Directory,
-    )
+    fun snapshot(): GraphicsSettingsSnapshot {
+        audioPreferences()
+        return GraphicsSettingsSnapshot(
+            enhancedGameSounds = enhancedGameSounds,
+            enhancedWorldAmbience = enhancedWorldAmbience,
+            worldAmbienceVolume = worldAmbienceVolume,
+            enhancedWorldRendering = enhancedWorldRendering,
+            hdRedrawnTextures = hdRedrawnTextures,
+            hdTerrainTilesets = hdTerrainTilesets,
+            worldScreenSpaceReflections = worldScreenSpaceReflections,
+            worldScreenSpaceRayTracing = worldScreenSpaceRayTracing,
+            worldRayTraceSteps = worldRayTraceSteps,
+            worldLightingStrength = worldLightingStrength,
+            worldWaterWaveStrength = worldWaterWaveStrength,
+            worldSurfaceHighlights = worldSurfaceHighlights,
+            worldDynamicBloom = worldDynamicBloom,
+            worldWetGroundStrength = worldWetGroundStrength,
+            worldDynamicLights = worldDynamicLights,
+            worldCombatParticles = worldCombatParticles,
+            worldAtmospherePreset = worldAtmospherePreset,
+            worldWeatherMode = worldWeatherMode,
+            communityDlss5Directory = communityDlss5Directory,
+        )
+    }
+
+    fun audioPreferences(): SoundPackPreferences {
+        if (!audioMigrated) synchronized(ioLock) {
+            if (!audioMigrated) SoundPackBridge.legacyPreferences?.invoke()?.let { legacy ->
+                enhancedGameSounds = legacy.enhancedGameSounds
+                enhancedWorldAmbience = legacy.enhancedWorldAmbience
+                worldAmbienceVolume = legacy.worldAmbienceVolume.takeIf { it.isFinite() }?.coerceIn(0f, 1.5f) ?: 0.75f
+                audioMigrated = true
+                backingFile?.let(::saveLocked)
+            }
+        }
+        return SoundPackPreferences(enhancedGameSounds, enhancedWorldAmbience, worldAmbienceVolume)
+    }
 
     fun apply(s: GraphicsSettingsSnapshot) {
+        enhancedGameSounds = s.enhancedGameSounds
+        enhancedWorldAmbience = s.enhancedWorldAmbience
+        worldAmbienceVolume = s.worldAmbienceVolume.takeIf { it.isFinite() }?.coerceIn(0f, 1.5f) ?: 0.75f
         val terrainChanged = (hdRedrawnTextures != s.hdRedrawnTextures) || (hdTerrainTilesets != s.hdTerrainTilesets)
         enhancedWorldRendering = s.enhancedWorldRendering
         hdRedrawnTextures = s.hdRedrawnTextures
@@ -98,6 +129,7 @@ internal object GraphicsExtensionSettings {
             dataDirectory.mkdirs()
             val file = File(dataDirectory, "graphics-settings.properties")
             backingFile = file
+            audioMigrated = false
             if (file.isFile) {
                 loadFromProperties(file)
             } else if (legacySettingsToml != null && legacySettingsToml.isFile) {
@@ -119,6 +151,10 @@ internal object GraphicsExtensionSettings {
         runCatching {
             file.reader(Charsets.UTF_8).use(props::load)
         }.onFailure { return }
+        audioMigrated = props.getProperty("audioMigrated").toBoolean()
+        props.getProperty("enhancedGameSounds")?.toBooleanStrictOrNull()?.let { enhancedGameSounds = it }
+        props.getProperty("enhancedWorldAmbience")?.toBooleanStrictOrNull()?.let { enhancedWorldAmbience = it }
+        props.getProperty("worldAmbienceVolume")?.toFloatOrNull()?.takeIf { it.isFinite() }?.let { worldAmbienceVolume = it.coerceIn(0f, 1.5f) }
         props.getProperty("enhancedWorldRendering")?.toBooleanStrictOrNull()?.let { enhancedWorldRendering = it }
         props.getProperty("hdRedrawnTextures")?.toBooleanStrictOrNull()?.let { hdRedrawnTextures = it }
         props.getProperty("hdTerrainTilesets")?.toBooleanStrictOrNull()?.let { hdTerrainTilesets = it }
@@ -169,6 +205,10 @@ internal object GraphicsExtensionSettings {
     private fun saveLocked(file: File) {
         file.parentFile?.mkdirs()
         val props = Properties().apply {
+            setProperty("audioMigrated", audioMigrated.toString())
+            setProperty("enhancedGameSounds", enhancedGameSounds.toString())
+            setProperty("enhancedWorldAmbience", enhancedWorldAmbience.toString())
+            setProperty("worldAmbienceVolume", worldAmbienceVolume.toString())
             setProperty("enhancedWorldRendering", enhancedWorldRendering.toString())
             setProperty("hdRedrawnTextures", hdRedrawnTextures.toString())
             setProperty("hdTerrainTilesets", hdTerrainTilesets.toString())
@@ -197,6 +237,7 @@ internal object GraphicsExtensionSettings {
     fun resetDefaults() {
         apply(GraphicsSettingsSnapshot())
         backingFile = null
+        audioMigrated = false
     }
 
     val ATMOSPHERE_VALUES = listOf("Natural", "GoldenHour", "Overcast", "NightOps")

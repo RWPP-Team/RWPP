@@ -53,6 +53,11 @@ class GraphicsExtension : Extension {
         )
         GraphicsExtensionSettings.initialize(dataDir, legacyToml)
 
+        context.own(io.github.rwpp.api.extension.SoundPackBridge.register(
+            io.github.rwpp.graphicsext.audio.GraphicsSoundPacks,
+        ))
+        context.own(AutoCloseable { io.github.rwpp.graphicsext.audio.NativeGameSoundPack.restoreVanilla() })
+
         context.own(WorldGraphicsBridge.registerRenderHook(WorldGraphicsRenderBackend))
         context.own(WorldGraphicsBridge.registerTextureHook(WorldHdTextures))
 

@@ -7,10 +7,10 @@
 
 @file:Suppress("UNUSED_PARAMETER", "unused")
 
-package io.github.rwpp.mixin.audio
+package io.github.rwpp.graphicsext.mixin
 
-import io.github.rwpp.game.audio.NativeGameSoundPack
-import io.github.rwpp.game.audio.WorldSoundscapeEngine
+import io.github.rwpp.graphicsext.audio.NativeGameSoundPack
+import io.github.rwpp.graphicsext.audio.WorldSoundscapeEngine
 import kim.der.relaycn.asm.api.annotation.AsmInject
 import kim.der.relaycn.asm.api.annotation.AsmMixin
 import kim.der.relaycn.asm.api.annotation.InjectionPoint

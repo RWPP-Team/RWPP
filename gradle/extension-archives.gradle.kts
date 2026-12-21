@@ -153,14 +153,8 @@ val verifyExtension: (File, Boolean) -> Unit = { archive, android ->
         check(zip.getEntry("composeResources/io.github.rwpp.generated/drawable/logo.png") != null) { "Missing client composeResources" }
         check(zip.getEntry("composeResources/io.github.rwpp.api.ui.aero.generated/drawable/metal.png") != null) { "Missing aero composeResources" }
         check(zip.getEntry("composeResources/io.github.rwpp.api.ui.theme.generated/font/Valorax-lg25V.otf") != null) { "Missing theme composeResources" }
-        for (requiredSound in listOf(
-            "rwpp/sounds/openhv/attack.wav",
-            "rwpp/sounds/openhv/lighting_burst.ogg",
-            "rwpp/sounds/openhv/nuke_explode.ogg",
-            "rwpp/sounds/soundscape/move_tank_tread.ogg",
-            "rwpp/sounds/soundscape/weapon_plasma_cannon.ogg",
-        )) {
-            check(zip.getEntry(requiredSound) != null) { "Missing client sound resource $requiredSound in $archive" }
+        check(zip.entries().asSequence().none { it.name.startsWith("rwpp/sounds/") }) {
+            "Optional sound packs must be owned by the graphics extension: $archive"
         }
 
         val service = checkNotNull(zip.getEntry("META-INF/services/org.slf4j.spi.SLF4JServiceProvider"))

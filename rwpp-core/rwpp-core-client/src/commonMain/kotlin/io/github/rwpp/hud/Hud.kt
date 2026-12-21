@@ -23,7 +23,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -38,7 +37,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
@@ -555,12 +553,11 @@ private fun HudEditorSettingsDialog(
 @Composable
 private fun HudEditorToolbar(
     widthDp: Float,
-    compactExitOnly: Boolean,
+    backMenuHintOnly: Boolean,
     onAddComponent: () -> Unit,
     onLayoutFiles: (() -> Unit)?,
     onSaveAndExit: () -> Unit,
     onDiscardAndExit: () -> Unit,
-    onCompactExit: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val addLabel = readI18n("rwpp.hud.editor.addComponent")
@@ -568,14 +565,13 @@ private fun HudEditorToolbar(
     val discardLabel = readI18n("rwpp.hud.editor.discardAndExit")
     val addSubtext = readI18n("rwpp.hud.editor.addSubtext")
 
-    if (compactExitOnly) {
-        Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            AeroIconButton(
-                painter = rememberVectorPainter(Icons.Default.Close),
-                onClick = onCompactExit,
-                contentDescription = readI18n("rwpp.common.exit"),
-                size = 26.dp,
-                iconSize = 14.dp,
+    if (backMenuHintOnly) {
+        Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+            Text(
+                text = readI18n("rwpp.hud.editor.backMenuHint"),
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
             )
         }
         return
@@ -617,6 +613,7 @@ fun HudEditor(
     onImportLayout: ((List<HudComponentData>) -> Unit)? = null,
     layoutComponentIds: Set<String> = availableTemplates.keys,
 ) {
+    val android = koinInject<AppContext>().isAndroid()
     var verticalGuidelineX by remember { mutableStateOf<Float?>(null) }
     var horizontalGuidelineY by remember { mutableStateOf<Float?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -653,7 +650,7 @@ fun HudEditor(
         }
     }
     BackHandler(isEditMode && !showAddDialog && !showLayoutFiles && settingsComponent == null && !showExitConfirmation) {
-        if (editSession?.hasChanges(latestComponents.value) == true) showExitConfirmation = true
+        if (android || editSession?.hasChanges(latestComponents.value) == true) showExitConfirmation = true
         else discardAndExit()
     }
     LaunchedEffect(isEditMode) {
@@ -821,15 +818,13 @@ fun HudEditor(
                 }
 
                 val toolbarWidthDp = minOf(maxWidthDp, 640f)
-                val compactExitOnly = koinInject<AppContext>().isAndroid() && maxHeightDp < 620f
                 HudEditorToolbar(
                     widthDp = toolbarWidthDp,
-                    compactExitOnly = compactExitOnly,
+                    backMenuHintOnly = android,
                     onAddComponent = { showAddDialog = true },
                     onLayoutFiles = if (onImportLayout != null) ({ showLayoutFiles = true }) else null,
                     onSaveAndExit = ::saveAndExit,
                     onDiscardAndExit = ::discardAndExit,
-                    onCompactExit = { showExitConfirmation = true },
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .widthIn(max = 640.dp)
@@ -903,7 +898,34 @@ fun HudEditor(
                 settingsComponent = null
             })
         }
-        UnsavedChangesDialog(
+        if (android) AnimatedAlertDialog(
+            visible = showExitConfirmation,
+            onDismissRequest = { showExitConfirmation = false },
+        ) { dismiss ->
+            AeroPanel(Modifier.widthIn(max = 480.dp).fillMaxWidth(0.94f)) {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    AeroHeader(title = "HUD EDITOR")
+                    Text(readI18n("rwpp.hud.editor.chooseAction"))
+                    AeroButton(readI18n("rwpp.hud.editor.addComponent"), {
+                        showExitConfirmation = false
+                        showAddDialog = true
+                    }, modifier = Modifier.fillMaxWidth())
+                    if (onImportLayout != null) AeroButton(readI18n("rwpp.portable.layout"), {
+                        showExitConfirmation = false
+                        showLayoutFiles = true
+                    }, modifier = Modifier.fillMaxWidth())
+                    AeroButton(readI18n("rwpp.hud.editor.saveAndExit"), ::saveAndExit,
+                        modifier = Modifier.fillMaxWidth())
+                    AeroButton(readI18n("rwpp.hud.editor.discardAndExit"), ::discardAndExit,
+                        modifier = Modifier.fillMaxWidth(), isDanger = true)
+                    AeroButton(readI18n("rwpp.edit.continueEditing"), dismiss,
+                        modifier = Modifier.fillMaxWidth())
+                }
+            }
+        } else UnsavedChangesDialog(
             visible = showExitConfirmation,
             onSave = ::saveAndExit,
             onDiscard = ::discardAndExit,

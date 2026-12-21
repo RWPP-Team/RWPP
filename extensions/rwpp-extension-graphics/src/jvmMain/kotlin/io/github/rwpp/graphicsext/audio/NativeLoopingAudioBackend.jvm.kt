@@ -5,7 +5,7 @@
  * https://github.com/RWPP-Team/RWPP/blob/main/LICENSE-RWPP-SHIELD.md
  */
 
-package io.github.rwpp.game.audio
+package io.github.rwpp.graphicsext.audio
 
 import com.corrodinggames.rts.gameFramework.sound.SoundEngine
 import com.corrodinggames.rts.gameFramework.sound.SoundHandle

@@ -23,9 +23,42 @@ import kotlin.math.roundToInt
 /** Compose settings section injected into RWPP's Settings -> Graphics tab when this extension is enabled. */
 @Composable
 internal fun GraphicsExtensionSettingsContent() {
+    GraphicsExtensionSettings.audioPreferences()
     val host = WorldGraphicsBridge.host
     val isDesktop = host?.isDesktopPlatform() ?: true
     val isAndroid = host?.isAndroidPlatform() ?: false
+
+    AeroSettingGroup(title = "SOUND PACKS", tag = "AUDIO") {
+        AeroSettingToggle(
+            label = readI18n("rwpp.settings.enhancedGameSounds"),
+            defaultValue = GraphicsExtensionSettings.enhancedGameSounds,
+            subLabel = readI18n("rwpp.settings.enhancedGameSounds.hint"),
+            onCheckedChange = { GraphicsExtensionSettings.enhancedGameSounds = it },
+        )
+        var enhancedWorldAmbience by remember { mutableStateOf(GraphicsExtensionSettings.enhancedWorldAmbience) }
+        var worldAmbienceVolume by remember { mutableStateOf(GraphicsExtensionSettings.worldAmbienceVolume.coerceIn(0f, 1.5f)) }
+        AeroSettingToggle(
+            label = readI18n("rwpp.settings.enhancedWorldAmbience"),
+            defaultValue = enhancedWorldAmbience,
+            subLabel = readI18n("rwpp.settings.enhancedWorldAmbience.hint"),
+            onCheckedChange = {
+                enhancedWorldAmbience = it
+                GraphicsExtensionSettings.enhancedWorldAmbience = it
+            },
+        )
+        if (enhancedWorldAmbience) {
+            AeroSettingSlider(
+                value = worldAmbienceVolume,
+                onValueChange = {
+                    worldAmbienceVolume = it
+                    GraphicsExtensionSettings.worldAmbienceVolume = it
+                },
+                label = readI18n("rwpp.settings.worldAmbienceVolume"),
+                valueRange = 0f..1.5f,
+                valueFormat = { "${(it * 100f).toInt()}%" },
+            )
+        }
+    }
 
     AeroSettingToggle(
         label = readI18n("rwpp.settings.enhancedWorldRendering"),
