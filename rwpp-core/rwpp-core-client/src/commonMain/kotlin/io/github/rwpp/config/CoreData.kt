@@ -19,4 +19,9 @@ data class CoreData(
     var lastPlayTime: Long = 0,
     var userId: Int = 0,
     var loginCookie: List<String> = emptyList(),
+    var desktopWindowBounds: DesktopWindowBounds? = null,
+    var windowsMaximizedWindowBounds: DesktopWindowBounds? = null,
 ) : Config
+
+@Serializable
+data class DesktopWindowBounds(val x: Int, val y: Int, val width: Int, val height: Int)

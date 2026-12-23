@@ -28,6 +28,8 @@ class ClientConfigPersistenceTest {
     fun freshContainerRestoresActualClientSettingsAndHudWithoutReplacingSingletons() {
         val previous = System.getProperty("user.dir")
         val directory = Files.createTempDirectory("rwpp-client-cold-config")
+        val windowBounds = DesktopWindowBounds(x = -1200, y = 80, width = 1100, height = 720)
+        val maximizedWindowBounds = DesktopWindowBounds(x = -1210, y = 40, width = 1120, height = 700)
         try {
             System.setProperty("user.dir", directory.toString())
             registerClientConfigSerializers()
@@ -43,6 +45,10 @@ class ClientConfigPersistenceTest {
                     hideOriginalHud = false; showExtraButton = true; hudRefreshRate = 45
                 }
                 first.koin.get<HudComponentDataList>().defaultsInitialized = true
+                first.koin.get<CoreData>().apply {
+                    desktopWindowBounds = windowBounds
+                    windowsMaximizedWindowBounds = maximizedWindowBounds
+                }
                 configs.forEach(writer::saveConfig)
                 val settingsFile = directory.resolve("${Settings::class.qualifiedName}.toml")
                 val saved = Files.readString(settingsFile)
@@ -58,6 +64,8 @@ class ClientConfigPersistenceTest {
                     override fun readAllConfig() = super.readAllConfig()
                 }
                 reader.readAllConfig()
+                assertEquals(windowBounds, fresh.koin.get<CoreData>().desktopWindowBounds)
+                assertEquals(maximizedWindowBounds, fresh.koin.get<CoreData>().windowsMaximizedWindowBounds)
                 assertSame(target, fresh.koin.get<Settings>())
                 assertFalse(target.aeroDamageAnimation)
                 assertFalse(target.smoothGameTextures)
