@@ -12,7 +12,7 @@ import java.net.NetworkInterface
 const val DEFAULT_SERVER_PORT = 5123
 
 private val rcnRoomQuery = Regex("(?:[RS]|R(?:new|mod)(?:upp|p))[0-9]+", RegexOption.IGNORE_CASE)
-private val rcnRoomBanner = Regex("(?m)^\\{\\{RELAY-CN\\}\\} Room ID[ \\t]*:[ \\t]*([RS][0-9]{1,10})[ \\t]*$")
+private val rcnRoomBanner = Regex("(?m)^[ \\t]*\\{\\{RELAY-CN\\}\\} Room ID[ \\t]*:[ \\t]*([RS][0-9]{1,10})[ \\t\\r]*$")
 
 fun isRcnRoomCode(code: String): Boolean =
     code.length in 2..11 && (code[0] == 'R' || code[0] == 'S') && code.drop(1).all { it in '0'..'9' }

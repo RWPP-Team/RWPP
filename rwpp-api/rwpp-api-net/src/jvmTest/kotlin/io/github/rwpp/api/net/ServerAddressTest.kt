@@ -4,8 +4,24 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 
 class ServerAddressTest {
+    @Test
+    fun recognizesRcnRoomIdsInIndentedRelayBanners() {
+        val banner = listOf(
+            "{{RELAY-CN}} Room ID : R33795",
+            "为了避免造成误解, 房间在列表的状态请参考聊天栏 ! 此处不再显示",
+            "RELAY-CN Node: ZhenJiang-BGP QQ公告群: 1021856166 / 1047021031",
+        ).joinToString("\n") { " ".repeat(16) + it }
+
+        assertEquals("R33795", rcnRoomCode(banner))
+        assertEquals("R33795", rcnRoomCode(banner.replace("\n", "\r\n")))
+        assertEquals("R33795", rcnRoomCode("R33795"))
+        assertNull(rcnRoomCode(null))
+        assertNull(rcnRoomCode("{{RELAY-CN}} Room ID : Rnewupp10"))
+    }
+
     @Test
     fun recognizesRcnJoinAndAllocationQueriesWithoutTreatingDirectOrScnAsRcn() {
         for (query in listOf("R12345", "Rnewp10", "Rnewupp12", "rmodp20")) assertTrue(isRcnRoomQuery(query))

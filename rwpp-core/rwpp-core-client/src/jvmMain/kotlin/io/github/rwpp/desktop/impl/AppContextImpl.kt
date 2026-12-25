@@ -11,9 +11,13 @@ import com.corrodinggames.librocket.scripts.ScriptEngine
 import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.AppContext
 import io.github.rwpp.api.config.ConfigIO
+import io.github.rwpp.config.CoreData
+import io.github.rwpp.config.DesktopWindowBounds
+import io.github.rwpp.desktop.WindowsWindowPlacement
 import io.github.rwpp.impl.BaseAppContextImpl
 import org.koin.core.annotation.Single
 import org.koin.core.component.get
+import org.lwjgl.opengl.Display
 import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
@@ -103,6 +107,22 @@ class AppContextImpl : BaseAppContextImpl() {
     override fun exit() {
         try {
             val engine = runCatching { GameEngine.getInstance() }.getOrNull()
+            runCatching {
+                val settings = engine?.settings
+                if (Display.isCreated() && Display.isVisible() && !Display.isFullscreen() &&
+                    !java.lang.Boolean.getBoolean("org.lwjgl.opengl.Window.undecorated") &&
+                    settings?.slick2dFullScreen != true && settings?.slick2dBorderless != true
+                ) {
+                    val data = get<CoreData>()
+                    val maximizedBounds = WindowsWindowPlacement.maximizedBounds()
+                    data.windowsMaximizedWindowBounds = maximizedBounds
+                    val width = Display.getWidth()
+                    val height = Display.getHeight()
+                    if (maximizedBounds == null && width > 0 && height > 0) {
+                        data.desktopWindowBounds = DesktopWindowBounds(Display.getX(), Display.getY(), width, height)
+                    }
+                }
+            }
             runCatching {
                 val replay = engine?.replayEngine
                 if (replay != null && replay.isRecordingReplay) replay.stop()
