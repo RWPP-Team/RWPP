@@ -23,6 +23,24 @@ class ServerAddressTest {
     }
 
     @Test
+    fun relayBannerWhitespaceDoesNotRelaxRoomCodeValidation() {
+        for (code in listOf("R1", "S33795", "R1234567890")) {
+            for (indent in listOf("", " ".repeat(16), "\t \t")) {
+                for (newline in listOf("\n", "\r\n")) {
+                    val banner = "Relay welcome$newline${indent}{{RELAY-CN}} Room ID\t:\t$code \t$newline" +
+                        "${indent}RELAY-CN Node: test"
+                    assertEquals(code, rcnRoomCode(banner))
+                }
+            }
+        }
+        for (invalid in listOf("R", "Rnewp10", "Rmodp10", "R12345678901", "R123suffix", "R123 extra")) {
+            assertNull(rcnRoomCode("  {{RELAY-CN}} Room ID : $invalid\r\n"))
+        }
+        assertNull(rcnRoomCode("player: {{RELAY-CN}} Room ID : R123"))
+        assertNull(rcnRoomCode("  {{RELAY-CN}} Room ID : \nR123"))
+    }
+
+    @Test
     fun recognizesRcnJoinAndAllocationQueriesWithoutTreatingDirectOrScnAsRcn() {
         for (query in listOf("R12345", "Rnewp10", "Rnewupp12", "rmodp20")) assertTrue(isRcnRoomQuery(query))
         for (query in listOf(null, "", "Snewp10", "relay-key", "Rnewp", "r.example.com")) assertFalse(isRcnRoomQuery(query))

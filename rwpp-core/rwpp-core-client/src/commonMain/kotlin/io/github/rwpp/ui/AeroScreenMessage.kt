@@ -129,7 +129,8 @@ internal fun GameScreen.AeroSelectionHotkeyToast(
 
     OnGameUpdate {
         val now = System.currentTimeMillis()
-        if (!visible || (settings.hideOriginalHud && !settings.showHotkeyHints)) {
+        if (!visible || !settings.hideOriginalHud || !settings.showHotkeyHints) {
+            SelectionHotkeyFeedback.clear()
             if (notice != null) notice = null
             lastSample = now
             return@OnGameUpdate
@@ -148,7 +149,7 @@ internal fun GameScreen.AeroSelectionHotkeyToast(
     }
 
     val current = notice
-    if (!visible || current == null) return
+    if (!visible || !settings.hideOriginalHud || !settings.showHotkeyHints || current == null) return
     val animated = settings.hudAnimations
     val alpha = selectionHotkeyToastAlpha(ageMillis, animated)
     if (alpha <= 0.005f) return

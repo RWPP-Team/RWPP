@@ -260,7 +260,6 @@ internal object NativeGameHotkeys {
             count++
         }
         emitSelectionToast(
-            engine = engine,
             settings = settings,
             keyBadge = keyBadgeOverride ?: "ALL",
             message = readI18n("rwpp.selection.toast.selectAll", count),
@@ -274,17 +273,15 @@ internal object NativeGameHotkeys {
     ): Int {
         val count = NativeTacticalActions.selectLowHealth(
             engine = engine,
-            announceNative = settings != null && !settings.hideOriginalHud,
+            announceNative = false,
         )
         val keyBadge = keyBadgeOverride ?: if (::lowHealthButton.isInitialized) {
             buttonBadgeLabel(lowHealthButton, "ALT+H")
         } else "ALT+H"
         emitSelectionToast(
-            engine = engine,
             settings = settings,
             keyBadge = keyBadge,
             message = readI18n("rwpp.tactical.lowHealthResult", count),
-            mirrorToNative = false,
         )
         return count
     }
@@ -320,12 +317,11 @@ internal object NativeGameHotkeys {
                 readI18n("rwpp.selection.toast.stopNeedSelection")
             }
             if (!hadActiveAction) runCatching { Sounds.playSound(Sounds.cancel) }
-            emitSelectionToast(engine, settings, keyBadge, message)
+            emitSelectionToast(settings, keyBadge, message)
             return 0
         }
         ui.orderStop()
         emitSelectionToast(
-            engine = engine,
             settings = settings,
             keyBadge = keyBadge,
             message = readI18n("rwpp.selection.toast.stopOrdered", controllableCount),
@@ -348,7 +344,6 @@ internal object NativeGameHotkeys {
         val selected = ui.selectedUnits.filterIsInstance<GameUnit>().firstOrNull()
         if (selected == null) {
             emitSelectionToast(
-                engine = engine,
                 settings = settings,
                 keyBadge = keyBadge,
                 message = readI18n("rwpp.selection.toast.sameTypeNeedSelection"),
@@ -370,7 +365,7 @@ internal object NativeGameHotkeys {
             } else {
                 readI18n("rwpp.selection.toast.sameTypeScreen", count)
             }
-            emitSelectionToast(engine, settings, keyBadge, msg)
+            emitSelectionToast(settings, keyBadge, msg)
             return
         }
         ui.lastClickedUnit = null
@@ -388,7 +383,7 @@ internal object NativeGameHotkeys {
         } else {
             readI18n("rwpp.selection.toast.sameTypeMap", count)
         }
-        emitSelectionToast(engine, settings, keyBadge, msg)
+        emitSelectionToast(settings, keyBadge, msg)
     }
 
     fun cycleUnit(
@@ -406,7 +401,7 @@ internal object NativeGameHotkeys {
         }
         val allControllable = collectControllableCycleEntries(engine)
         if (allControllable.isEmpty()) {
-            emitSelectionToast(engine, settings, keyBadge, readI18n("rwpp.selection.toast.noControllableUnits"))
+            emitSelectionToast(settings, keyBadge, readI18n("rwpp.selection.toast.noControllableUnits"))
             return
         }
         val currentSelection = collectSelectedCycleEntries(ui)
@@ -433,7 +428,7 @@ internal object NativeGameHotkeys {
         } else {
             readI18n(key, result.index + 1, result.total)
         }
-        emitSelectionToast(engine, settings, keyBadge, msg)
+        emitSelectionToast(settings, keyBadge, msg)
     }
 
     fun cycleSubgroup(
@@ -451,7 +446,7 @@ internal object NativeGameHotkeys {
         }
         val allControllable = collectControllableCycleEntries(engine)
         if (allControllable.isEmpty()) {
-            emitSelectionToast(engine, settings, keyBadge, readI18n("rwpp.selection.toast.noControllableUnits"))
+            emitSelectionToast(settings, keyBadge, readI18n("rwpp.selection.toast.noControllableUnits"))
             return
         }
         val currentSelection = collectSelectedCycleEntries(ui)
@@ -463,7 +458,7 @@ internal object NativeGameHotkeys {
             forward = forward,
         )
         if (result == null) {
-            emitSelectionToast(engine, settings, keyBadge, readI18n("rwpp.selection.toast.noOtherSubgroup"))
+            emitSelectionToast(settings, keyBadge, readI18n("rwpp.selection.toast.noOtherSubgroup"))
             return
         }
         ui.cancelActiveAction()
@@ -480,7 +475,7 @@ internal object NativeGameHotkeys {
         } else {
             readI18n(key, result.subgroupIndex + 1, result.subgroupCount, result.units.size)
         }
-        emitSelectionToast(engine, settings, keyBadge, msg)
+        emitSelectionToast(settings, keyBadge, msg)
     }
 
     private fun collectSelectedCycleEntries(
@@ -546,7 +541,7 @@ internal object NativeGameHotkeys {
             wasActive -> readI18n("rwpp.selection.toast.followUnlocked")
             else -> readI18n("rwpp.selection.toast.followNeedSelection")
         }
-        emitSelectionToast(engine, settings, keyBadge, msg)
+        emitSelectionToast(settings, keyBadge, msg)
     }
 
     private fun pollNativeSelectionHotkeys(engine: GameEngine) {
@@ -633,7 +628,7 @@ internal object NativeGameHotkeys {
             NativeSelectionKind.CREATE_GROUP -> readI18n("rwpp.selection.toast.createGroup", pending.groupNumber, count)
             NativeSelectionKind.ADD_GROUP -> readI18n("rwpp.selection.toast.addGroup", pending.groupNumber, count)
         }
-        emitSelectionToast(engine, settings, pending.keyBadge, msg)
+        emitSelectionToast(settings, pending.keyBadge, msg)
     }
 
     private fun formatCycleCategoryToast(actionKey: String, unitName: String, count: Int): String {
@@ -646,17 +641,12 @@ internal object NativeGameHotkeys {
     }
 
     private fun emitSelectionToast(
-        engine: GameEngine,
         settings: Settings?,
         keyBadge: String,
         message: String,
-        mirrorToNative: Boolean = true,
     ) {
         if (settings?.hideOriginalHud == true && settings.showHotkeyHints) {
             SelectionHotkeyFeedback.publish(keyBadge, message)
-        }
-        if (mirrorToNative && settings != null && !settings.hideOriginalHud) {
-            runCatching { engine.interfaceEngine.showScreenMessage(message, 75) }
         }
     }
 

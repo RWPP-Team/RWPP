@@ -81,9 +81,6 @@ internal object TouchShiftController {
         if (settings?.hideOriginalHud == true && settings.showHotkeyHints) {
             SelectionHotkeyFeedback.publish("SHIFT", message)
         }
-        if (settings != null && !settings.hideOriginalHud) {
-            runCatching { engine.interfaceEngine.showScreenMessage(message, 75) }
-        }
         return next
     }
 }
