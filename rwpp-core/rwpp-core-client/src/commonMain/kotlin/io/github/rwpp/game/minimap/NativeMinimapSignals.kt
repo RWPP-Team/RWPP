@@ -31,6 +31,8 @@ internal const val MINIMAP_PING_ALPHA = 0.8f
 internal const val MINIMAP_PING_WOBBLE_AMPLITUDE = 2f
 internal const val MINIMAP_PING_WOBBLE_PERIOD = 60f
 internal const val MINIMAP_PING_Y_OFFSET = 2f
+/** Only used if the native minimap has not initialized its real sidebar width yet. */
+internal const val MINIMAP_PING_FALLBACK_MINIMAP_WIDTH = 120f
 
 /** World coordinates survive in the snapshot; Compose projects them onto its own minimap size. */
 internal data class MinimapPing(
@@ -41,6 +43,8 @@ internal data class MinimapPing(
     val color: Int,
     val life: Float = MINIMAP_PING_LIFE,
     val lifeMax: Float = MINIMAP_PING_LIFE,
+    /** Native MinimapHandler width when the ping was created, so the Aero sprite keeps its proportion. */
+    val nativeMinimapWidth: Float = MINIMAP_PING_FALLBACK_MINIMAP_WIDTH,
 )
 
 /** Native EffectObject.update deactivates below zero, so a life of exactly zero still draws. */
@@ -146,7 +150,9 @@ internal object AeroMinimapSignals {
             pings.clear()
         }
         if (pings.size >= MAX_MINIMAP_PINGS) pings.removeAt(0)
-        pings.add(MinimapPing(x, y, type, color))
+        val nativeMinimapWidth = minimap?.width?.takeIf { it.isFinite() && it > 0f }
+            ?: MINIMAP_PING_FALLBACK_MINIMAP_WIDTH
+        pings.add(MinimapPing(x, y, type, color, nativeMinimapWidth = nativeMinimapWidth))
     }
 
     @Synchronized

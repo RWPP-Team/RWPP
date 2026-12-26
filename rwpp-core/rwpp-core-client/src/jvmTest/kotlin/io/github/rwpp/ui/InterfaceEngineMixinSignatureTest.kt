@@ -2,6 +2,7 @@ package io.github.rwpp.ui
 
 import io.github.rwpp.mixin.building.AeroTerrainEdgeBuildingCommandMixin
 import io.github.rwpp.mixin.building.AeroTerrainEdgeBuildingPreviewMixin
+import io.github.rwpp.mixin.hud.AeroMinimapPingMixin
 import io.github.rwpp.mixin.hud.AeroPlacementPromptMixin
 import io.github.rwpp.mixin.hud.NativeResourceHudMixin
 import io.github.rwpp.mixin.hud.ReverseMoveInputMixin
@@ -20,6 +21,7 @@ class InterfaceEngineMixinSignatureTest {
     @Test
     fun interfaceEngineMixinCallbacksDoNotResolveTheTargetThroughTheirJvmDescriptors() {
         val mixins = listOf(
+            AeroMinimapPingMixin::class.java,
             AeroTerrainEdgeBuildingCommandMixin::class.java,
             AeroTerrainEdgeBuildingPreviewMixin::class.java,
             AeroObserverCommandAccessMixin::class.java,

@@ -83,12 +83,58 @@ internal data class MinimapProjection(
 // Native strip 9 ("effects2") frames: 6 is the ping icon, 7 + MapPingType.ordinal the type marker.
 internal const val MINIMAP_PING_ICON_FRAME = 6
 internal const val MINIMAP_PING_MARKER_FRAME_BASE = 7
-/** Native pings draw a 28px sprite 1:1 on the 120px MinimapHandler. */
-internal const val MINIMAP_PING_NATIVE_MINIMAP_SIZE = 120f
 internal const val MINIMAP_PING_ICON_OFFSET_Y = -0.5f
 internal const val MINIMAP_PING_MARKER_OFFSET_Y = -0.7f
 
 internal fun minimapPingMarkerFrame(type: MapPingType): Int = MINIMAP_PING_MARKER_FRAME_BASE + type.ordinal
+
+internal fun minimapPingUnit(minimapWidth: Float, nativeMinimapWidth: Float): Float =
+    minimapWidth / nativeMinimapWidth.coerceAtLeast(1f)
+
+internal data class MinimapPingRect(
+    val left: Float,
+    val top: Float,
+    val width: Float,
+    val height: Float,
+)
+
+/** Native pings draw from the top-left at the ping point, shifted by drawOffsetY * frame height. */
+internal fun minimapPingRect(
+    x: Float,
+    y: Float,
+    frameWidth: Float,
+    frameHeight: Float,
+    unit: Float,
+    wobble: Float,
+    drawOffsetY: Float,
+): MinimapPingRect {
+    val width = frameWidth * unit
+    val height = frameHeight * unit
+    return MinimapPingRect(
+        left = x,
+        top = y - MINIMAP_PING_Y_OFFSET * unit + wobble + height * drawOffsetY,
+        width = width,
+        height = height,
+    )
+}
+
+private fun DrawScope.drawMinimapPingSprite(
+    image: ImageBitmap,
+    rect: MinimapPingRect,
+    alpha: Float,
+    colorFilter: ColorFilter? = null,
+) {
+    drawImage(
+        image = image,
+        dstOffset = IntOffset(rect.left.roundToInt(), rect.top.roundToInt()),
+        dstSize = IntSize(
+            rect.width.roundToInt().coerceAtLeast(1),
+            rect.height.roundToInt().coerceAtLeast(1),
+        ),
+        alpha = alpha,
+        colorFilter = colorFilter,
+    )
+}
 
 private data class MinimapPingArtwork(
     val icon: ImageBitmap,
@@ -97,27 +143,30 @@ private data class MinimapPingArtwork(
     val frameHeight: Float,
 )
 
-/** Reads the ping sprite frames once per composition; a missing texture simply hides pings. */
+/** Reads the ping sprite frames once per texture; a missing texture simply hides pings. */
 @Composable
-private fun rememberMinimapPingArtwork(): MinimapPingArtwork? = remember {
-    runCatching {
-        val strip = EffectEngine.strips[9]
-        val texture = strip.image ?: return@runCatching null
-        prepareHudTexture(texture)
-        val rect = android.graphics.Rect()
-        fun frame(index: Int): ImageBitmap? {
-            EffectObject.computeFrameRect(index, strip, rect)
-            val width = rect.width().coerceAtLeast(1)
-            val height = rect.height().coerceAtLeast(1)
-            val pixels = readHudTexturePixels(texture, rect.left, rect.top, width, height, width, height)
-            return hudImageFromPixels(pixels, width, height)
-        }
-        val icon = frame(MINIMAP_PING_ICON_FRAME) ?: return@runCatching null
-        val types = MapPingType.entries
-        val markers = types.mapNotNull { type -> frame(minimapPingMarkerFrame(type)) }
-        if (markers.size < types.size) return@runCatching null
-        MinimapPingArtwork(icon, markers, strip.frameWidth.toFloat(), strip.frameHeight.toFloat())
-    }.getOrNull()
+private fun rememberMinimapPingArtwork(): MinimapPingArtwork? {
+    val strip = EffectEngine.strips?.getOrNull(9) ?: return null
+    val texture = strip.image ?: return null
+    return remember(strip, texture, texture.version) {
+        runCatching {
+            prepareHudTexture(texture)
+            val rect = android.graphics.Rect()
+            fun frame(index: Int): ImageBitmap {
+                EffectObject.computeFrameRect(index, strip, rect)
+                val width = rect.width().coerceAtLeast(1)
+                val height = rect.height().coerceAtLeast(1)
+                val pixels = readHudTexturePixels(texture, rect.left, rect.top, width, height, width, height)
+                return hudImageFromPixels(pixels, width, height)
+            }
+            MinimapPingArtwork(
+                icon = frame(MINIMAP_PING_ICON_FRAME),
+                markers = MapPingType.entries.map { type -> frame(minimapPingMarkerFrame(type)) },
+                frameWidth = strip.frameWidth.toFloat(),
+                frameHeight = strip.frameHeight.toFloat(),
+            )
+        }.getOrNull()
+    }
 }
 
 internal fun flatMinimapHeight(
@@ -425,41 +474,23 @@ internal fun GameScreen.AeroMinimap(reservedControlsHeight: Dp, compactAndroid: 
                         val artwork = pingArtwork ?: return@forEach
                         val marker = artwork.markers.getOrNull(ping.type.ordinal) ?: return@forEach
                         val point = projection.worldToMap(ping.x, ping.y)
-                        // Native pings draw 1:1 on the 120px MinimapHandler; keep that proportion.
-                        val unit = extent.width / MINIMAP_PING_NATIVE_MINIMAP_SIZE
-                        val width = artwork.frameWidth * unit
-                        val height = artwork.frameHeight * unit
+                        val unit = minimapPingUnit(extent.width, ping.nativeMinimapWidth)
                         val wobble = minimapPingWobble(ping.life, ping.lifeMax) * unit
-                        val baseY = point.y - MINIMAP_PING_Y_OFFSET * unit + wobble
-                        fun center(offsetY: Float) = Offset(point.x, baseY + offsetY * height)
-
-                        val iconCenter = center(MINIMAP_PING_ICON_OFFSET_Y)
-                        drawImage(
+                        fun rect(offsetY: Float) = minimapPingRect(
+                            point.x, point.y, artwork.frameWidth, artwork.frameHeight, unit, wobble, offsetY,
+                        )
+                        drawMinimapPingSprite(
                             image = artwork.icon,
-                            dstOffset = IntOffset(
-                                (iconCenter.x - width / 2f).roundToInt(),
-                                (iconCenter.y - height / 2f).roundToInt(),
-                            ),
-                            dstSize = IntSize(
-                                width.roundToInt().coerceAtLeast(1),
-                                height.roundToInt().coerceAtLeast(1),
-                            ),
+                            rect = rect(MINIMAP_PING_ICON_OFFSET_Y),
                             alpha = minimapPingOpacity(ping.life, ping.lifeMax, ping.color),
+                            // Native LightingColorFilter tints RGB only; drawImage applies paint alpha once.
                             colorFilter = if (ping.color != -1) {
-                                ColorFilter.tint(Color(ping.color), BlendMode.Modulate)
+                                ColorFilter.tint(Color(ping.color).copy(alpha = 1f), BlendMode.Modulate)
                             } else null,
                         )
-                        val typeMarker = center(MINIMAP_PING_MARKER_OFFSET_Y)
-                        drawImage(
+                        drawMinimapPingSprite(
                             image = marker,
-                            dstOffset = IntOffset(
-                                (typeMarker.x - width / 2f).roundToInt(),
-                                (typeMarker.y - height / 2f).roundToInt(),
-                            ),
-                            dstSize = IntSize(
-                                width.roundToInt().coerceAtLeast(1),
-                                height.roundToInt().coerceAtLeast(1),
-                            ),
+                            rect = rect(MINIMAP_PING_MARKER_OFFSET_Y),
                             alpha = minimapPingOpacity(ping.life, ping.lifeMax),
                         )
                     }

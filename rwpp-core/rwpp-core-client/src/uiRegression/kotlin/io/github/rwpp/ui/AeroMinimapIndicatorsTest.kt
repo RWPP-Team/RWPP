@@ -196,6 +196,11 @@ class AeroMinimapIndicatorsTest {
         )
         assertEquals(0f, minimapPingOpacity(0f, MINIMAP_PING_LIFE, teamColor))
         assertEquals(0f, minimapPingOpacity(-10f, MINIMAP_PING_LIFE, teamColor))
+        assertEquals(
+            MINIMAP_PING_ALPHA * 185f / 255f,
+            minimapPingOpacity(MINIMAP_PING_LIFE, MINIMAP_PING_LIFE, 0xb95a5a5a.toInt()),
+            0.0001f,
+        )
         // The native type marker keeps the default white paint while the icon uses the team color.
         assertEquals(MINIMAP_PING_ALPHA, minimapPingOpacity(MINIMAP_PING_LIFE, MINIMAP_PING_LIFE))
     }
@@ -220,5 +225,30 @@ class AeroMinimapIndicatorsTest {
     fun mapPingWorldCoordinatesProjectOntoTheAeroMinimapArea() {
         val projection = MinimapProjection(4000f, 2000f, 228f, 114f)
         assertEquals(Offset(57f, 28.5f), projection.worldToMap(1000f, 500f))
+    }
+
+    @Test
+    fun mapPingPlacementMatchesNativeTopLeftAndDrawOffsets() {
+        val icon = minimapPingRect(
+            x = 57f, y = 28.5f, frameWidth = 28f, frameHeight = 28f,
+            unit = 1.5f, wobble = 2f, drawOffsetY = MINIMAP_PING_ICON_OFFSET_Y,
+        )
+        assertEquals(57f, icon.left)
+        assertEquals(6.5f, icon.top, 0.001f)
+        assertEquals(42f, icon.width, 0.001f)
+        assertEquals(42f, icon.height, 0.001f)
+
+        val marker = minimapPingRect(
+            x = 57f, y = 28.5f, frameWidth = 28f, frameHeight = 28f,
+            unit = 1.5f, wobble = 2f, drawOffsetY = MINIMAP_PING_MARKER_OFFSET_Y,
+        )
+        assertEquals(57f, marker.left)
+        assertEquals(-1.9f, marker.top, 0.001f)
+    }
+
+    @Test
+    fun mapPingScaleUsesTheNativeMinimapWidth() {
+        assertEquals(0.912f, minimapPingUnit(228f, 250f), 0.001f)
+        assertEquals(0.5f, minimapPingUnit(60f, 120f), 0.001f)
     }
 }
