@@ -2,6 +2,7 @@ package io.github.rwpp.ui
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import com.corrodinggames.rts.game.units.actions.MapPingType
 import com.corrodinggames.rts.gameFramework.CommonUtils
 import com.corrodinggames.rts.gameFramework.gui.MinimapHandlerNotificationType
 import io.github.rwpp.game.minimap.*
@@ -171,5 +172,53 @@ class AeroMinimapIndicatorsTest {
     fun animationAnglesAdvanceOnceUsingNativeDeltaAndWrapRule() {
         assertEquals(5f, advanceNativeMinimapAngle(179f, 1f, 6f))
         assertEquals(10f, advanceNativeMinimapAngle(0f, 2f, 5f))
+    }
+
+    @Test
+    fun mapPingLifecycleMatchesNativeEffectTimings() {
+        val pings = mutableListOf(MinimapPing(300f, 400f, MapPingType.attack, 0xff48c8e0.toInt()))
+        advanceMinimapPings(pings, 100f)
+        assertEquals(370f, pings.single().life)
+        advanceMinimapPings(pings, 370f)
+        assertEquals(1, pings.size, "A life of exactly zero still draws, matching EffectObject")
+        advanceMinimapPings(pings, 0.1f)
+        assertTrue(pings.isEmpty())
+    }
+
+    @Test
+    fun mapPingOpacityFadesWithLifeAndRespectsPaintAlpha() {
+        val teamColor = 0xff48c8e0.toInt()
+        assertEquals(MINIMAP_PING_ALPHA, minimapPingOpacity(MINIMAP_PING_LIFE, MINIMAP_PING_LIFE, teamColor))
+        assertEquals(
+            MINIMAP_PING_ALPHA / 2f,
+            minimapPingOpacity(MINIMAP_PING_LIFE / 2f, MINIMAP_PING_LIFE, teamColor),
+            0.0001f,
+        )
+        assertEquals(0f, minimapPingOpacity(0f, MINIMAP_PING_LIFE, teamColor))
+        assertEquals(0f, minimapPingOpacity(-10f, MINIMAP_PING_LIFE, teamColor))
+        // The native type marker keeps the default white paint while the icon uses the team color.
+        assertEquals(MINIMAP_PING_ALPHA, minimapPingOpacity(MINIMAP_PING_LIFE, MINIMAP_PING_LIFE))
+    }
+
+    @Test
+    fun mapPingWobbleRepeatsTheNativeDrawTimeSine() {
+        assertEquals(0f, minimapPingWobble(MINIMAP_PING_LIFE, MINIMAP_PING_LIFE), 0.001f)
+        assertEquals(2f, minimapPingWobble(MINIMAP_PING_LIFE - 15f, MINIMAP_PING_LIFE), 0.001f)
+        assertEquals(-2f, minimapPingWobble(MINIMAP_PING_LIFE - 45f, MINIMAP_PING_LIFE), 0.001f)
+    }
+
+    @Test
+    fun mapPingMarkerFramesFollowTheNativeStripLayout() {
+        assertEquals(6, MINIMAP_PING_ICON_FRAME)
+        MapPingType.entries.forEachIndexed { index, type ->
+            assertEquals(MINIMAP_PING_MARKER_FRAME_BASE + index, minimapPingMarkerFrame(type))
+        }
+        assertEquals(10, minimapPingMarkerFrame(MapPingType.nuke))
+    }
+
+    @Test
+    fun mapPingWorldCoordinatesProjectOntoTheAeroMinimapArea() {
+        val projection = MinimapProjection(4000f, 2000f, 228f, 114f)
+        assertEquals(Offset(57f, 28.5f), projection.worldToMap(1000f, 500f))
     }
 }

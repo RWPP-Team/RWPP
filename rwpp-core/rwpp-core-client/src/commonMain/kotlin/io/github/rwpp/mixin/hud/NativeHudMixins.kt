@@ -12,9 +12,14 @@ package io.github.rwpp.mixin.hud
 import android.graphics.Paint
 import com.corrodinggames.rts.game.Team
 import com.corrodinggames.rts.game.units.OrderableUnit
+import com.corrodinggames.rts.game.units.actions.PingMapAction
 import com.corrodinggames.rts.game.units.custom.resources.CustomResource
 import com.corrodinggames.rts.game.units.custom.resources.StoredResources
 import com.corrodinggames.rts.gameFramework.GameEngine
+import com.corrodinggames.rts.gameFramework.effects.EffectEngine
+import com.corrodinggames.rts.gameFramework.effects.EffectObject
+import com.corrodinggames.rts.gameFramework.effects.EffectType
+import com.corrodinggames.rts.gameFramework.effects.Priority
 import com.corrodinggames.rts.gameFramework.gui.PromptResult
 import com.corrodinggames.rts.gameFramework.render.BitmapOrTexture
 import com.corrodinggames.rts.gameFramework.render.GraphicsEngine
@@ -272,6 +277,51 @@ object NativeMinimapHudMixin {
     fun input(callback: CallbackInfo) {
         if (NativeHudVisibility.hidden) callback.setReturnValue(null)
     }
+}
+
+/**
+ * Keeps map pings on the Aero minimap. The native layer-4 ping sprites are bound to the hidden
+ * MinimapHandler's pixel grid, so their world coordinates are captured for the Aero snapshot and
+ * the two MinimapHandler-space spawn calls are dropped. Battlefield pings keep spawning natively.
+ */
+@AsmMixin("com/corrodinggames/rts/gameFramework/gui/InterfaceEngine")
+object AeroMinimapPingMixin {
+    private const val EXECUTE_MAP_PING =
+        "executeMapPing(FFLcom/corrodinggames/rts/game/Team;" +
+                "Lcom/corrodinggames/rts/game/units/actions/PingMapAction;)V"
+    private const val SPAWN_EFFECT =
+        "com/corrodinggames/rts/gameFramework/effects/EffectEngine.spawnEffectMarked(" +
+                "FFFLcom/corrodinggames/rts/gameFramework/effects/EffectType;Z" +
+                "Lcom/corrodinggames/rts/gameFramework/effects/Priority;)" +
+                "Lcom/corrodinggames/rts/gameFramework/effects/EffectObject;"
+
+    @AsmInject(method = EXECUTE_MAP_PING, target = InjectionPoint.HEAD, require = 1)
+    fun capture(self: Any, x: Float, y: Float, team: Team?, ping: PingMapAction) {
+        if (!NativeHudVisibility.hidden) return
+        val engine = GameEngine.getInstance()
+        if (!engine.settings.showMapPingsOnMinimap) return
+        AeroMinimapSignals.capturePing(x, y, team?.color ?: -1, ping.pingType, engine.minimap)
+    }
+
+    @WrapOperation(
+        method = EXECUTE_MAP_PING, ordinal = 2,
+        at = At(InjectionPoint.INVOKE, target = SPAWN_EFFECT), require = 1,
+    )
+    fun skipMinimapIcon(
+        effects: EffectEngine, x: Float, y: Float, height: Float, type: EffectType, forced: Boolean,
+        priority: Priority, original: Operation<EffectObject?>,
+    ): EffectObject? =
+        if (NativeHudVisibility.hidden) null else original.call(effects, x, y, height, type, forced, priority)
+
+    @WrapOperation(
+        method = EXECUTE_MAP_PING, ordinal = 3,
+        at = At(InjectionPoint.INVOKE, target = SPAWN_EFFECT), require = 1,
+    )
+    fun skipMinimapMarker(
+        effects: EffectEngine, x: Float, y: Float, height: Float, type: EffectType, forced: Boolean,
+        priority: Priority, original: Operation<EffectObject?>,
+    ): EffectObject? =
+        if (NativeHudVisibility.hidden) null else original.call(effects, x, y, height, type, forced, priority)
 }
 
 @AsmMixin("com/corrodinggames/rts/game/units/Unit")
