@@ -80,9 +80,7 @@ internal data class MinimapProjection(
     }
 }
 
-// Native strip 9 ("effects2") frames: 6 is the ping icon, 7 + MapPingType.ordinal the type marker.
-internal const val MINIMAP_PING_ICON_FRAME = 6
-internal const val MINIMAP_PING_MARKER_FRAME_BASE = 7
+// Frame offsets only; the strip/frame constants live in the game.minimap signals module.
 internal const val MINIMAP_PING_ICON_OFFSET_Y = -0.5f
 internal const val MINIMAP_PING_MARKER_OFFSET_Y = -0.7f
 
@@ -146,7 +144,7 @@ private data class MinimapPingArtwork(
 /** Reads the ping sprite frames once per texture; a missing texture simply hides pings. */
 @Composable
 private fun rememberMinimapPingArtwork(): MinimapPingArtwork? {
-    val strip = EffectEngine.strips?.getOrNull(9) ?: return null
+    val strip = EffectEngine.strips?.getOrNull(MINIMAP_PING_STRIP) ?: return null
     val texture = strip.image ?: return null
     return remember(strip, texture, texture.version) {
         runCatching {
@@ -469,12 +467,16 @@ internal fun GameScreen.AeroMinimap(reservedControlsHeight: Dp, compactAndroid: 
                             )
                         }
                     }
-                    // Native layer-4 pings paint on top of the minimap; keep that order here.
+                    // Native layer-4 pings paint on top of the minimap without clipping; the Aero
+                    // canvas clips them to the panel bounds, which shaves edge pings. Accepted
+                    // difference, keeps a stale ping from smearing outside the minimap.
                     snapshot.native.pings.forEach { ping ->
                         val artwork = pingArtwork ?: return@forEach
                         val marker = artwork.markers.getOrNull(ping.type.ordinal) ?: return@forEach
                         val point = projection.worldToMap(ping.x, ping.y)
-                        val unit = minimapPingUnit(extent.width, ping.nativeMinimapWidth)
+                        // All pings scale from the latest observed native width so a minimap resize
+                        // never leaves old pings at a different proportion than freshly spawned ones.
+                        val unit = minimapPingUnit(extent.width, snapshot.native.nativeMinimapWidth)
                         val wobble = minimapPingWobble(ping.life, ping.lifeMax) * unit
                         fun rect(offsetY: Float) = minimapPingRect(
                             point.x, point.y, artwork.frameWidth, artwork.frameHeight, unit, wobble, offsetY,
@@ -482,7 +484,7 @@ internal fun GameScreen.AeroMinimap(reservedControlsHeight: Dp, compactAndroid: 
                         drawMinimapPingSprite(
                             image = artwork.icon,
                             rect = rect(MINIMAP_PING_ICON_OFFSET_Y),
-                            alpha = minimapPingOpacity(ping.life, ping.lifeMax, ping.color),
+                            alpha = minimapPingOpacity(ping.life, ping.lifeMax),
                             // Native LightingColorFilter tints RGB only; drawImage applies paint alpha once.
                             colorFilter = if (ping.color != -1) {
                                 ColorFilter.tint(Color(ping.color).copy(alpha = 1f), BlendMode.Modulate)

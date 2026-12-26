@@ -9,11 +9,13 @@ package io.github.rwpp.game.minimap
 
 import com.corrodinggames.rts.game.Projectile
 import com.corrodinggames.rts.gameFramework.CommonUtils
+import com.corrodinggames.rts.gameFramework.effects.EffectEngine
 import com.corrodinggames.rts.gameFramework.gui.MinimapHandler
 import com.corrodinggames.rts.gameFramework.gui.MinimapHandlerNotificationType
 import com.corrodinggames.rts.game.units.actions.MapPingType
 import io.github.rwpp.game.nativeaccess.NativeMinimapAnimationAccess
 import io.github.rwpp.game.nativeaccess.NativeMinimapNotificationAccess
+import io.github.rwpp.logic.hud.NativeHudVisibility
 import kotlin.math.roundToInt
 
 internal data class MinimapNativeAlert(
@@ -31,6 +33,12 @@ internal const val MINIMAP_PING_ALPHA = 0.8f
 internal const val MINIMAP_PING_WOBBLE_AMPLITUDE = 2f
 internal const val MINIMAP_PING_WOBBLE_PERIOD = 60f
 internal const val MINIMAP_PING_Y_OFFSET = 2f
+/** effects2 strip (index 9) carries the ping icon at frame 6 and type markers at 7 + ordinal. */
+internal const val MINIMAP_PING_STRIP = 9
+/** Native minimap pings spawn on effect draw layer 4. */
+internal const val MINIMAP_PING_DRAW_LAYER = 4
+internal const val MINIMAP_PING_ICON_FRAME = 6
+internal const val MINIMAP_PING_MARKER_FRAME_BASE = 7
 /** Only used if the native minimap has not initialized its real sidebar width yet. */
 internal const val MINIMAP_PING_FALLBACK_MINIMAP_WIDTH = 120f
 
@@ -39,12 +47,10 @@ internal data class MinimapPing(
     val x: Float,
     val y: Float,
     val type: MapPingType,
-    /** Team color for the icon; -1 matches the native default white paint. */
+    /** Team color for the icon tint; -1 matches the native default white paint. */
     val color: Int,
     val life: Float = MINIMAP_PING_LIFE,
     val lifeMax: Float = MINIMAP_PING_LIFE,
-    /** Native MinimapHandler width when the ping was created, so the Aero sprite keeps its proportion. */
-    val nativeMinimapWidth: Float = MINIMAP_PING_FALLBACK_MINIMAP_WIDTH,
 )
 
 /** Native EffectObject.update deactivates below zero, so a life of exactly zero still draws. */
@@ -57,11 +63,40 @@ internal fun advanceMinimapPings(pings: MutableList<MinimapPing>, delta: Float) 
     }
 }
 
-/** Native fadeOut multiplies the paint alpha by remaining life and the ping's 0.8 alpha. */
-internal fun minimapPingOpacity(life: Float, lifeMax: Float, color: Int = -1): Float {
+/**
+ * Native paint alpha comes from the effect fields alone (fadeOut * 0.8); LightingColorFilter
+ * tints RGB only and ignores the team tint's alpha channel, so a translucent team color
+ * (Team.getColor id -3 returns argb(185, 90, 90, 90)) does not dim the sprite any further.
+ */
+internal fun minimapPingOpacity(life: Float, lifeMax: Float): Float {
     val fade = if (lifeMax > 0f) (life / lifeMax).coerceIn(0f, 1f) else 0f
-    val paintAlpha = ((color ushr 24) and 255) / 255f
-    return (fade * paintAlpha * MINIMAP_PING_ALPHA).coerceIn(0f, 1f)
+    return (fade * MINIMAP_PING_ALPHA).coerceIn(0f, 1f)
+}
+
+/** Map pings reach the Aero minimap only when the native HUD is hidden and the setting allows it. */
+internal fun mapPingCaptureAllowed(hidden: Boolean, showMapPingsOnMinimap: Boolean): Boolean =
+    hidden && showMapPingsOnMinimap
+
+/** True for the native minimap ping sprites: layer 4, the effects2 strip, icon frame 6 or a marker frame. */
+internal fun isNativeMinimapPingEffect(drawLayer: Int, stripIndex: Int, frameIndex: Int): Boolean {
+    if (drawLayer != MINIMAP_PING_DRAW_LAYER || stripIndex != MINIMAP_PING_STRIP) return false
+    return frameIndex == MINIMAP_PING_ICON_FRAME ||
+            frameIndex in MINIMAP_PING_MARKER_FRAME_BASE until MINIMAP_PING_MARKER_FRAME_BASE + MapPingType.entries.size
+}
+
+/**
+ * Deactivates native layer-4 pings that were spawned before the native HUD was hidden. Their
+ * coordinates are bound to the native minimap's pixel grid, which the Aero HUD no longer renders,
+ * yet the native effect pass keeps drawing them for up to MINIMAP_PING_LIFE ticks after the switch.
+ */
+internal fun deactivateNativeMinimapPings() {
+    val pool = EffectEngine.pool ?: return
+    for (effect in pool) {
+        if (effect?.active != true) continue
+        if (isNativeMinimapPingEffect(effect.drawLayer.toInt(), effect.stripIndex, effect.frameIndex)) {
+            effect.deactivate()
+        }
+    }
 }
 
 /** Native pings wobble vertically, matching EffectObject's draw-time sine over 60 frames. */
@@ -75,6 +110,8 @@ internal data class MinimapNativeSnapshot(
     val notificationPulseAngle: Float = 0f,
     val borderFlashColor: Int? = null,
     val pings: List<MinimapPing> = emptyList(),
+    /** Native MinimapHandler width from the latest capture, so all pings scale consistently. */
+    val nativeMinimapWidth: Float = MINIMAP_PING_FALLBACK_MINIMAP_WIDTH,
 )
 
 internal data class MinimapNotificationFade(val scaleX: Float, val scaleY: Float)
@@ -129,7 +166,8 @@ internal fun minimapNukeMarkerColor(teamColor: Int, angle: Float): Int {
     return (teamColor and 0x00ffffff) or (alpha shl 24)
 }
 
-/** Called only after the native minimap render is cancelled; advances native render-only state once per frame. */
+/** Called only after the native minimap render is cancelled; advances native render-only state once per frame.
+ *  Ping life itself advances on the game update path via [advancePings]. */
 internal object AeroMinimapSignals {
     private const val MAX_MINIMAP_PINGS = 32
     private val emptySnapshot = MinimapNativeSnapshot()
@@ -142,6 +180,7 @@ internal object AeroMinimapSignals {
     /** Called on the game thread from the native map-ping command; stores world coordinates. */
     @Synchronized
     fun capturePing(x: Float, y: Float, color: Int, type: MapPingType, minimap: MinimapHandler? = null) {
+        if (!NativeHudVisibility.hidden) return
         if (!x.isFinite() || !y.isFinite()) return
         // A ping can arrive before the first cancelled render; claiming the owner here keeps it.
         if (minimap != null && owner !== minimap) {
@@ -150,9 +189,22 @@ internal object AeroMinimapSignals {
             pings.clear()
         }
         if (pings.size >= MAX_MINIMAP_PINGS) pings.removeAt(0)
+        pings.add(MinimapPing(x, y, type, color))
         val nativeMinimapWidth = minimap?.width?.takeIf { it.isFinite() && it > 0f }
-            ?: MINIMAP_PING_FALLBACK_MINIMAP_WIDTH
-        pings.add(MinimapPing(x, y, type, color, nativeMinimapWidth = nativeMinimapWidth))
+            ?: latest.nativeMinimapWidth
+        // Refresh immediately so a ping spawned before the first cancelled render still draws.
+        latest = latest.copy(pings = pings.toList(), nativeMinimapWidth = nativeMinimapWidth)
+    }
+
+    /**
+     * Advances ping life on the game update path (EffectEngine.updateEffects), matching the native
+     * EffectObject.update cadence: pause, replay speed and camera pans no longer freeze the fade.
+     */
+    @Synchronized
+    fun advancePings(delta: Float) {
+        if (pings.isEmpty() && latest.pings.isEmpty()) return
+        advanceMinimapPings(pings, delta)
+        latest = latest.copy(pings = pings.toList())
     }
 
     @Synchronized
@@ -162,7 +214,8 @@ internal object AeroMinimapSignals {
             owner = minimap
             pings.clear()
         }
-        advanceMinimapPings(pings, delta)
+        val nativeMinimapWidth = minimap.width.takeIf { it.isFinite() && it > 0f }
+            ?: MINIMAP_PING_FALLBACK_MINIMAP_WIDTH
 
         val animation = minimap as NativeMinimapAnimationAccess
         val notifications = minimap.damageNotifications
@@ -171,7 +224,9 @@ internal object AeroMinimapSignals {
         animation.rwppNotificationPulseAngle(nextPulseAngle)
         val projectiles = Projectile.allProjectiles
         if (notifications.isEmpty() && projectiles.isEmpty()) {
-            latest = if (pings.isEmpty()) emptySnapshot else MinimapNativeSnapshot(pings = pings.toList())
+            latest = if (pings.isEmpty()) {
+                emptySnapshot
+            } else MinimapNativeSnapshot(pings = pings.toList(), nativeMinimapWidth = nativeMinimapWidth)
             return
         }
         val notificationTypes = ArrayList<MinimapHandlerNotificationType>(notifications.size)
@@ -223,7 +278,11 @@ internal object AeroMinimapSignals {
         } else null
         latest = if (alerts.isEmpty() && projectileMarkers.isEmpty() && currentBorderColor == null && pings.isEmpty()) {
             emptySnapshot
-        } else MinimapNativeSnapshot(alerts, projectileMarkers, nextPulseAngle, currentBorderColor, pings.toList())
+        } else {
+            MinimapNativeSnapshot(
+                alerts, projectileMarkers, nextPulseAngle, currentBorderColor, pings.toList(), nativeMinimapWidth,
+            )
+        }
     }
 
     @Synchronized

@@ -9,6 +9,7 @@ package io.github.rwpp.logic.hud
 
 import io.github.rwpp.appKoin
 import io.github.rwpp.config.Settings
+import io.github.rwpp.game.minimap.deactivateNativeMinimapPings
 
 internal object GameUiPauseState {
     @Volatile
@@ -16,8 +17,14 @@ internal object GameUiPauseState {
 }
 
 internal object NativeHudVisibility {
+    /** False -> true switches to the Aero HUD and orphans native layer-4 pings; sweep them once. */
     @Volatile
     var hidden = false
+        set(value) {
+            val wasHidden = field
+            field = value
+            if (value && !wasHidden) deactivateNativeMinimapPings()
+        }
 
     @Volatile
     var aeroSelection = false
