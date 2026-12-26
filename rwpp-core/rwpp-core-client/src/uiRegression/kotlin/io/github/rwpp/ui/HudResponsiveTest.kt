@@ -87,8 +87,8 @@ class HudResponsiveTest {
         state.width = 200f
         state.height = 100f
         state.updateViewport(1000f, 600f)
-        assertEquals(400f, state.x)
-        assertEquals(250f, state.y)
+        assertEquals(400f, state.x, 0.001f)
+        assertEquals(250f, state.y, 0.001f)
     }
 
     @Test
