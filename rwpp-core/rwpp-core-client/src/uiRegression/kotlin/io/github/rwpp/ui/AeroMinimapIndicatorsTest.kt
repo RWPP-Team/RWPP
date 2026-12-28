@@ -2,10 +2,21 @@ package io.github.rwpp.ui
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import com.corrodinggames.rts.game.units.actions.MapPingType
 import com.corrodinggames.rts.gameFramework.CommonUtils
+import com.corrodinggames.rts.gameFramework.gui.MinimapHandler
 import com.corrodinggames.rts.gameFramework.gui.MinimapHandlerNotificationType
 import io.github.rwpp.game.minimap.*
+import io.github.rwpp.logic.hud.NativeHudVisibility
+import io.github.rwpp.mixin.hud.AeroMinimapPingLifecycleMixin
+import io.github.rwpp.mixin.hud.NativeMinimapHudMixin
+import kim.der.relaycn.asm.AsmRegistry
+import kim.der.relaycn.asm.transformer.AsmProcessor
 import kotlin.test.*
+import org.objectweb.asm.ClassReader
+import org.objectweb.asm.tree.ClassNode
+import org.objectweb.asm.tree.MethodInsnNode
+import org.objectweb.asm.tree.MethodNode
 
 class AeroMinimapIndicatorsTest {
     @Test
@@ -172,4 +183,219 @@ class AeroMinimapIndicatorsTest {
         assertEquals(5f, advanceNativeMinimapAngle(179f, 1f, 6f))
         assertEquals(10f, advanceNativeMinimapAngle(0f, 2f, 5f))
     }
+
+    @Test
+    fun mapPingLifecycleMatchesNativeEffectTimings() {
+        val pings = mutableListOf(MinimapPing(300f, 400f, MapPingType.attack, 0xff48c8e0.toInt()))
+        advanceMinimapPings(pings, 100f)
+        assertEquals(370f, pings.single().life)
+        advanceMinimapPings(pings, 370f)
+        assertEquals(1, pings.size, "A life of exactly zero still draws, matching EffectObject")
+        advanceMinimapPings(pings, 0.1f)
+        assertTrue(pings.isEmpty())
+    }
+
+    @Test
+    fun mapPingOpacityFadesWithLifeAndIgnoresTheTintAlpha() {
+        // Native paint alpha comes from the effect fields (fadeOut * 0.8); LightingColorFilter
+        // tints RGB only, so even the translucent Team.getColor id -3 color (alpha 185) must not
+        // dim the sprite any further than the ping's own 0.8 alpha.
+        assertEquals(MINIMAP_PING_ALPHA, minimapPingOpacity(MINIMAP_PING_LIFE, MINIMAP_PING_LIFE))
+        assertEquals(
+            MINIMAP_PING_ALPHA / 2f,
+            minimapPingOpacity(MINIMAP_PING_LIFE / 2f, MINIMAP_PING_LIFE),
+            0.0001f,
+        )
+        assertEquals(0f, minimapPingOpacity(0f, MINIMAP_PING_LIFE))
+        assertEquals(0f, minimapPingOpacity(-10f, MINIMAP_PING_LIFE))
+    }
+
+    @Test
+    fun mapPingWobbleRepeatsTheNativeDrawTimeSine() {
+        assertEquals(0f, minimapPingWobble(MINIMAP_PING_LIFE, MINIMAP_PING_LIFE), 0.001f)
+        assertEquals(2f, minimapPingWobble(MINIMAP_PING_LIFE - 15f, MINIMAP_PING_LIFE), 0.001f)
+        assertEquals(-2f, minimapPingWobble(MINIMAP_PING_LIFE - 45f, MINIMAP_PING_LIFE), 0.001f)
+    }
+
+    @Test
+    fun mapPingMarkerFramesFollowTheNativeStripLayout() {
+        assertEquals(6, MINIMAP_PING_ICON_FRAME)
+        MapPingType.entries.forEachIndexed { index, type ->
+            assertEquals(MINIMAP_PING_MARKER_FRAME_BASE + index, minimapPingMarkerFrame(type))
+        }
+        assertEquals(10, minimapPingMarkerFrame(MapPingType.nuke))
+    }
+
+    @Test
+    fun mapPingWorldCoordinatesProjectOntoTheAeroMinimapArea() {
+        val projection = MinimapProjection(4000f, 2000f, 228f, 114f)
+        assertEquals(Offset(57f, 28.5f), projection.worldToMap(1000f, 500f))
+    }
+
+    @Test
+    fun mapPingPlacementMatchesNativeTopLeftAndDrawOffsets() {
+        val icon = minimapPingRect(
+            x = 57f, y = 28.5f, frameWidth = 28f, frameHeight = 28f,
+            unit = 1.5f, wobble = 2f, drawOffsetY = MINIMAP_PING_ICON_OFFSET_Y,
+        )
+        assertEquals(57f, icon.left)
+        assertEquals(6.5f, icon.top, 0.001f)
+        assertEquals(42f, icon.width, 0.001f)
+        assertEquals(42f, icon.height, 0.001f)
+
+        val marker = minimapPingRect(
+            x = 57f, y = 28.5f, frameWidth = 28f, frameHeight = 28f,
+            unit = 1.5f, wobble = 2f, drawOffsetY = MINIMAP_PING_MARKER_OFFSET_Y,
+        )
+        assertEquals(57f, marker.left)
+        assertEquals(-1.9f, marker.top, 0.001f)
+    }
+
+    @Test
+    fun mapPingScaleUsesTheNativeMinimapWidth() {
+        assertEquals(0.912f, minimapPingUnit(228f, 250f), 0.001f)
+        assertEquals(0.5f, minimapPingUnit(60f, 120f), 0.001f)
+    }
+
+    @Test
+    fun mapPingCaptureRequiresHiddenHudAndEnabledSetting() {
+        assertFalse(mapPingCaptureAllowed(hidden = false, showMapPingsOnMinimap = true))
+        assertFalse(mapPingCaptureAllowed(hidden = true, showMapPingsOnMinimap = false))
+        assertFalse(mapPingCaptureAllowed(hidden = false, showMapPingsOnMinimap = false))
+        assertTrue(mapPingCaptureAllowed(hidden = true, showMapPingsOnMinimap = true))
+    }
+
+    @Test
+    fun mapPingSignalsOnlyCaptureWhileTheNativeHudIsHidden() {
+        val wasHidden = NativeHudVisibility.hidden
+        try {
+            AeroMinimapSignals.clear()
+            NativeHudVisibility.hidden = false
+            AeroMinimapSignals.capturePing(300f, 400f, -1, MapPingType.attack)
+            assertTrue(AeroMinimapSignals.snapshot().pings.isEmpty())
+
+            NativeHudVisibility.hidden = true
+            AeroMinimapSignals.capturePing(300f, 400f, -1, MapPingType.attack)
+            assertEquals(1, AeroMinimapSignals.snapshot().pings.size)
+        } finally {
+            NativeHudVisibility.hidden = wasHidden
+            AeroMinimapSignals.clear()
+        }
+    }
+
+    @Test
+    fun mapPingLifeAdvancesOnTheGameUpdatePathAndRefreshesTheSnapshot() {
+        val wasHidden = NativeHudVisibility.hidden
+        try {
+            NativeHudVisibility.hidden = true
+            AeroMinimapSignals.clear()
+            AeroMinimapSignals.capturePing(10f, 20f, -1, MapPingType.attack)
+            AeroMinimapSignals.advancePings(100f)
+            assertEquals(370f, AeroMinimapSignals.snapshot().pings.single().life)
+            AeroMinimapSignals.advancePings(370f)
+            assertEquals(1, AeroMinimapSignals.snapshot().pings.size, "A life of exactly zero still draws")
+            AeroMinimapSignals.advancePings(0.1f)
+            assertTrue(AeroMinimapSignals.snapshot().pings.isEmpty())
+        } finally {
+            NativeHudVisibility.hidden = wasHidden
+            AeroMinimapSignals.clear()
+        }
+    }
+
+    @Test
+    fun mapPingSignalsKeepAtMost32PingsAndDropTheOldest() {
+        val wasHidden = NativeHudVisibility.hidden
+        try {
+            NativeHudVisibility.hidden = true
+            AeroMinimapSignals.clear()
+            repeat(33) { index -> AeroMinimapSignals.capturePing(index.toFloat(), 0f, -1, MapPingType.normal) }
+            val pings = AeroMinimapSignals.snapshot().pings
+            assertEquals(32, pings.size)
+            assertEquals(1f, pings.first().x)
+            assertEquals(32f, pings.last().x)
+            AeroMinimapSignals.clear()
+            assertTrue(AeroMinimapSignals.snapshot().pings.isEmpty())
+        } finally {
+            NativeHudVisibility.hidden = wasHidden
+            AeroMinimapSignals.clear()
+        }
+    }
+
+    @Test
+    fun mapPingSignalsClearWhenTheMinimapOwnerChanges() {
+        val wasHidden = NativeHudVisibility.hidden
+        try {
+            NativeHudVisibility.hidden = true
+            AeroMinimapSignals.clear()
+            val first = MinimapHandler()
+            val second = MinimapHandler()
+            AeroMinimapSignals.capturePing(1f, 2f, -1, MapPingType.defend, first)
+            AeroMinimapSignals.capturePing(3f, 4f, -1, MapPingType.defend, first)
+            assertEquals(2, AeroMinimapSignals.snapshot().pings.size)
+
+            // resetForMap hands the same UI a fresh handler; claiming the new owner drops old pings.
+            AeroMinimapSignals.capturePing(5f, 6f, -1, MapPingType.defend, second)
+            assertEquals(5f, AeroMinimapSignals.snapshot().pings.single().x)
+
+            // The same instance keeps accumulating instead of clearing again.
+            AeroMinimapSignals.capturePing(7f, 8f, -1, MapPingType.defend, second)
+            assertEquals(2, AeroMinimapSignals.snapshot().pings.size)
+        } finally {
+            NativeHudVisibility.hidden = wasHidden
+            AeroMinimapSignals.clear()
+        }
+    }
+
+    @Test
+    fun nativeMinimapPingEffectsAreIdentifiedByLayerStripAndFrame() {
+        // Battlefield pings use the same strip/frames on layer 0 and must not match.
+        assertFalse(isNativeMinimapPingEffect(0, MINIMAP_PING_STRIP, MINIMAP_PING_ICON_FRAME))
+        assertFalse(isNativeMinimapPingEffect(MINIMAP_PING_DRAW_LAYER, 0, MINIMAP_PING_ICON_FRAME))
+        assertTrue(isNativeMinimapPingEffect(MINIMAP_PING_DRAW_LAYER, MINIMAP_PING_STRIP, MINIMAP_PING_ICON_FRAME))
+        assertTrue(
+            isNativeMinimapPingEffect(
+                MINIMAP_PING_DRAW_LAYER, MINIMAP_PING_STRIP, minimapPingMarkerFrame(MapPingType.retreat),
+            )
+        )
+        assertFalse(isNativeMinimapPingEffect(MINIMAP_PING_DRAW_LAYER, MINIMAP_PING_STRIP, 5))
+        assertFalse(
+            isNativeMinimapPingEffect(
+                MINIMAP_PING_DRAW_LAYER, MINIMAP_PING_STRIP, MINIMAP_PING_MARKER_FRAME_BASE + MapPingType.entries.size,
+            )
+        )
+    }
+
+    @Test
+    fun mapPingLifecycleAndResetMixinsInjectIntoTheNativeClasses() {
+        AsmRegistry.clear()
+        try {
+            listOf(
+                AeroMinimapPingLifecycleMixin::class.java,
+                NativeMinimapHudMixin::class.java,
+            ).forEach(AsmRegistry::register)
+
+            val effectEngine = transformedNode("com/corrodinggames/rts/gameFramework/effects/EffectEngine")
+            assertTrue(
+                effectEngine.methods.any { it.name == "updateEffects" && it.containsInjectedCallback() },
+                "EffectEngine.updateEffects must advance the Aero ping life on the game update path",
+            )
+            val minimapHandler = transformedNode("com/corrodinggames/rts/gameFramework/gui/MinimapHandler")
+            assertTrue(
+                minimapHandler.methods.any { it.name == "resetForMap" && it.containsInjectedCallback() },
+                "MinimapHandler.resetForMap must drop stale Aero pings on map changes",
+            )
+        } finally {
+            AsmRegistry.clear()
+        }
+    }
+
+    private fun transformedNode(target: String): ClassNode {
+        val node = ClassNode()
+        javaClass.classLoader.getResourceAsStream("$target.class")!!.use { ClassReader(it).accept(node, 0) }
+        assertTrue(AsmProcessor().applyAsms(target, node), target)
+        return node
+    }
+
+    private fun MethodNode.containsInjectedCallback(): Boolean =
+        instructions.toArray().filterIsInstance<MethodInsnNode>().any { it.owner.startsWith("io/github/rwpp/") }
 }

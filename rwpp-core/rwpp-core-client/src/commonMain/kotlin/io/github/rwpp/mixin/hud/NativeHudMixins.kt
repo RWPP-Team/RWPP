@@ -12,14 +12,20 @@ package io.github.rwpp.mixin.hud
 import android.graphics.Paint
 import com.corrodinggames.rts.game.Team
 import com.corrodinggames.rts.game.units.OrderableUnit
+import com.corrodinggames.rts.game.units.actions.PingMapAction
 import com.corrodinggames.rts.game.units.custom.resources.CustomResource
 import com.corrodinggames.rts.game.units.custom.resources.StoredResources
 import com.corrodinggames.rts.gameFramework.GameEngine
+import com.corrodinggames.rts.gameFramework.effects.EffectEngine
+import com.corrodinggames.rts.gameFramework.effects.EffectObject
+import com.corrodinggames.rts.gameFramework.effects.EffectType
+import com.corrodinggames.rts.gameFramework.effects.Priority
 import com.corrodinggames.rts.gameFramework.gui.PromptResult
 import com.corrodinggames.rts.gameFramework.render.BitmapOrTexture
 import com.corrodinggames.rts.gameFramework.render.GraphicsEngine
 import io.github.rwpp.game.hud.AdvancedRally
 import io.github.rwpp.game.minimap.AeroMinimapSignals
+import io.github.rwpp.game.minimap.mapPingCaptureAllowed
 import io.github.rwpp.graphics.AERO_DRAG_SELECTION_STROKE_WIDTH
 import io.github.rwpp.graphics.AeroPlacementPromptPainter
 import io.github.rwpp.graphics.aeroPlacementPromptIcon
@@ -271,6 +277,83 @@ object NativeMinimapHudMixin {
     )
     fun input(callback: CallbackInfo) {
         if (NativeHudVisibility.hidden) callback.setReturnValue(null)
+    }
+
+    @AsmInject(
+        method = "resetForMap(Lcom/corrodinggames/rts/game/map/Map;Z)V",
+        target = InjectionPoint.HEAD,
+        require = 1
+    )
+    fun onResetForMap(self: Any) {
+        // The same MinimapHandler instance is reused across maps, so the owner-claim in the signals
+        // never fires; without this, pings bound to the old world keep drawing on the new map.
+        AeroMinimapSignals.clear()
+    }
+}
+
+/**
+ * Keeps map pings on the Aero minimap. The native layer-4 ping sprites are bound to the hidden
+ * MinimapHandler's pixel grid, so their world coordinates are captured for the Aero snapshot and
+ * the two MinimapHandler-space spawn calls are dropped. Battlefield pings keep spawning natively.
+ * Ping life advances on the game update path (see [AeroMinimapPingLifecycleMixin]) and switching
+ * the native HUD back on clears stale native pings via NativeHudVisibility.
+ */
+@AsmMixin("com/corrodinggames/rts/gameFramework/gui/InterfaceEngine")
+object AeroMinimapPingMixin {
+    private const val EXECUTE_MAP_PING =
+        "executeMapPing(FFLcom/corrodinggames/rts/game/Team;" +
+                "Lcom/corrodinggames/rts/game/units/actions/PingMapAction;)V"
+    private const val SPAWN_EFFECT =
+        "com/corrodinggames/rts/gameFramework/effects/EffectEngine.spawnEffectMarked(" +
+                "FFFLcom/corrodinggames/rts/gameFramework/effects/EffectType;Z" +
+                "Lcom/corrodinggames/rts/gameFramework/effects/Priority;)" +
+                "Lcom/corrodinggames/rts/gameFramework/effects/EffectObject;"
+
+    @AsmInject(method = EXECUTE_MAP_PING, target = InjectionPoint.HEAD, require = 1)
+    fun capture(self: Any, x: Float, y: Float, team: Team?, ping: PingMapAction) {
+        val engine = GameEngine.getInstance()
+        if (!mapPingCaptureAllowed(
+                hidden = NativeHudVisibility.hidden,
+                showMapPingsOnMinimap = engine.settings.showMapPingsOnMinimap,
+            )
+        ) {
+            return
+        }
+        AeroMinimapSignals.capturePing(x, y, team?.color ?: -1, ping.pingType, engine.minimap)
+    }
+
+    @WrapOperation(
+        method = EXECUTE_MAP_PING, ordinal = 2,
+        at = At(InjectionPoint.INVOKE, target = SPAWN_EFFECT), require = 1,
+    )
+    fun skipMinimapIcon(
+        effects: EffectEngine, x: Float, y: Float, height: Float, type: EffectType, forced: Boolean,
+        priority: Priority, original: Operation<EffectObject?>,
+    ): EffectObject? =
+        if (NativeHudVisibility.hidden) null else original.call(effects, x, y, height, type, forced, priority)
+
+    @WrapOperation(
+        method = EXECUTE_MAP_PING, ordinal = 3,
+        at = At(InjectionPoint.INVOKE, target = SPAWN_EFFECT), require = 1,
+    )
+    fun skipMinimapMarker(
+        effects: EffectEngine, x: Float, y: Float, height: Float, type: EffectType, forced: Boolean,
+        priority: Priority, original: Operation<EffectObject?>,
+    ): EffectObject? =
+        if (NativeHudVisibility.hidden) null else original.call(effects, x, y, height, type, forced, priority)
+}
+
+/**
+ * Advances Aero map ping life on the game update path instead of the render path. The native
+ * EffectObject.update runs inside EffectEngine.updateEffects(F), so hooks there reproduce the
+ * native cadence for pause, replay speeds and camera pans (RWGameEngine.drawAll skips drawGui
+ * while the camera moves, which previously froze the Aero fade-out).
+ */
+@AsmMixin("com/corrodinggames/rts/gameFramework/effects/EffectEngine")
+object AeroMinimapPingLifecycleMixin {
+    @AsmInject(method = "updateEffects(F)V", target = InjectionPoint.HEAD, require = 1)
+    fun advancePings(self: Any, delta: Float) {
+        AeroMinimapSignals.advancePings(delta)
     }
 }
 
