@@ -135,6 +135,37 @@ class HudEditSessionTest {
         assertFalse(settings.hudChatShowTimestamp)
     }
 
+    @Test
+    fun contentCollapsingBetweenEditorVisitsKeepsAnchorAndPosition() {
+        val settings = Settings()
+        val state = HudComponentState(
+            HudComponentData("chat", 0f, 0f, relativeX = 0.5f, relativeY = 0.5f)
+        ).apply {
+            width = 200f
+            height = 100f
+            updateViewport(1000f, 600f)
+        }
+        assertEquals(400f, state.x)
+        assertEquals(250f, state.y)
+
+        repeat(3) { visit ->
+            // Empty chat/events collapse to 0x0 outside edit mode, so updateViewport is skipped.
+            state.width = 0f
+            state.height = 0f
+            val editor = HudEditSession(listOf(state), settings)
+            // Editor placeholder content is measured before the anchor is projected again.
+            state.width = 200f
+            state.height = 100f
+            state.updateViewport(1000f, 600f)
+            editor.save(listOf(state)) {}.getOrThrow()
+
+            assertEquals(0.5f, state.data.relativeX, "visit $visit must keep the horizontal anchor")
+            assertEquals(0.5f, state.data.relativeY, "visit $visit must keep the vertical anchor")
+            assertEquals(400f, state.x, "visit $visit must not drift horizontally")
+            assertEquals(250f, state.y, "visit $visit must not drift vertically")
+        }
+    }
+
     private fun component(id: String, x: Float, y: Float) = HudComponentState(
         HudComponentData(id, 0f, 0f, relativeX = x, relativeY = y)
     ).apply {

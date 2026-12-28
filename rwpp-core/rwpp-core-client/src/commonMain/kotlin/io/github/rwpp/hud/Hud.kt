@@ -78,6 +78,9 @@ class HudComponentState(
     private var legacyViewportWidth = 0f
     private var legacyViewportHeight = 0f
     private var consolePosition: Offset? = null
+    private var projectedX = Float.NaN
+    private var projectedY = Float.NaN
+    private var projectedScale = Float.NaN
 
     fun maximumScale(fillWidth: Boolean = false, fillHeight: Boolean = false): Float {
         // A fill axis already compensates for scale by resizing the underlying content.
@@ -104,6 +107,9 @@ class HudComponentState(
             ?: hudAbsolutePosition(data.relativeX ?: 0f, width, this.width * scale)
         y = dock?.y?.coerceIn(0f, (height - this.height * scale).coerceAtLeast(0f))
             ?: hudAbsolutePosition(data.relativeY ?: 0f, height, this.height * scale)
+        projectedX = x
+        projectedY = y
+        projectedScale = scale
     }
 
     internal fun updateConsolePosition(position: Offset?) {
@@ -114,20 +120,31 @@ class HudComponentState(
         if (!dockToConsole) return
         dockToConsole = false
         data.dockToConsole = false
-        syncToData()
+        syncToData(forceAnchorUpdate = true)
     }
 
-    fun syncToData() {
+    fun syncToData() = syncToData(forceAnchorUpdate = false)
+
+    /**
+     * Only persist a new anchor when the user moved/scaled the component (or explicitly forced it).
+     * Content shrinking to zero between renders must not re-anchor x/y using the current size.
+     */
+    private fun syncToData(forceAnchorUpdate: Boolean) {
         data.xDp = x
         data.yDp = y
         data.scale = scale
         if (dockToConsole) return
-        if (viewportWidth > width * scale) {
-            data.relativeX = hudRelativePosition(x, viewportWidth, width * scale)
+        val contentWidth = width * scale
+        val contentHeight = height * scale
+        if (viewportWidth > contentWidth && (forceAnchorUpdate || x != projectedX || scale != projectedScale)) {
+            data.relativeX = hudRelativePosition(x, viewportWidth, contentWidth)
         }
-        if (viewportHeight > height * scale) {
-            data.relativeY = hudRelativePosition(y, viewportHeight, height * scale)
+        if (viewportHeight > contentHeight && (forceAnchorUpdate || y != projectedY || scale != projectedScale)) {
+            data.relativeY = hudRelativePosition(y, viewportHeight, contentHeight)
         }
+        projectedX = x
+        projectedY = y
+        projectedScale = scale
     }
 
     internal fun restoreFrom(snapshot: HudComponentData) {

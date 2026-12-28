@@ -71,6 +71,27 @@ class HudResponsiveTest {
     }
 
     @Test
+    fun topLeftScaleChangePersistsAnchorAcrossContentCollapse() {
+        val data = HudComponentData("chat", 0f, 0f, relativeX = 0.5f, relativeY = 0.5f)
+        val state = HudComponentState(data).apply { width = 200f; height = 100f }
+        state.updateViewport(1000f, 600f)
+
+        state.scale = 1.5f
+        state.syncToData()
+        assertEquals(400f / 700f, data.relativeX)
+        assertEquals(250f / 450f, data.relativeY)
+
+        state.width = 0f
+        state.height = 0f
+        state.syncToData()
+        state.width = 200f
+        state.height = 100f
+        state.updateViewport(1000f, 600f)
+        assertEquals(400f, state.x, 0.001f)
+        assertEquals(250f, state.y, 0.001f)
+    }
+
+    @Test
     fun runtimeConsoleDragClampsToViewportAndPersistsRelativePosition() {
         val data = HudComponentData("hud_console_vertical", 0f, 0f, relativeX = 1f, relativeY = 0f)
         val state = HudComponentState(data).apply { width = 240f; height = 720f }
