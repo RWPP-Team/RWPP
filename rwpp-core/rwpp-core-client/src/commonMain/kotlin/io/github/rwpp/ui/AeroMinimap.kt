@@ -48,12 +48,14 @@ import com.corrodinggames.rts.gameFramework.gui.MinimapHandlerNotificationType
 import io.github.rwpp.api.coroutines.GameScope
 import io.github.rwpp.api.extension.MapOverlays
 import io.github.rwpp.api.game.Game
+import io.github.rwpp.api.logging.logger
 import io.github.rwpp.config.Settings
 import io.github.rwpp.game.camera.mapViewSpans
 import io.github.rwpp.game.minimap.*
 import io.github.rwpp.graphics.hudImageFromPixels
 import io.github.rwpp.graphics.prepareHudTexture
 import io.github.rwpp.graphics.readHudTexturePixels
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import kotlin.math.roundToInt
@@ -141,30 +143,39 @@ private data class MinimapPingArtwork(
     val frameHeight: Float,
 )
 
-/** Reads the ping sprite frames once per texture; a missing texture simply hides pings. */
+/** Cache successful sprite reads per texture; retry transient failures while this HUD is active. */
 @Composable
 private fun rememberMinimapPingArtwork(): MinimapPingArtwork? {
     val strip = EffectEngine.strips?.getOrNull(MINIMAP_PING_STRIP) ?: return null
     val texture = strip.image ?: return null
-    return remember(strip, texture, texture.version) {
-        runCatching {
-            prepareHudTexture(texture)
-            val rect = android.graphics.Rect()
-            fun frame(index: Int): ImageBitmap {
-                EffectObject.computeFrameRect(index, strip, rect)
-                val width = rect.width().coerceAtLeast(1)
-                val height = rect.height().coerceAtLeast(1)
-                val pixels = readHudTexturePixels(texture, rect.left, rect.top, width, height, width, height)
-                return hudImageFromPixels(pixels, width, height)
-            }
-            MinimapPingArtwork(
-                icon = frame(MINIMAP_PING_ICON_FRAME),
-                markers = MapPingType.entries.map { type -> frame(minimapPingMarkerFrame(type)) },
-                frameWidth = strip.frameWidth.toFloat(),
-                frameHeight = strip.frameHeight.toFloat(),
-            )
-        }.getOrNull()
-    }
+    return produceState<MinimapPingArtwork?>(null, strip, texture, texture.version) {
+        var reportedFailure = false
+        do {
+            value = runCatching {
+                prepareHudTexture(texture)
+                val rect = android.graphics.Rect()
+                fun frame(index: Int): ImageBitmap {
+                    EffectObject.computeFrameRect(index, strip, rect)
+                    val width = rect.width().coerceAtLeast(1)
+                    val height = rect.height().coerceAtLeast(1)
+                    val pixels = readHudTexturePixels(texture, rect.left, rect.top, width, height, width, height)
+                    return hudImageFromPixels(pixels, width, height)
+                }
+                MinimapPingArtwork(
+                    icon = frame(MINIMAP_PING_ICON_FRAME),
+                    markers = MapPingType.entries.map { type -> frame(minimapPingMarkerFrame(type)) },
+                    frameWidth = strip.frameWidth.toFloat(),
+                    frameHeight = strip.frameHeight.toFloat(),
+                )
+            }.onFailure { failure ->
+                if (!reportedFailure) {
+                    logger().warn("Could not read minimap ping sprites; retrying while the HUD is active", failure)
+                    reportedFailure = true
+                }
+            }.getOrNull()
+            if (value == null) delay(1_000L)
+        } while (value == null)
+    }.value
 }
 
 internal fun flatMinimapHeight(
