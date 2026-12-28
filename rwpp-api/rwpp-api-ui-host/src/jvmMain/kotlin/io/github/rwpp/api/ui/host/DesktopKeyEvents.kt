@@ -12,11 +12,45 @@ package io.github.rwpp.api.ui.host
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
+import io.github.rwpp.api.ui.platform.routeDesktopKeyEvent
 import java.awt.Component
 import java.awt.event.InputEvent
 import java.awt.event.KeyEvent as AwtKeyEvent
 
 private val nativeKeySource = object : Component() {}
+
+/**
+ * A clicked HUD control does not own gameplay keys. Only an input session or an explicit
+ * menu/overlay may deliver them to Compose; Escape retains the scene/Back/game ordering.
+ * Events from a retired AWT input session never reach another focused control or the game.
+ */
+fun routeDesktopKeyboardInput(
+    event: KeyEvent,
+    gameInputBlocked: Boolean,
+    textInputActive: Boolean,
+    nativeOverlayHotkeysAllowed: Boolean,
+    backKeyRoutable: Boolean,
+    forwardToGame: Boolean = true,
+    dispatchToScene: (KeyEvent) -> Boolean,
+    dispatchBack: () -> Boolean,
+    broadcastToGame: () -> Unit,
+): Boolean {
+    if (!forwardToGame && !textInputActive) return false
+    val escapeDown = event.key == Key.Escape && event.type == KeyEventType.KeyDown
+    val sceneOwnsKeyboard = gameInputBlocked || textInputActive || !nativeOverlayHotkeysAllowed
+    val sceneConsumed = (sceneOwnsKeyboard || event.key == Key.Escape) && dispatchToScene(event)
+    return routeDesktopKeyEvent(
+        escapeDown = escapeDown,
+        sceneConsumed = sceneConsumed,
+        gameInputBlocked = (gameInputBlocked || textInputActive) &&
+                !(escapeDown && backKeyRoutable && !textInputActive),
+        forwardToGame = forwardToGame,
+        dispatchBack = dispatchBack,
+        broadcastToGame = broadcastToGame,
+    )
+}
 
 /** Desktop Foundation distinguishes typed characters by their native AWT event, not codePoint. */
 fun desktopComposeKeyEvent(

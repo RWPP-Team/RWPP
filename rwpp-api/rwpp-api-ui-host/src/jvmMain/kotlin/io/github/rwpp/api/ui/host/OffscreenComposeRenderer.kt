@@ -34,7 +34,6 @@ import androidx.compose.ui.unit.IntSize
 import io.github.rwpp.api.event.broadcastIn
 import io.github.rwpp.api.ui.event.KeyboardEvent
 import io.github.rwpp.api.ui.platform.desktopBackDispatcher
-import io.github.rwpp.api.ui.platform.routeDesktopKeyEvent
 import io.github.rwpp.api.ui.host.RenderThreadDispatcher
 import io.github.rwpp.api.ui.host.desktopComposeKeyEvent
 import kotlinx.coroutines.CoroutineScope
@@ -683,16 +682,14 @@ class OffscreenComposeRenderer(
 
     @OptIn(InternalComposeUiApi::class)
     private fun routeKeyEvent(event: KeyEvent, forwardToGame: Boolean = true): Boolean {
-        val blocked = menuOwnsInput()
-        val escapeDown = event.key == Key.Escape && event.type == KeyEventType.KeyDown
-        // Tab remains a gameplay hotkey when no overlay owns the keyboard.
-        val gameOwnsTab = forwardToGame && event.key == Key.Tab && !blocked && !imeDialog.inputMethodsEnabled &&
-                bridge.allowsNativeOverlayHotkeys()
-        return routeDesktopKeyEvent(
-            escapeDown = escapeDown,
-            sceneConsumed = !gameOwnsTab && scene.sendKeyEvent(event),
-            gameInputBlocked = blocked && !(escapeDown && gameOverlayOwnsEscape()),
+        return routeDesktopKeyboardInput(
+            event = event,
+            gameInputBlocked = menuOwnsInput(),
+            textInputActive = imeDialog.inputMethodsEnabled,
+            nativeOverlayHotkeysAllowed = bridge.allowsNativeOverlayHotkeys(),
+            backKeyRoutable = gameOverlayOwnsEscape(),
             forwardToGame = forwardToGame,
+            dispatchToScene = scene::sendKeyEvent,
             dispatchBack = desktopBackDispatcher::dispatch,
             broadcastToGame = {
                 KeyboardEvent(event).broadcastIn()
@@ -891,13 +888,13 @@ class OffscreenComposeRenderer(
                 }
 
                 override fun keyPressed(e: java.awt.event.KeyEvent) {
-                    val request = platformTextInputMethodRequest
+                    val request = platformTextInputMethodRequest ?: return
                     renderScope.launch {
-                        if (platformTextInputMethodRequest !== request) return@launch
+                        if (!inputMethodsEnabled || platformTextInputMethodRequest !== request) return@launch
                         val char = e.keyChar
 
                         if (char != java.awt.event.KeyEvent.CHAR_UNDEFINED && !char.isISOControl()) {
-                            request?.editText {
+                            request.editText {
                                 commitText(char.toString(), 1)
                             }
                             e.consume()
@@ -908,7 +905,9 @@ class OffscreenComposeRenderer(
                 }
 
                 override fun keyReleased(e: java.awt.event.KeyEvent) {
+                    val request = platformTextInputMethodRequest ?: return
                     renderScope.launch {
+                        if (!inputMethodsEnabled || platformTextInputMethodRequest !== request) return@launch
                         sendAwtKeyEvent(e, KeyEventType.KeyUp)
                     }
                 }
