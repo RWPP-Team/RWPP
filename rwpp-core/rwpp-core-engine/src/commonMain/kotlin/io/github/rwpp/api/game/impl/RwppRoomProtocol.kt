@@ -52,6 +52,7 @@ object RwppRoomProtocol {
         NativeRoomOperations.install(owner)
         NativeRoomInputModeration.install(owner)
         val net = appKoin.get<Net>()
+        RoomWorldSync.install(owner, net)
         net.payloadRegistry.register(owner, optionsKey) { connection, options ->
             val network = GameEngine.getInstance()?.networkEngine ?: return@register
             if (!network.isServer && connection === network.clientConnection) room()?.setSessionRwppOptions(options)
@@ -75,7 +76,7 @@ object RwppRoomProtocol {
     }
 
     private fun requiredRoutes() = appKoin.get<Net>().payloadRegistry.registrationCapabilities(
-        ProtectedSessionBridge.current.admissionKeys + optionsKey
+        ProtectedSessionBridge.current.admissionKeys + optionsKey + RoomWorldSync.key
     )
 
     fun beforeNativeSend(network: NetworkEngine, packet: Packet) {

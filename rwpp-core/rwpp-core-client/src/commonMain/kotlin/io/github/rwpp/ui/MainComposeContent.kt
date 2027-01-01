@@ -118,15 +118,7 @@ internal fun nativeMapOwnsSurface(loopActive: Boolean, mapLoaded: Boolean, path:
 
 /** Main RWPP screen and the in-game overlays, shared by both host surfaces. */
 @Composable
-fun MainComposeContent(showBackground: Boolean = true, safeInsets: Boolean = false) {
-    // Keep status/navigation bars and display cutouts clear without shrinking the layout when
-    // the soft keyboard (IME) opens on Android.
-    val foregroundInsets =
-        if (safeInsets) {
-            Modifier.windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
-        } else {
-            Modifier
-        }
+fun MainComposeContent(showBackground: Boolean = true, foregroundInsets: Modifier = Modifier) {
     val opaqueExtensionBackdrop = showBackground && !UI.nativeWorldOwnsSurface &&
         !rememberNavigatorHoldsGameScreen() && rememberNavigatorPausesMenuBackground()
     AeroAutoClearFocusHost(

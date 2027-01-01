@@ -136,6 +136,12 @@ internal fun ClientHudSettings(settings: Settings) {
 
             if (appContext.isAndroid()) {
                 AeroSettingToggle(
+                    label = readI18n("rwpp.settings.extendIntoCutout"),
+                    defaultValue = settings.extendIntoCutout,
+                    subLabel = readI18n("rwpp.settings.extendIntoCutout.hint"),
+                    onCheckedChange = { settings.extendIntoCutout = it },
+                )
+                AeroSettingToggle(
                     label = readI18n("rwpp.settings.enableVolumeKeyMapping"),
                     defaultValue = settings.enableVolumeKeyMapping,
                     onCheckedChange = { settings.enableVolumeKeyMapping = it }

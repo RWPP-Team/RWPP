@@ -171,6 +171,7 @@ data class Settings(
     var effectLimitForAllEffects: String = "Keep", // Zero, Keep, Unlimited
 
     // --- Android ---
+    @SerialName("extendIntoCutout") private var savedExtendIntoCutout: Boolean = false,
     var enableVolumeKeyMapping: Boolean = false,
 
     @Deprecated("Useless")
@@ -185,6 +186,15 @@ data class Settings(
      */
     var isFullscreen: Boolean = false,
 ) : Config {
+    @Transient private val extendIntoCutoutState = mutableStateOf(savedExtendIntoCutout)
+
+    var extendIntoCutout: Boolean
+        get() = extendIntoCutoutState.value
+        set(value) {
+            savedExtendIntoCutout = value
+            extendIntoCutoutState.value = value
+        }
+
     @Transient private val mouseOrderButtonState = mutableIntStateOf(savedMouseOrderButton)
     @Transient private val mouseBuildConfirmButtonState = mutableIntStateOf(savedMouseBuildConfirmButton)
     @Transient private val actionConfirmButtonsState = mutableStateOf(savedActionConfirmButtons)

@@ -264,6 +264,7 @@ object ExtensionDataProtocol {
         MapOverlays.clearMatch()
         SyncedRoomRules.clearMatch()
         SyncedSimulationExecutor.clearMatchState()
+        RoomWorldSync.clear()
         SelectionObserver.clearRemote()
         lastSentSelection = null
         lastSentSelectionNs = 0L
