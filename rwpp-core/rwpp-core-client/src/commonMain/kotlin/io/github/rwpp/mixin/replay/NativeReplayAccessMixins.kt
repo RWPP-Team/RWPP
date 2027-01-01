@@ -10,12 +10,12 @@
 package io.github.rwpp.mixin.replay
 
 import io.github.rwpp.game.nativeaccess.NativeReplayWriterAccess
-import kim.der.relaycn.asm.api.annotation.Accessor
+import io.github.rwpp.game.nativeaccess.NativeReplayFileLoaderAccess
+import kim.der.relaycn.asm.api.annotation.*
 import kim.der.relaycn.asm.api.annotation.AddInterface
-import kim.der.relaycn.asm.api.annotation.AsmInject
-import kim.der.relaycn.asm.api.annotation.AsmMixin
-import kim.der.relaycn.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.Invoker
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.io.File
 
 @AsmMixin("com/corrodinggames/rts/game/RWGameEngine")
 @AddInterface("io/github/rwpp/game/nativeaccess/NativeReplaySeekAccess")
@@ -29,6 +29,13 @@ abstract class NativeReplaySeekAccessMixin {
 abstract class NativeReplayFileNameAccessMixin {
     @Accessor("replayFileName")
     abstract fun rwppReplayFileName(): String?
+}
+
+@AsmMixin("com/corrodinggames/rts/gameFramework/ReplayEngine")
+@AddInterface("io/github/rwpp/game/nativeaccess/NativeReplayFileLoaderAccess")
+abstract class NativeReplayFileLoaderAccessMixin {
+    @Invoker("loadReplayFile")
+    abstract fun rwppLoadReplayFile(name: String, file: File): Boolean
 }
 
 @AsmMixin("com/corrodinggames/rts/gameFramework/ReplayEngineBackgroundFileWriteRunnable")

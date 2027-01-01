@@ -9,10 +9,9 @@
 
 package io.github.rwpp.api.mixin.game
 
+import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.api.event.hooks.NativeReplayLifecycleCallbacks
-import kim.der.relaycn.asm.api.annotation.AsmMixin
-import kim.der.relaycn.asm.api.annotation.Operation
-import kim.der.relaycn.asm.api.annotation.WrapMethod
+import kim.der.relaycn.asm.api.annotation.*
 import java.io.File
 
 @AsmMixin("com/corrodinggames/rts/gameFramework/ReplayEngine")
@@ -22,4 +21,15 @@ object NativeReplayLifecycleMixin {
         NativeReplayLifecycleCallbacks.wrapReplayLoad(replayName, file) { name, replayFile ->
             operation.call(name, replayFile)
         }
+
+    /** Keep the native replay header compatible while making RWPP-produced files explicit. */
+    @Redirect(
+        method = "startSaving(Ljava/lang/String;)V",
+        target = "com.corrodinggames.rts.gameFramework.GameEngine.getPlatformDetails()Ljava/lang/String;",
+        require = 1,
+    )
+    fun markRwppReplay(engine: GameEngine): String {
+        val details = engine.getPlatformDetails()
+        return if (details.startsWith("RWPP_REPLAY|")) details else "RWPP_REPLAY|$details"
+    }
 }

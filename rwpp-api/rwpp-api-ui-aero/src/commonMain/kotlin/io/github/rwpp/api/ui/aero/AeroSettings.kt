@@ -406,6 +406,22 @@ fun AeroSettingTextField(
     lengthLimitCount: Int = Int.MAX_VALUE,
     trailingIcon: (@Composable () -> Unit)? = null,
     onValueChange: (String) -> Unit
+) = AeroSettingTextField(
+    label, value, true, modifier, typeInNumberOnly, typeInOnlyInteger, lengthLimitCount, trailingIcon, onValueChange
+)
+
+/** The original overload keeps its JVM signature for already compiled extensions. */
+@Composable
+fun AeroSettingTextField(
+    label: String,
+    value: String,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    typeInNumberOnly: Boolean = false,
+    typeInOnlyInteger: Boolean = false,
+    lengthLimitCount: Int = Int.MAX_VALUE,
+    trailingIcon: (@Composable () -> Unit)? = null,
+    onValueChange: (String) -> Unit
 ) {
     AeroSettingRow(
         label = label,
@@ -413,6 +429,7 @@ fun AeroSettingTextField(
     ) {
         AeroTextField(
             value = value,
+            enabled = enabled,
             placeholder = "",
             onValueChange = { input ->
                 if (input.length <= lengthLimitCount) {

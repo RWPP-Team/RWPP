@@ -95,40 +95,55 @@ internal object NativeMoveTerrain {
                 blocked[(x - left) * height + y - top] = terrain[x * mapHeight + y].toInt() == -1
             }
 
-            // unitBlocked/clearance include unseen buildings; unitInfluence includes hidden units.
-            // Raster only observable buildings, using the same origin and inclusive footprint as native.
-            val list = NativeUnit.unitList
-            val units = list.items()
-            for (index in 0 until min(list.size, units.size)) {
-                val building = units[index] ?: continue
-                if (building.dead || building.removed || !building.isBuilding || building.transportedBy != null ||
-                    !building.x.isFinite() || !building.y.isFinite() || building.team == null
-                ) continue
-                if (building.team !== viewer &&
-                    (!building.isVisibleToAllPlayers || !building.isVisibleToTeam(viewer))
-                ) continue
-                val originX = building.minimapOriginX
-                val originY = building.minimapOriginY
-                if (!originX.isFinite() || !originY.isFinite()) continue
-                val tileX = ((building.x - originX + 1f) * map.inverseTileWidth).toInt()
-                val tileY = ((building.y - originY + 1f) * map.inverseTileHeight).toInt()
-                val footprint = building.footprint ?: continue
-                if (footprint.left > footprint.right || footprint.top > footprint.bottom) continue
-                val firstX = max(left.toLong(), tileX.toLong() + footprint.left)
-                val lastX = min(right.toLong(), tileX.toLong() + footprint.right)
-                val firstY = max(top.toLong(), tileY.toLong() + footprint.top)
-                val lastY = min(bottom.toLong(), tileY.toLong() + footprint.bottom)
-                if (firstX > lastX || firstY > lastY) continue
-                for (x in firstX.toInt()..lastX.toInt()) for (y in firstY.toInt()..lastY.toInt()) {
-                    blocked[(x - left) * height + y - top] = true
-                }
-            }
+            markKnownBuildings(map, viewer, left, top, width, height, blocked)
             MoveNavigationGrid(
                 left * tileWidth.toFloat(), top * tileHeight.toFloat(), width, height,
                 tileWidth.toFloat(), tileHeight.toFloat(), blocked,
             )
         }
     }.getOrNull()
+
+    /** Rasterizes observable native buildings into a column-major window of terrain cells. */
+    fun markKnownBuildings(
+        map: com.corrodinggames.rts.game.map.Map,
+        viewer: com.corrodinggames.rts.game.Team,
+        left: Int,
+        top: Int,
+        width: Int,
+        height: Int,
+        blocked: BooleanArray,
+    ) {
+        val right = left + width - 1
+        val bottom = top + height - 1
+        // unitBlocked/clearance include unseen buildings; unitInfluence includes hidden units.
+        // Raster only observable buildings, using the same origin and inclusive footprint as native.
+        val list = NativeUnit.unitList
+        val units = list.items()
+        for (index in 0 until min(list.size, units.size)) {
+            val building = units[index] ?: continue
+            if (building.dead || building.removed || !building.isBuilding || building.transportedBy != null ||
+                !building.x.isFinite() || !building.y.isFinite() || building.team == null
+            ) continue
+            if (building.team !== viewer &&
+                (!building.isVisibleToAllPlayers || !building.isVisibleToTeam(viewer))
+            ) continue
+            val originX = building.minimapOriginX
+            val originY = building.minimapOriginY
+            if (!originX.isFinite() || !originY.isFinite()) continue
+            val tileX = ((building.x - originX + 1f) * map.inverseTileWidth).toInt()
+            val tileY = ((building.y - originY + 1f) * map.inverseTileHeight).toInt()
+            val footprint = building.footprint ?: continue
+            if (footprint.left > footprint.right || footprint.top > footprint.bottom) continue
+            val firstX = max(left.toLong(), tileX.toLong() + footprint.left)
+            val lastX = min(right.toLong(), tileX.toLong() + footprint.right)
+            val firstY = max(top.toLong(), tileY.toLong() + footprint.top)
+            val lastY = min(bottom.toLong(), tileY.toLong() + footprint.bottom)
+            if (firstX > lastX || firstY > lastY) continue
+            for (x in firstX.toInt()..lastX.toInt()) for (y in firstY.toInt()..lastY.toInt()) {
+                blocked[(x - left) * height + y - top] = true
+            }
+        }
+    }
 
     fun motion(unit: OrderableUnit): MoveMotion? = runCatching {
         val movementType = unit.movementType

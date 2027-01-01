@@ -46,7 +46,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontFamily
@@ -55,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.rwpp.api.i18n.readI18n
+import io.github.rwpp.mapeditor.platform.exportMapPreview
 import io.github.rwpp.api.ui.aero.AeroBadge
 import io.github.rwpp.api.ui.aero.AeroDivider
 import io.github.rwpp.api.ui.aero.AeroHeaderWithCloseButton
@@ -242,6 +242,28 @@ fun MapEditorScreen(
             }
 
             override fun saveAs() = saveAsInternal()
+            override fun exportPreview() {
+                if (state.map == null) return
+                runAsync {
+                    val suggested = "${File(state.fileName).nameWithoutExtension}_map.png"
+                    val target = if (isAndroidPlatform()) null else {
+                        val chosen = chooseFileToSave(
+                            readI18n("mapeditor.dialog.exportPreviewTitle"),
+                            state.file?.parentFile ?: services.customMapDirectory.apply { mkdirs() },
+                            suggested,
+                        ) ?: return@runAsync
+                        if (chosen.name.endsWith(".png", true)) chosen else File(chosen.parentFile, "${chosen.name}.png")
+                    }
+                    val renderer = TileRenderer(state)
+                    try {
+                        if (exportMapPreview(suggested, target, renderer::renderPreview)) {
+                            state.setStatus("mapeditor.status.previewExported", target?.absolutePath ?: suggested)
+                        }
+                    } finally {
+                        renderer.dispose()
+                    }
+                }
+            }
             override fun openSettings() { if (state.map != null) showSettingsDialog = true }
             override fun openValidation() { if (state.map != null) showValidationDialog = true }
             override fun toggleSurvival() { if (state.map != null) showSurvivalDialog = !showSurvivalDialog }
@@ -358,7 +380,7 @@ fun MapEditorScreen(
                         val sourcePath = mapDir?.let { dir ->
                             runCatching { chosen.absoluteFile.relativeTo(dir).invariantSeparatorsPath }.getOrNull()
                         }?.takeIf { !it.startsWith("../..") } ?: chosen.name
-                        state.attachImageLayerImage(layerIndex, sourcePath, bytes)
+                        state.attachImageLayerImage(layerIndex, sourcePath, bytes, embed = isAndroidPlatform())
                     } finally {
                         if (isAndroidPlatform()) releaseImportedFile(chosen)
                     }
@@ -641,6 +663,7 @@ private fun DesktopEditorWorkspace(
                     EditorButton(text = readI18n("mapeditor.action.gameMaps"), onClick = actions::openGameMap)
                     EditorButton(text = readI18n("mapeditor.action.save"), onClick = actions::save, enabled = state.map != null)
                     EditorButton(text = readI18n("mapeditor.action.saveAs"), onClick = actions::saveAs, enabled = state.map != null)
+                    EditorButton(text = readI18n("mapeditor.action.exportPreview"), onClick = actions::exportPreview, enabled = state.map != null && !state.loading)
 
                     EditorButton(text = readI18n("mapeditor.action.undo"), icon = EditorIcons.Undo, onClick = state::undo, enabled = state.canUndo)
                     EditorButton(text = readI18n("mapeditor.action.redo"), icon = EditorIcons.Redo, onClick = state::redo, enabled = state.canRedo)
@@ -852,7 +875,6 @@ private fun TouchEditorWorkspace(
     onBottomMeasured: (Rect) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val unitBitmaps = remember(state) { HashMap<String, ImageBitmap?>() }
 
     // Keep mobile canvas unobstructed by default; minimap remains toggleable from the touch menu.
     LaunchedEffect(Unit) {
@@ -999,7 +1021,7 @@ private fun TouchEditorWorkspace(
                                 )
                                 val unitName = state.unitPreset?.let { it.customUnit ?: it.unit }
                                 if (unitName != null) {
-                                    LiveUnitIcon(state, unitName, state.placeTeam, unitBitmaps, 24.dp)
+                                    LiveUnitIcon(unitName, state.placeTeam, 24.dp)
                                 }
                                 EditorButton(text = "-", height = 26.dp, onClick = { state.placeTeam = stepTeamValue(state.placeTeam, -1) })
                                 Text("T${state.placeTeam}", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = teamSwatchColor(state.placeTeam))
@@ -1163,6 +1185,7 @@ private fun TouchActionsMenuDialog(
                     EditorButton(text = readI18n("mapeditor.action.gameMaps"), height = 34.dp, onClick = { dismiss(); actions.openGameMap() })
                     EditorButton(text = readI18n("mapeditor.action.save"), height = 34.dp, enabled = state.map != null, onClick = { dismiss(); actions.save() })
                     EditorButton(text = readI18n("mapeditor.action.saveAs"), height = 34.dp, enabled = state.map != null, onClick = { dismiss(); actions.saveAs() })
+                    EditorButton(text = readI18n("mapeditor.action.exportPreview"), height = 34.dp, enabled = state.map != null && !state.loading, onClick = { dismiss(); actions.exportPreview() })
                 }
 
                 AeroDivider()

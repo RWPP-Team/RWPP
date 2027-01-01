@@ -216,15 +216,35 @@ private object DesktopOverlayRenderer {
         org.newdawn.slick.opengl.TextureImpl.unbind()
     }
 
+    // Orders precede bars, damage and selection in the world pass. Keep them on
+    // Skia if an earlier layer must be drawn there, to preserve compositing order.
+    fun drawOrders(frame: WorldVisuals, entry: DesktopWorldCanvases.RangeEntry, engine: GameEngine): Boolean {
+        if (frame.orders.size < 128 || frame.mapPeriods.active || frame.collisionBounds.isNotEmpty() ||
+            frame.targetLines.isNotEmpty() || frame.ranges.isNotEmpty()) return false
+        val sheet = entry.orders.sheet ?: return false
+        val width = Display.getWidth()
+        val height = Display.getHeight()
+        if (!DesktopOrderInstances.prepare(frame, sheet, entry.accent, entry.density.density, width, height)) return false
+        beginWindowQuads(width, height, (engine.gameAreaWidth * (width / frame.width)).toInt().coerceIn(0, width))
+        return try {
+            DesktopOrderInstances.draw(frame.phase)
+        } finally {
+            endWindowQuads()
+        }
+    }
+
     /** Bind a small digit atlas once per batch, including during selection changes. */
-    fun drawSimpleEffects(frame: WorldVisuals, scale: Density, engine: GameEngine): Boolean {
+    fun drawSimpleEffects(frame: WorldVisuals, entry: DesktopWorldCanvases.RangeEntry, engine: GameEngine): Boolean {
+        if (frame.orders.isNotEmpty() && entry.ordersRendered !== frame) return false
+        val scale = entry.density
         val density = scale.density
-        if (frame.selectionMarks.isEmpty() && frame.selected.isEmpty() && frame.damageNumbers.isEmpty()) return false
         if (frame.selectionMarks.size + frame.selected.size > 128 || frame.denseSelection.boxes.isNotEmpty() ||
-            frame.orders.isNotEmpty() || frame.production.isNotEmpty() ||
+            frame.production.isNotEmpty() ||
             frame.collisionBounds.isNotEmpty() || frame.targetLines.isNotEmpty() || frame.unitGroups.isNotEmpty() ||
             frame.ranges.isNotEmpty() || frame.mapPeriods.active
         ) return false
+        if (frame.selectionMarks.isEmpty() && frame.selected.isEmpty() && frame.damageNumbers.isEmpty())
+            return entry.ordersRendered === frame
         // A hovered unit can replace a regular selection mark. Keep the atlas path for unit bars.
         if (frame.selected.any { it.healthVisible || it.shieldVisible || it.transportCapacity > 0 ||
                     it.construction >= 0f || it.secondary >= 0f }) return false
@@ -300,8 +320,10 @@ internal object DesktopWorldCanvases : AutoCloseable {
     }
 
     private val entries = CopyOnWriteArrayList<Entry>()
-    internal class RangeEntry(val density: Density, val frame: () -> WorldVisuals) {
+    internal class RangeEntry(val density: Density, val orders: AeroOrderBatch, val accent: Color,
+                              val frame: () -> WorldVisuals) {
         var simpleEffectsRendered: WorldVisuals? = null
+        var ordersRendered: WorldVisuals? = null
         var rendered: WorldVisuals? = null
         var pending: WorldVisuals? = null
     }
@@ -342,8 +364,10 @@ internal object DesktopWorldCanvases : AutoCloseable {
         for (entry in rangeEntries) {
             entry.rendered = null
             val frame = entry.frame()
+            entry.ordersRendered = if (engine.gameLoopActive && DesktopOverlayRenderer.drawOrders(frame, entry, engine))
+                frame else null
             entry.simpleEffectsRendered = if (engine.gameLoopActive &&
-                DesktopOverlayRenderer.drawSimpleEffects(frame, entry.density, engine)
+                DesktopOverlayRenderer.drawSimpleEffects(frame, entry, engine)
             ) frame else null
             entry.pending = if (rangeShaderFailed) null else frame.takeIf { it.ranges.isNotEmpty() }
             hasRanges = hasRanges || entry.pending != null
@@ -443,6 +467,7 @@ internal object DesktopWorldCanvases : AutoCloseable {
     }
 
     override fun close() {
+        io.github.rwpp.graphics.UnitSpriteBatch.close()
         DesktopDamageDigits.close()
         rangeShader.close()
         rangeShaderFailed = false
@@ -464,12 +489,14 @@ internal actual fun drawNativeWorldCanvases(engine: GameEngine) = Unit
 // full-screen Compose HUD repaints + wglMakeCurrent handoffs at native game FPS (up to 300 Hz).
 internal actual fun requestWorldPresentationFrame() = Unit
 
-internal actual class WorldRangeShaderBinding actual constructor() {
+internal actual class WorldRangeShaderBinding actual constructor(
+    private val orders: AeroOrderBatch, private val accent: Color
+) {
     private var entry: DesktopWorldCanvases.RangeEntry? = null
 
     actual fun register(density: Density, frame: () -> WorldVisuals): AutoCloseable {
         DesktopDamageDigits.prepare()
-        val registered = DesktopWorldCanvases.RangeEntry(density, frame)
+        val registered = DesktopWorldCanvases.RangeEntry(density, orders, accent, frame)
         entry = registered
         val subscription = DesktopWorldCanvases.registerRange(registered)
         return AutoCloseable {
@@ -479,5 +506,6 @@ internal actual class WorldRangeShaderBinding actual constructor() {
     }
 
     actual fun drew(frame: WorldVisuals): Boolean = entry?.rendered === frame
+    actual fun drewOrders(frame: WorldVisuals): Boolean = entry?.ordersRendered === frame
     actual fun drewSimpleEffects(frame: WorldVisuals): Boolean = entry?.simpleEffectsRendered === frame
 }

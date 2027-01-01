@@ -14,18 +14,53 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
-/** A setting the client can render without depending on the extension's UI toolkit. */
-sealed class ExtensionSetting<T>(val label: String, val read: () -> T, val write: (T) -> Unit) {
+/**
+ * A setting the client can render without depending on the extension's UI toolkit.
+ * If provided, [state] supplies the displayed value instead of [read], and [enabledState]
+ * supplies editability instead of [isEnabled]. Publish accepted changes to [state] in [write].
+ * Without flows, the client re-reads the panel after a successful write.
+ */
+sealed class ExtensionSetting<T>(
+    val label: String,
+    val read: () -> T,
+    val write: (T) -> Unit,
+    /** Optional observable value. The client collects it so extension-owned state stays live. */
+    val state: StateFlow<T>? = null,
+    /** Optional observable enabled state. A disabled field remains visible but cannot be edited. */
+    val enabledState: StateFlow<Boolean>? = null,
+    val isEnabled: () -> Boolean = { true },
+) {
     init {
         require(label.isNotBlank()) { "An extension setting needs a label" }
     }
 
-    class Toggle(label: String, read: () -> Boolean, write: (Boolean) -> Unit) :
-        ExtensionSetting<Boolean>(label, read, write)
+    class Toggle(
+        label: String,
+        read: () -> Boolean,
+        write: (Boolean) -> Unit,
+        state: StateFlow<Boolean>? = null,
+        enabledState: StateFlow<Boolean>? = null,
+        isEnabled: () -> Boolean = { true },
+    ) : ExtensionSetting<Boolean>(label, read, write, state, enabledState, isEnabled) {
+        /** Binary/source-compatible constructor used by extensions built against the old API. */
+        constructor(label: String, read: () -> Boolean, write: (Boolean) -> Unit) :
+            this(label, read, write, null, null, { true })
+    }
 
     /** The value is a zero-based index into [options]. */
-    class Choice(label: String, options: List<String>, read: () -> Int, write: (Int) -> Unit) :
-        ExtensionSetting<Int>(label, read, write) {
+    class Choice(
+        label: String,
+        options: List<String>,
+        read: () -> Int,
+        write: (Int) -> Unit,
+        state: StateFlow<Int>? = null,
+        enabledState: StateFlow<Boolean>? = null,
+        isEnabled: () -> Boolean = { true },
+    ) : ExtensionSetting<Int>(label, read, write, state, enabledState, isEnabled) {
+        /** Binary/source-compatible constructor used by extensions built against the old API. */
+        constructor(label: String, options: List<String>, read: () -> Int, write: (Int) -> Unit) :
+            this(label, options, read, write, null, null, { true })
+
         val options: List<String> = Collections.unmodifiableList(ArrayList(options))
 
         init {
@@ -35,8 +70,18 @@ sealed class ExtensionSetting<T>(val label: String, val read: () -> T, val write
         }
     }
 
-    class Text(label: String, read: () -> String, write: (String) -> Unit) :
-        ExtensionSetting<String>(label, read, write)
+    class Text(
+        label: String,
+        read: () -> String,
+        write: (String) -> Unit,
+        state: StateFlow<String>? = null,
+        enabledState: StateFlow<Boolean>? = null,
+        isEnabled: () -> Boolean = { true },
+    ) : ExtensionSetting<String>(label, read, write, state, enabledState, isEnabled) {
+        /** Binary/source-compatible constructor used by extensions built against the old API. */
+        constructor(label: String, read: () -> String, write: (String) -> Unit) :
+            this(label, read, write, null, null, { true })
+    }
 }
 
 /** Contributions displayed for loaded extensions in the RWPP client. */

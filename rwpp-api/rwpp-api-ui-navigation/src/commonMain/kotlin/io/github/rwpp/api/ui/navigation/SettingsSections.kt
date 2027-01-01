@@ -16,8 +16,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 /**
- * A Compose settings section contributed by an extension to a category in RWPP's Settings screen
- * (for example, `"graphics"`).
+ * A Compose section in RWPP's Settings screen. Built-in [category] keys are `graphics`,
+ * `appearance`, `gameplay`, `hotkeys`, `audio`, `networking`, `developer`, `rwpp-client`
+ * and `rwpp-theme`. A new key creates a tab whose label is resolved through RWML messages.
+ *
+ * Use rememberSaveable for tab-local drafts. Keep values used by [hasChanges], [onSave]
+ * and [onDiscard] in extension-owned observable state, since the tab may be inactive.
  */
 @Stable
 class SettingsSection(

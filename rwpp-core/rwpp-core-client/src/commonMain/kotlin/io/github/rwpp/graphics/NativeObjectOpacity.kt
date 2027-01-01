@@ -16,6 +16,8 @@ import io.github.rwpp.logic.GameVisualSettings
 import kotlin.math.roundToInt
 import com.corrodinggames.rts.game.units.Unit as NativeUnit
 
+internal expect fun beforeUnitDraw(obj: GameObject?)
+
 /** The scope covers only the object's native world draw, not the HUD or map. */
 internal object NativeObjectOpacity {
     private class Context {

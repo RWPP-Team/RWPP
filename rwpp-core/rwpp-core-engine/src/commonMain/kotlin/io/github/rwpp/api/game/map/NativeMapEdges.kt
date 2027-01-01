@@ -18,7 +18,7 @@ import kotlin.math.floor
 
 data class MapEdgeLeg(val x: Float, val y: Float, val exitX: Float, val exitY: Float)
 
-/** Uses the same move waypoint on either side. The native pathfinder solves each leg on its own terrain. */
+/** Apply one scheduled crossing after the moving unit finishes its simulation step. */
 object NativeMapEdges {
     @Volatile var edges = MapEdges.Closed
     private val crossings = LinkedHashSet<Long>()
@@ -69,6 +69,11 @@ object NativeMapEdges {
         aoi.setOrderableUnitMoveTarget(unit, leg.x, leg.y, 0, unit.isAirMovementType)
         if (unit.queueLeader != null) unit.setQueueLeader(null)
         exitLeg.set(leg)
+    }
+
+    /** The shared field has already checked both cells. Keep the real order target intact. */
+    fun scheduleCrossing(x: Float, y: Float, exitX: Float, exitY: Float) {
+        exitLeg.set(MapEdgeLeg(x, y, exitX, exitY))
     }
 
     private fun cross(unit: OrderableUnit, leg: MapEdgeLeg) {

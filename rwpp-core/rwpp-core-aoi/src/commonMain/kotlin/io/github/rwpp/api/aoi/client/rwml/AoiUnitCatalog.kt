@@ -39,8 +39,8 @@ internal object AoiUnitCatalog {
         override fun encode(value: ByteArray) = value
         override fun decode(payload: ByteArray) = payload
     }
-    private val offer = PayloadKey("rwpp:aoi-mod-catalog", 1, PacketDirection.SERVER_TO_CLIENT, codec, DIGEST_BYTES)
-    private val ack = PayloadKey("rwpp:aoi-mod-catalog-ack", 1, PacketDirection.CLIENT_TO_SERVER, codec, DIGEST_BYTES + 1)
+    internal val offer = PayloadKey("rwpp:aoi-mod-catalog", 1, PacketDirection.SERVER_TO_CLIENT, codec, DIGEST_BYTES)
+    internal val ack = PayloadKey("rwpp:aoi-mod-catalog-ack", 1, PacketDirection.CLIENT_TO_SERVER, codec, DIGEST_BYTES + 1)
 
     private class Host(val catalog: StockTypes.ModCatalog) {
         val offeredAtNanos = ConcurrentHashMap<Connection, Long>()
@@ -68,18 +68,18 @@ internal object AoiUnitCatalog {
         val catalog = StockTypes.catalog(StockTypes.currentMods()) ?: return
         host = Host(catalog)
         withTimeout(20_000.milliseconds) {
-            while (!ready(network, null, failIfUnsupported = true)) {
+            while (!ready(network, null)) {
                 check(network.networked && network.isServer && aoiEnabled())
                 delay(50.milliseconds)
             }
         }
     }
 
-    fun ready(network: NetworkEngine, peer: Connection?, failIfUnsupported: Boolean = false): Boolean {
+    fun ready(network: NetworkEngine, peer: Connection?): Boolean {
         val checking = host ?: return !hasMods(network)
-        return if (peer != null) readyOrOffer(network, checking, peer, failIfUnsupported)
+        return if (peer != null) readyOrOffer(checking, peer)
         else network.connections.filterIsInstance<Connection>().filter { it.connected && it.player != null }
-            .map { readyOrOffer(network, checking, it, failIfUnsupported) }.all { it }
+            .map { readyOrOffer(checking, it) }.all { it }
     }
 
     fun activateHost(network: NetworkEngine) {
@@ -111,21 +111,11 @@ internal object AoiUnitCatalog {
         guest = null
     }
 
-    private fun readyOrOffer(
-        network: NetworkEngine,
-        checking: Host,
-        peer: Connection,
-        failIfUnsupported: Boolean,
-    ): Boolean {
+    private fun readyOrOffer(checking: Host, peer: Connection): Boolean {
         when (checking.decisions[peer]) {
             true -> return true
             false -> error(AoiText.text("veil.nativeRoom.modCatalogRejected", peer.player?.name.orEmpty()))
             null -> Unit
-        }
-        val supported = RwppRoomProtocol.eligiblePeer(network, peer) && net.supportsPayload(peer, offer)
-        if (!supported) {
-            if (failIfUnsupported) error(AoiText.text("veil.nativeRoom.syncNotReady"))
-            return false
         }
         val now = System.nanoTime()
         val previous = checking.offeredAtNanos[peer]

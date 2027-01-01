@@ -95,7 +95,8 @@ internal fun AeroWorldEffectSurface(
     val brackets = remember { AeroSelectionBracketBatch() }
     val bars = remember { AeroUnitBarBatch() }
     val ranges = remember { AeroRangeContourRenderer(AeroRangeLayer()) }
-    val rangeShader = remember { WorldRangeShaderBinding() }
+    val orderBatch = remember(text, density) { AeroOrderBatch(text) }
+    val rangeShader = remember(orderBatch, accent) { WorldRangeShaderBinding(orderBatch, accent) }
     val latestFrame = rememberUpdatedState { presentation?.value ?: snapshot }
     DisposableEffect(ranges, rangeShader, density) {
         val binding = rangeShader.register(density) { latestFrame.value() }
@@ -183,7 +184,7 @@ internal fun AeroWorldEffectSurface(
                 }
             }
         }
-        val orders = if (!frame.mapPeriods.active) frame.orders else buildList {
+        val orders = if (rangeShader.drewOrders(frame)) emptyList() else if (!frame.mapPeriods.active) frame.orders else buildList {
             for (order in frame.orders) frame.mapPeriods.forEachSegment(order.from, order.to, worldView) { from, to ->
                 val shift = to - order.to
                 add(order.copy(from = from, to = to, grid = order.grid?.let { grid ->
@@ -192,34 +193,13 @@ internal fun AeroWorldEffectSurface(
                 }))
             }
         }
-        orders.forEach { order ->
-            val to = projectRaw(order.to)
-            if (!to.x.isFinite() || !to.y.isFinite()) return@forEach
-            val margin = max(32.dp.toPx(), order.radius * frame.zoom * max(sx, sy))
-                .takeIf { it.isFinite() }?.coerceAtMost(maxScreenExtent) ?: 32.dp.toPx()
-            val viewport = Rect(-margin, -margin, size.width + margin, size.height + margin)
-            val rawFrom = projectRaw(order.from)
-            if (!rawFrom.x.isFinite() || !rawFrom.y.isFinite()) return@forEach
-            val segment = clipAeroSegment(rawFrom, to, viewport) ?: return@forEach
-            val from = segment.first
-            val delta = segment.second - from
-            val length = delta.getDistance()
-            val direction = if (length > 0.1f) delta / length else Offset(1f, 0f)
-            val normal = Offset(-direction.y, direction.x)
-            val color = when (order.kind) {
-                AeroOrderKind.ATTACK -> Color(0xffff775c)
-                AeroOrderKind.REVERSE_MOVE -> Color(0xff4ee6ff)
-                AeroOrderKind.GUARD -> Color(0xffa3a3ff)
-                AeroOrderKind.BUILD -> Color(0xff72d8f5)
-                AeroOrderKind.REPAIR -> Color(0xff78e6a1)
-                AeroOrderKind.RECLAIM -> Color(0xffffcb74)
-                AeroOrderKind.RALLY -> Color(0xff73e4c0)
-                else -> accent
-            }.let { if (order.step > 0 || order.preview) it.copy(alpha = 0.72f) else it }
-            val width = (1.5f + sqrt(order.count.toFloat())).coerceAtMost(9f).dp.toPx()
-            drawLine(color.copy(alpha = 0.12f), from, segment.second, width * 3f)
-            drawLine(color.copy(alpha = 0.35f), from, segment.second, 1.dp.toPx())
-            val steps = if (length < 12f) 0 else (length / 32.dp.toPx()).toInt().coerceIn(1, 100)
+        val batchOrders = nativeWorldCanvas && orders.size >= 128
+        fun drawVectorOrder(
+            order: AeroOrder, from: Offset, end: Offset, to: Offset, delta: Offset, direction: Offset,
+            normal: Offset, viewport: Rect, color: Color, width: Float, steps: Int,
+        ) {
+            drawLine(color.copy(alpha = 0.12f), from, end, width * 3f)
+            drawLine(color.copy(alpha = 0.35f), from, end, 1.dp.toPx())
             val chevronDir = if (order.kind == AeroOrderKind.REVERSE_MOVE) -direction else direction
             if (steps > 0) {
                 // Each chevron is a separate contour. Submit one stroke per segment instead
@@ -239,6 +219,10 @@ internal fun AeroWorldEffectSurface(
             }
             val marker = 6.dp.toPx()
             if (viewport.contains(to)) when (order.kind) {
+                AeroOrderKind.PATROL -> {
+                    drawCircle(color, marker, to, style = orderStroke)
+                    drawCircle(color, marker * 0.35f, to)
+                }
                 AeroOrderKind.RALLY -> {
                     val path = orderPath.apply {
                         reset()
@@ -258,7 +242,7 @@ internal fun AeroWorldEffectSurface(
                         val bottomRight = projectRaw(Offset(grid.right, grid.bottom))
                         if (!finite(topLeft.x) || !finite(topLeft.y) ||
                             !finite(bottomRight.x) || !finite(bottomRight.y)
-                        ) return@forEach
+                        ) return
                         val origin = Offset(min(topLeft.x, bottomRight.x), min(topLeft.y, bottomRight.y))
                         val extent = Size(
                             abs(bottomRight.x - topLeft.x).coerceAtMost(maxScreenExtent),
@@ -303,7 +287,7 @@ internal fun AeroWorldEffectSurface(
                         )
                     } else {
                         val rawRadius = order.radius * frame.zoom * min(sx, sy)
-                        if (!rawRadius.isFinite()) return@forEach
+                        if (!rawRadius.isFinite()) return
                         val r = rawRadius.coerceIn(8.dp.toPx(), maxScreenExtent)
                         val extent = Size(r * 2f, r * 2f)
                         drawRect(color.copy(alpha = 0.08f), to - Offset(r, r), extent)
@@ -382,6 +366,51 @@ internal fun AeroWorldEffectSurface(
                 drawText(label, topLeft = position)
             }
         }
+
+        // Keep the per-segment projection separate from the large world drawing callback for JVM compilation.
+        fun drawOrder(order: AeroOrder) {
+            val to = projectRaw(order.to)
+            if (!to.x.isFinite() || !to.y.isFinite()) return
+            val margin = max(32.dp.toPx(), order.radius * frame.zoom * max(sx, sy))
+                .takeIf { it.isFinite() }?.coerceAtMost(maxScreenExtent) ?: 32.dp.toPx()
+            val viewport = Rect(-margin, -margin, size.width + margin, size.height + margin)
+            val rawFrom = projectRaw(order.from)
+            if (!rawFrom.x.isFinite() || !rawFrom.y.isFinite()) return
+            val segment = clipAeroSegment(rawFrom, to, viewport) ?: return
+            val from = segment.first
+            val delta = segment.second - from
+            val length = delta.getDistance()
+            val direction = if (length > 0.1f) delta / length else Offset(1f, 0f)
+            val normal = Offset(-direction.y, direction.x)
+            val color = when (order.kind) {
+                AeroOrderKind.ATTACK -> Color(0xffff775c)
+                AeroOrderKind.REVERSE_MOVE -> Color(0xff4ee6ff)
+                AeroOrderKind.PATROL -> patrolColor
+                AeroOrderKind.PATROL_RETURN -> {
+                    drawLine(patrolColor.copy(alpha = 50f / 255f), from, segment.second, 1.dp.toPx())
+                    return
+                }
+                AeroOrderKind.GUARD -> Color(0xffa3a3ff)
+                AeroOrderKind.BUILD -> Color(0xff72d8f5)
+                AeroOrderKind.REPAIR -> Color(0xff78e6a1)
+                AeroOrderKind.RECLAIM -> Color(0xffffcb74)
+                AeroOrderKind.RALLY -> Color(0xff73e4c0)
+                else -> accent
+            }.let { if (order.step > 0 || order.preview) it.copy(alpha = 0.72f) else it }
+            val width = (1.5f + sqrt(order.count.toFloat())).coerceAtMost(9f).dp.toPx()
+            val steps = if (length < 12f) 0 else (length / 32.dp.toPx()).toInt().coerceIn(1, 100)
+            if (batchOrders) {
+                if ((order.kind == AeroOrderKind.MOVE || order.kind == AeroOrderKind.ATTACK) &&
+                    order.step == 0 && !order.preview && color.alpha == 1f &&
+                    orderBatch.add(this, from, delta, direction, normal, to, viewport.contains(to),
+                        order.count, color, width, steps, frame.phase)
+                ) return
+                orderBatch.flush(this)
+            }
+            drawVectorOrder(order, from, segment.second, to, delta, direction, normal, viewport, color, width, steps)
+        }
+        for (order in orders) drawOrder(order)
+        orderBatch.flush(this)
         frame.damageNumbers.forEach { number ->
             val p = project(number.center) + Offset(number.lane * 9.dp.toPx(), -number.age * 32.dp.toPx())
             if (p.x < -32f || p.x > size.width + 32f || p.y < -32f || p.y > size.height + 32f) return@forEach

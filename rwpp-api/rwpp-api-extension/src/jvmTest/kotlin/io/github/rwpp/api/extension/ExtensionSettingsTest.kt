@@ -7,8 +7,43 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 class ExtensionSettingsTest {
+    @Test
+    fun legacySettingsAreEditableByDefault() {
+        var name = ""
+        val text = ExtensionSetting.Text("Name", { name }) { name = it }
+        val toggle = ExtensionSetting.Toggle("Enabled", { true }) {}
+        val choice = ExtensionSetting.Choice("Mode", listOf("A"), { 0 }) {}
+        for (setting in listOf(text, toggle, choice)) {
+            assertTrue(setting.enabledState?.value ?: setting.isEnabled())
+        }
+        text.write("中文")
+        assertEquals("中文", text.read())
+    }
+
+    @Test
+    fun textSettingCanExposeLiveValueAndEnabledState() {
+        val value = MutableStateFlow("initial")
+        val enabled = MutableStateFlow(false)
+        val setting = ExtensionSetting.Text(
+            "Path",
+            read = { value.value },
+            write = { value.value = it },
+            state = value.asStateFlow(),
+            enabledState = enabled.asStateFlow(),
+        )
+        assertEquals("initial", setting.state?.value)
+        assertEquals(false, setting.enabledState?.value)
+        setting.write("updated")
+        assertEquals("updated", setting.state?.value)
+        enabled.value = true
+        assertEquals(true, setting.enabledState?.value)
+    }
+
     @Test
     fun closingAnOwnerRemovesItsPanelAndStaleHandlesCannotRemoveAReplacement() {
         val owner = Owner("test.settings")

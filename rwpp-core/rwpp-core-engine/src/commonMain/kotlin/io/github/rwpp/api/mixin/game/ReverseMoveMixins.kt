@@ -19,11 +19,8 @@ import kim.der.relaycn.asm.api.annotation.Accessor
 import kim.der.relaycn.asm.api.annotation.AddInterface
 import kim.der.relaycn.asm.api.annotation.AsmInject
 import kim.der.relaycn.asm.api.annotation.AsmMixin
-import kim.der.relaycn.asm.api.annotation.At
 import kim.der.relaycn.asm.api.annotation.CallbackInfo
 import kim.der.relaycn.asm.api.annotation.InjectionPoint
-import kim.der.relaycn.asm.api.annotation.Operation
-import kim.der.relaycn.asm.api.annotation.WrapOperation
 
 @AsmMixin("com/corrodinggames/rts/game/units/Waypoint")
 @AddInterface(interfaces = ["io/github/rwpp/api/game/impl/NativeWaypointActionIdAccess"])
@@ -58,95 +55,58 @@ object OrderableUnitReverseMoveMixin {
         "updateMoveThrottle(FLcom/corrodinggames/rts/game/units/MoveDirective;Lcom/corrodinggames/rts/game/units/Waypoint;Z)V"
     private const val UPDATE_QUEUE_FOLLOW =
         "updateQueueFollow(FLcom/corrodinggames/rts/game/units/af;Lcom/corrodinggames/rts/game/units/MoveDirective;Lcom/corrodinggames/rts/game/units/Waypoint;)V"
-    private const val TURN_BODY_TOWARDS =
-        "com/corrodinggames/rts/game/units/OrderableUnit.turnBodyTowards(FFZZ)F"
-    private const val TURN_BODY_TOWARDS_POINT =
-        "com/corrodinggames/rts/game/units/OrderableUnit.turnBodyTowardsPoint(FF)F"
 
-    private val forcedReverseActive = ThreadLocal<Boolean>()
-    private val forcedReverseQueueFollow = ThreadLocal<Boolean>()
+    // Both vanilla call sites stay available to other mods. The point helper delegates
+    // to turnBodyTowards, so a single hook can handle either path.
+    private val steering = ThreadLocal.withInitial { ReverseSteeringScope() }
 
+    @JvmStatic
     @AsmInject(method = UPDATE_MOVE_THROTTLE, target = InjectionPoint.HEAD, require = 1)
-    fun beginThrottleStep(
-        callback: CallbackInfo,
-        self: Any,
-        delta: Float,
-        directive: Any?,
-        waypoint: Any?,
-        canMove: Boolean,
-    ) {
-        val wp = waypoint as? Waypoint
-        val active = wp != null &&
-            ReverseMoveProtocol.isReverseMoveWaypoint(wp) &&
-            ReverseMoveProtocol.isForcedReverseAllowedInSession(GameEngine.getInstance())
-        if (active) forcedReverseActive.set(true) else forcedReverseActive.remove()
-    }
+    fun beginThrottle(self: Any, delta: Float, directive: Any?, waypoint: Any?) =
+        steering.get().enter(self, waypoint is Waypoint && ReverseMoveProtocol.isReverseMoveWaypoint(waypoint))
 
-    @AsmInject(method = UPDATE_MOVE_THROTTLE, target = InjectionPoint.RETURN, require = 1)
-    fun endThrottleStep(callback: CallbackInfo) {
-        forcedReverseActive.remove()
-    }
-
-    @WrapOperation(
-        method = UPDATE_MOVE_THROTTLE,
-        at = At(InjectionPoint.INVOKE, target = TURN_BODY_TOWARDS),
-        require = 1,
-    )
-    fun steerReverseMove(
-        unit: Any,
-        delta: Float,
-        targetAngle: Float,
-        canSwitchReverse: Boolean,
-        allowReverse: Boolean,
-        original: Operation<Float>,
-    ): Float {
-        if (forcedReverseActive.get() == true) {
-            val orderable = unit as OrderableUnit
-            if (ReverseMoveProtocol.canUnitForcedReverse(orderable)) {
-                return ReverseMoveProtocol.turnBodyForForcedReverse(orderable, delta, targetAngle)
-            }
-        }
-        return original.call(unit, delta, targetAngle, canSwitchReverse, allowReverse)
-    }
-
+    @JvmStatic
     @AsmInject(method = UPDATE_QUEUE_FOLLOW, target = InjectionPoint.HEAD, require = 1)
-    fun beginQueueFollowStep(
-        callback: CallbackInfo,
-        self: Any,
-        delta: Float,
-        pathNode: Any?,
-        directive: Any?,
-        waypoint: Any?,
-    ) {
-        val wp = waypoint as? Waypoint
-        val active = wp != null &&
-            ReverseMoveProtocol.isReverseMoveWaypoint(wp) &&
-            ReverseMoveProtocol.isForcedReverseAllowedInSession(GameEngine.getInstance())
-        if (active) forcedReverseQueueFollow.set(true) else forcedReverseQueueFollow.remove()
-    }
+    fun beginFollow(self: Any, delta: Float, node: Any?, directive: Any?, waypoint: Any?) =
+        steering.get().enter(self, waypoint is Waypoint && ReverseMoveProtocol.isReverseMoveWaypoint(waypoint))
 
+    @JvmStatic
+    @AsmInject(method = UPDATE_MOVE_THROTTLE, target = InjectionPoint.RETURN, require = 1)
+    fun endThrottle() = steering.get().leave()
+
+    @JvmStatic
     @AsmInject(method = UPDATE_QUEUE_FOLLOW, target = InjectionPoint.RETURN, require = 1)
-    fun endQueueFollowStep(callback: CallbackInfo) {
-        forcedReverseQueueFollow.remove()
+    fun endFollow() = steering.get().leave()
+
+    @JvmStatic
+    @AsmInject(method = "turnBodyTowards(FFZZ)F", target = InjectionPoint.HEAD, cancellable = true, require = 1)
+    fun steerReverseMove(callback: CallbackInfo, self: Any, delta: Float, angle: Float) {
+        if (!steering.get().consume(self)) return
+        val unit = self as OrderableUnit
+        if (ReverseMoveProtocol.isForcedReverseAllowedInSession(GameEngine.getInstance()) &&
+            ReverseMoveProtocol.canUnitForcedReverse(unit)
+        ) callback.setReturnValue(ReverseMoveProtocol.turnBodyForForcedReverse(unit, delta, angle))
+    }
+}
+
+// A redirected turn can itself update a different unit. Keep the outer scope intact,
+// and consume its marker before re-entering the vanilla virtual turn method.
+internal class ReverseSteeringScope {
+    private var units = arrayOfNulls<Any>(2)
+    private var depth = 0
+
+    fun enter(unit: Any, reverse: Boolean) {
+        if (depth == units.size) units = units.copyOf(depth * 2)
+        units[depth++] = if (reverse) unit else null
     }
 
-    @WrapOperation(
-        method = UPDATE_QUEUE_FOLLOW,
-        at = At(InjectionPoint.INVOKE, target = TURN_BODY_TOWARDS_POINT),
-        require = 1,
-    )
-    fun alignReverseQueueFollow(
-        unit: Any,
-        delta: Float,
-        heading: Float,
-        original: Operation<Float>,
-    ): Float {
-        if (forcedReverseQueueFollow.get() == true) {
-            val orderable = unit as OrderableUnit
-            if (ReverseMoveProtocol.canUnitForcedReverse(orderable)) {
-                return ReverseMoveProtocol.turnBodyForForcedReverse(orderable, delta, heading)
-            }
-        }
-        return original.call(unit, delta, heading)
+    fun consume(unit: Any): Boolean {
+        if (depth == 0 || units[depth - 1] !== unit) return false
+        units[depth - 1] = null
+        return true
+    }
+
+    fun leave() {
+        units[--depth] = null
     }
 }

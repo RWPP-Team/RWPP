@@ -33,33 +33,46 @@ internal object CombatCollisionInterest {
      * but still take part in resolveUnitCollision as obstacles for an orderable unit.
      */
     fun resolve(bodies: Collection<CombatCollisionBody>, wrapWidth: Float = 0f, wrapHeight: Float = 0f): Set<Pair<Long, Long>> {
-        val byId = bodies.asSequence()
-            .filter {
-                it.id > 0L && it.x.isFinite() && it.y.isFinite() &&
-                    it.radius.isFinite() && it.radius >= 0f && it.collisionLayer >= 0
-            }
-            .groupBy { it.id }
-            .filterValues { it.size == 1 }
-            .mapValues { it.value.single() }
-        if (byId.isEmpty()) return emptySet()
+        // Sort once. A repeated valid ID disqualifies all bodies with that ID.
+        val sorted = bodies.filter {
+            it.id > 0L && it.x.isFinite() && it.y.isFinite() &&
+                it.radius.isFinite() && it.radius >= 0f && it.collisionLayer >= 0
+        }.sortedBy { it.id }
+        val allBodies = ArrayList<CombatCollisionBody>(sorted.size)
+        var maxRadius = 0f
+        var hasSource = false
+        for ((i, body) in sorted.withIndex()) {
+            if ((i > 0 && sorted[i - 1].id == body.id) ||
+                (i < sorted.lastIndex && sorted[i + 1].id == body.id)) continue
+            allBodies.add(body)
+            maxRadius = max(maxRadius, body.radius)
+            if (body.canReceiveOrders) hasSource = true
+        }
+        if (!hasSource) return emptySet()
 
-        val allBodies = byId.values.sortedBy { it.id }
-        // Keep the maximum current geometric envelope between scans. Transient dirty flags
-        // and +5/+7 scan phases must not split and rebuild an otherwise unchanged group.
-        val sources = allBodies.filter { it.canReceiveOrders }
-        if (sources.isEmpty()) return emptySet()
-
-        // A collision pair's broadphase range is at most 2 * maxRadius + 7, so every
-        // candidate lies in the source's cell or one of its eight adjacent cells.
-        val maxRadius = allBodies.maxOf { it.radius }
+        // Each search spans the source cell and its eight neighbours per mirrored centre.
         val cellSize = max(64f, maxRadius * 2f + 8f)
+        nativeStages?.let { backend ->
+            val nativeCapacity = (allBodies.size.toLong() * 32L).coerceAtMost(4_000_000L).toInt()
+            backend.resolve(allBodies, wrapWidth, wrapHeight, cellSize, nativeCapacity)
+                ?.let { return it }
+        }
+
+        return resolveJvm(allBodies, wrapWidth, wrapHeight, maxRadius, cellSize)
+    }
+
+    internal fun resolveJvm(
+        allBodies: List<CombatCollisionBody>, wrapWidth: Float, wrapHeight: Float,
+        maxRadius: Float, cellSize: Float,
+    ): Set<Pair<Long, Long>> {
         val buckets = HashMap<Cell, MutableList<CombatCollisionBody>>()
         for (body in allBodies) {
             buckets.getOrPut(cell(body.x, body.y, cellSize)) { ArrayList() }.add(body)
         }
 
         val links = HashSet<Pair<Long, Long>>()
-        for (source in sources) {
+        for (source in allBodies) {
+            if (!source.canReceiveOrders) continue
             val candidates = sequence {
                 val reach = source.radius + maxRadius + 7f
                 val xs = ConnectedMapSpatial.mirroredCenters(source.x, reach, wrapWidth, wrapWidth > 0f)

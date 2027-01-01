@@ -18,6 +18,7 @@ import io.github.rwpp.api.aoi.accessor.OrderableUnitPathAccess
 import io.github.rwpp.api.aoi.api.runtime.ProtectedSessionBridge
 import io.github.rwpp.api.aoi.core.CommandKind
 import io.github.rwpp.api.aoi.rwml.NativeOrders
+import io.github.rwpp.api.aoi.rwml.initializeNativeStages
 import io.github.rwpp.api.event.EventOwner
 import io.github.rwpp.api.net.PayloadKey
 import java.io.InputStream
@@ -32,16 +33,18 @@ object AoiProtectedSessionBridge : ProtectedSessionBridge {
     override val nativeHost: Boolean get() = SessionMode.nativeHost
     override val serverPayloadKey: PayloadKey<*> get() = ProtectedNativeRuntime.serverPayloadKey
 
-    override fun install(context: ExtensionContext, owner: EventOwner) =
+    override fun install(context: ExtensionContext, owner: EventOwner) {
+        initializeNativeStages(context::extractNativeLibrary)
         installBuiltInAoi(context, owner)
+    }
 
     override fun hasMods(network: NetworkEngine): Boolean = AoiUnitCatalog.hasMods(network)
 
-    override fun peersNegotiated(network: NetworkEngine, restricted: Boolean): Boolean =
-        ProtectedNativeRuntime.peersNegotiated(network, restricted)
-
-    override suspend fun preparePeerSync(network: NetworkEngine, restricted: Boolean) =
-        ProtectedNativeRuntime.preparePeerSync(network, restricted)
+    override val admissionKeys: List<PayloadKey<*>> get() = listOf(
+        ProtectedNativeRuntime.serverPayloadKey, ProtectedNativeRuntime.clientPayloadKey,
+        ProtectedNativeRuntime.operationKey, AoiRoomMaps.terrainKey, AoiRoomMaps.acknowledgementKey,
+        AoiUnitCatalog.offer, AoiUnitCatalog.ack,
+    )
 
     override suspend fun prepareUnitCatalog(network: NetworkEngine) = AoiUnitCatalog.prepare(network)
 

@@ -19,6 +19,7 @@ internal data class AeroOrderClick(
     val attack: Boolean,
     val time: Long,
     val reverse: Boolean = false,
+    val patrol: Boolean = false,
 )
 
 internal object AeroOrderClicks {
@@ -27,10 +28,10 @@ internal object AeroOrderClicks {
     private var frameDirty = false
 
     @Synchronized
-    fun add(x: Float, y: Float, attack: Boolean, now: Long = System.currentTimeMillis(), reverse: Boolean = false) {
+    fun add(x: Float, y: Float, attack: Boolean, now: Long = System.currentTimeMillis(), reverse: Boolean = false, patrol: Boolean = false) {
         if (!x.isFinite() || !y.isFinite()) return
         if (events.size >= 16) events.removeFirst()
-        events.addLast(AeroOrderClick(x, y, attack, now, reverse))
+        events.addLast(AeroOrderClick(x, y, attack, now, reverse, patrol))
         frameDirty = true
     }
 
@@ -65,7 +66,7 @@ internal object AeroOrderCapture {
         if (effect != null) captured.get()?.let { if (it.size < 16) it.add(effect) }
     }
 
-    fun run(x: Float, y: Float, attack: Boolean, command: () -> Unit) {
+    fun run(x: Float, y: Float, attack: Boolean, patrol: Boolean = false, command: () -> Unit) {
         val clickEffectsEnabled = runCatching { appKoin.get<Settings>().aeroOrderClickEffects }.getOrDefault(false)
         if (!clickEffectsEnabled) {
             command()
@@ -80,7 +81,7 @@ internal object AeroOrderCapture {
                 // Keep native return values intact: some commands inspect the first effect while
                 // creating minimap feedback. Suppress artwork only after native setup completes.
                 effects.forEach { it.alpha = 0f; it.life = 0f }
-                AeroOrderClicks.add(x, y, attack)
+                AeroOrderClicks.add(x, y, attack, patrol = patrol)
                 AeroMinimapOrders.add(x, y)
             }
         } finally {

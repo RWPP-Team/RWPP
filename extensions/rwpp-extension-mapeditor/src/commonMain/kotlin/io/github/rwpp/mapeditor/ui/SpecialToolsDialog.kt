@@ -181,24 +181,32 @@ fun SpecialToolsDialog(
                             preview = pngPreview,
                             onPickPng = {
                                 scope.launch {
-                                    val chosen = chooseFileToOpen(
-                                        readI18n("mapeditor.special.png.pickTitle"),
-                                        state.file?.parentFile ?: state.services.gameRoot,
-                                        listOf("png"),
-                                    ) ?: return@launch
                                     try {
-                                        val bytes = withContext(Dispatchers.IO) { chosen.readBytes() }
-                                        val decoded = withContext(Dispatchers.IO) { TilesetImageLoader.decode(bytes) }
-                                        if (decoded == null) {
-                                            pngError = readI18n("mapeditor.status.imageInvalid")
-                                            pngRaster = null
-                                        } else {
-                                            pngError = null
-                                            pngFileName = chosen.name
-                                            pngRaster = decoded
+                                        val chosen = chooseFileToOpen(
+                                            readI18n("mapeditor.special.png.pickTitle"),
+                                            state.file?.parentFile ?: state.services.gameRoot,
+                                            listOf("png"),
+                                        ) ?: return@launch
+                                        try {
+                                            val bytes = withContext(Dispatchers.IO) { chosen.readBytes() }
+                                            val decoded = withContext(Dispatchers.IO) { TilesetImageLoader.decode(bytes) }
+                                            if (decoded == null) {
+                                                pngError = readI18n("mapeditor.status.imageInvalid")
+                                                pngRaster = null
+                                            } else {
+                                                pngError = null
+                                                pngFileName = chosen.name
+                                                pngRaster = decoded
+                                            }
+                                        } finally {
+                                            if (isAndroidPlatform()) releaseImportedFile(chosen)
                                         }
-                                    } finally {
-                                        if (isAndroidPlatform()) releaseImportedFile(chosen)
+                                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                        throw cancelled
+                                    } catch (failure: Exception) {
+                                        pngError = readI18n("mapeditor.error.generic", failure.message.orEmpty())
+                                        pngRaster = null
+                                        pngFileName = null
                                     }
                                 }
                             },

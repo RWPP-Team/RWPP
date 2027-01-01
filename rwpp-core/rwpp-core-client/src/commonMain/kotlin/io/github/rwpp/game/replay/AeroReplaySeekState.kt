@@ -21,8 +21,13 @@ import io.github.rwpp.api.event.events.ReplayLoadEvent
 import io.github.rwpp.api.event.events.ReplayLoadPhase
 import io.github.rwpp.api.event.events.SimulationAfterTickEvent
 import io.github.rwpp.game.nativeaccess.NativeReplayFileNameAccess
+import io.github.rwpp.game.nativeaccess.NativeReplayFileLoaderAccess
 import io.github.rwpp.game.nativeaccess.NativeReplaySeekAccess
+import io.github.rwpp.api.i18n.readI18n
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 
 internal enum class ReplaySeekStatus { IDLE, SEEKING, RELOADING, FAILED }
 
@@ -59,6 +64,7 @@ internal object AeroReplaySeekState {
     private var internalReloadName: String? = null
     private var replayLoadOwner: EventOwner? = null
     private var seekRequestPending = false
+    private var syntheticReplayFile: File? = null
 
     val seeking: Boolean
         get() = status == ReplaySeekStatus.SEEKING || status == ReplaySeekStatus.RELOADING
@@ -71,6 +77,8 @@ internal object AeroReplaySeekState {
     }
 
     private fun resetReplayState(name: String) {
+        syntheticReplayFile?.let { runCatching { it.delete() } }
+        syntheticReplayFile = null
         replayName = name
         metadata = null
         metadataLoading = true
@@ -116,7 +124,7 @@ internal object AeroReplaySeekState {
                     metadata = null
                     metadataLoading = false
                     status = ReplaySeekStatus.FAILED
-                    failureMessage = event.error?.localizedMessage ?: "Replay load failed"
+                    failureMessage = formatReplayFailure(event.error)
                 }
             }
 
@@ -127,6 +135,21 @@ internal object AeroReplaySeekState {
                     startTimeMillis = engine.gameTimeMillis
                 }
             }
+        }
+    }
+
+    /** Missing workshop/mod content is a dependency warning, not a determinism diagnosis. */
+    private fun formatReplayFailure(error: Throwable?): String {
+        val message = error?.localizedMessage?.takeIf { it.isNotBlank() } ?: "Replay load failed"
+        val lower = message.lowercase()
+        return if (lower.contains("could not find map") ||
+            lower.contains("mods/maps/") ||
+            lower.contains("missing mod") ||
+            lower.contains("mod not found")
+        ) {
+            readI18n("rwpp.replay.missingDependency", message)
+        } else {
+            message
         }
     }
 
@@ -269,8 +292,18 @@ internal object AeroReplaySeekState {
                     targetTick = target
                     engine.gameSpeed = 0f
                     internalReloadName = name
+                    val checkpoint = withContext(Dispatchers.IO) {
+                        ReplayFiles.createSeekCheckpoint(name, target)
+                    }
+                    syntheticReplayFile?.let { runCatching { it.delete() } }
+                    syntheticReplayFile = checkpoint?.file
                     val loaded = try {
-                        engine.replayEngine.loadReplay(name)
+                        val loader = engine.replayEngine as? NativeReplayFileLoaderAccess
+                        if (checkpoint != null && loader != null) {
+                            loader.rwppLoadReplayFile(name, checkpoint.file)
+                        } else {
+                            engine.replayEngine.loadReplay(name)
+                        }
                     } catch (failure: Throwable) {
                         failureMessage = failure.localizedMessage ?: failure::class.simpleName ?: "Replay load failed"
                         false
@@ -285,11 +318,20 @@ internal object AeroReplaySeekState {
                         (engine as? NativeReplaySeekAccess)?.rwppPendingGameStepTime(0f)
                         return@launch
                     }
+                    // The synthetic initial save is the recorded resync snapshot. The native
+                    // loader initializes a replay save at tick zero, so align the clock before
+                    // the first command is consumed. Otherwise prefix commands would run on an
+                    // already advanced world state.
+                    if (checkpoint != null) {
+                        engine.simulationTick = checkpoint.baseTick
+                        engine.gameTimeMillis = checkpoint.baseTimeMillis
+                    }
                     (engine as? NativeReplaySeekAccess)?.rwppPendingGameStepTime(0f)
+                    // Keep the original replay origin. The checkpoint changes the loaded
+                    // simulation tick, but the progress bar remains expressed in the replay's
+                    // original timeline so a second backward seek does not rebase the range.
                     currentTick = engine.simulationTick
-                    startTick = engine.simulationTick
                     currentTimeMillis = engine.gameTimeMillis
-                    startTimeMillis = engine.gameTimeMillis
                 }
 
                 if (engine.simulationTick >= target) {

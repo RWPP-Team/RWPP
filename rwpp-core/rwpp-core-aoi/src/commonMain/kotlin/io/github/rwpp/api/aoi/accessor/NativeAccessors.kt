@@ -37,6 +37,7 @@ internal fun generated(): Nothing = throw UnsupportedOperationException("Replace
 
 /** Native route state of one unit. */
 interface OrderableUnitPathAccess {
+    fun roomSetPathCooldown(value: Float)
     fun veilPendingPath(): Path?
     fun veilSetPendingPath(value: Path?)
     fun veilPathNodes(): Array<af>?
@@ -60,6 +61,9 @@ interface OrderableUnitPathAccess {
 @AsmMixin("com/corrodinggames/rts/game/units/OrderableUnit")
 @AddInterface(interfaces = ["io/github/rwpp/api/aoi/accessor/OrderableUnitPathAccess"])
 object OrderableUnitPathAccessor : OrderableUnitPathAccess {
+    @Accessor("pathRequestCooldown")
+    override fun roomSetPathCooldown(value: Float) { generated() }
+
     @Accessor("pendingPath")
     override fun veilPendingPath(): Path? = generated()
 

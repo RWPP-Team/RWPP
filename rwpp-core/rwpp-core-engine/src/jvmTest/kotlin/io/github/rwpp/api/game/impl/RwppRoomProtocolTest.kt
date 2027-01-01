@@ -47,19 +47,33 @@ class RwppRoomProtocolTest {
     @Test
     fun preservesOriginalBytesAndAppendsOnce() {
         val original = ByteArray(128) { it.toByte() }
-        assertEquals(RwppRoomHello.MISSING, RwppRoomHello.parse(original))
-        val encoded = RwppRoomHello.append(original)
+        val routes = byteArrayOf(8, 7)
+        assertNull(RwppRoomHello.parse(original))
+        val encoded = RwppRoomHello.append(original, "2.2.2", routes)
         assertContentEquals(original, encoded.copyOfRange(0, original.size))
-        assertSame(encoded, RwppRoomHello.append(encoded))
-        assertEquals(RwppRoomHello.VERSION, RwppRoomHello.parse(encoded))
+        assertSame(encoded, RwppRoomHello.append(encoded, "2.2.2", routes))
+        val hello = assertNotNull(RwppRoomHello.parse(encoded))
+        assertEquals("2.2.2", hello.version)
+        assertTrue(hello.supports(routes))
+        assertFalse(hello.supports(byteArrayOf(7)))
+        assertEquals(9, RwppRoomHello.VERSION)
+        assertEquals(6, RwppRoomProtocol.optionsKey.version)
     }
 
     @Test
-    fun detectsMissingAndIncompatibleVersions() {
-        val encoded = RwppRoomHello.append(byteArrayOf(12))
-        encoded[1] = 99
-        assertEquals(99, RwppRoomHello.parse(encoded))
-        assertEquals(RwppRoomHello.MISSING, RwppRoomHello.parse(encoded.copyOf(encoded.size - 1)))
+    fun rejectsInvalidRegistrationSuffixes() {
+        val body = byteArrayOf(12)
+        val routes = byteArrayOf(7)
+        for (bad in listOf("", "2.2.2\n", "1".repeat(97))) assertSame(body, RwppRoomHello.append(body, bad, routes))
+        val full = ByteArray(10_000)
+        assertSame(full, RwppRoomHello.append(full, "2.2.2", routes))
+        val encoded = RwppRoomHello.append(body, "2.2.1", routes)
+        assertEquals("2.2.1", RwppRoomHello.parse(encoded)?.version)
+        for (n in encoded.indices) assertNull(RwppRoomHello.parse(encoded.copyOf(n)))
+        encoded[encoded.size - 9] = 99
+        assertFalse(assertNotNull(RwppRoomHello.parse(encoded)).supports(routes))
+        encoded[encoded.size - 11] = -1
+        assertNull(RwppRoomHello.parse(encoded))
         assertFailsWith<IllegalArgumentException> { RwppRoomOptions(aoiEnabled = true) }
     }
 }

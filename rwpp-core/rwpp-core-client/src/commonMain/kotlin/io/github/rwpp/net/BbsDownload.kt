@@ -25,7 +25,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -33,61 +32,33 @@ import java.io.IOException
 import java.net.URLDecoder
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.ContinuationInterceptor
-
-private const val RCN_DOWNLOAD_MISMATCH_MAX_ATTEMPTS = 8
 
 internal suspend fun Net.downloadRcnMap(
     item: RcnMapItem,
-    guardToken: String,
     onProgress: (Float) -> Unit,
 ) {
-    val downloadUrl = RcnMapClient.resolveDownloadUrl(client, item, guardToken)
+    val downloadUrl = RcnMapClient.resolveDownloadUrl(client, item)
     val progressContext = currentCoroutineContext()[ContinuationInterceptor] ?: Dispatchers.Default
     val baseHttpClient = RcnMapClient.configuredClient(client)
 
     withContext(Dispatchers.IO) {
         val staging = Files.createTempDirectory("rwpp-rcn-map-").toFile()
         try {
-            var file: File? = null
-            var lastFailure: IOException? = null
-            for (attempt in 1..RCN_DOWNLOAD_MISMATCH_MAX_ATTEMPTS) {
-                ensureActive()
-                val attemptClient = if (attempt == 1) {
-                    baseHttpClient
-                } else {
-                    // Use an unpooled connection on retry so a pooled HTTP/2 socket bound to a
-                    // different egress IP (e.g. load-balanced proxy / dual-stack) is not reused.
-                    baseHttpClient.newBuilder()
-                        .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
-                        .build()
-                }
-                val request = Request.Builder()
-                    .url(downloadUrl)
-                    .header("User-Agent", RcnMapClient.USER_AGENT)
-                    .apply { if (attempt > 1) header("Connection", "close") }
-                    .get()
-                    .build()
-                try {
-                    file = downloadToStaging(
-                        httpClient = attemptClient,
-                        request = request,
-                        staging = staging,
-                        fallbackTitle = item.name,
-                        extension = "tmx",
-                        progressContext = progressContext,
-                        onProgress = onProgress,
-                    )
-                    break
-                } catch (failure: DownloadHttpException) {
-                    lastFailure = failure
-                    val canRetryMismatch = failure.statusCode == 403 &&
-                        attempt < RCN_DOWNLOAD_MISMATCH_MAX_ATTEMPTS
-                    if (!canRetryMismatch) throw failure
-                }
-            }
-            val downloaded = file ?: throw (lastFailure ?: IOException("Download failed"))
+            val request = Request.Builder()
+                .url(downloadUrl)
+                .header("User-Agent", RcnMapClient.USER_AGENT)
+                .get()
+                .build()
+            val downloaded = downloadToStaging(
+                httpClient = baseHttpClient,
+                request = request,
+                staging = staging,
+                fallbackTitle = item.name,
+                extension = "tmx",
+                progressContext = progressContext,
+                onProgress = onProgress,
+            )
             ensureActive()
             installBbsMap(downloaded)
             appKoin.get<Game>().invalidateMapCatalog()
@@ -144,11 +115,6 @@ internal suspend fun Net.downloadBbsResource(
     onProgress(1f)
 }
 
-private class DownloadHttpException(
-    val statusCode: Int,
-    message: String,
-) : IOException(message)
-
 private suspend fun downloadToStaging(
     httpClient: OkHttpClient,
     request: Request,
@@ -180,7 +146,7 @@ private suspend fun downloadToStaging(
                     } else {
                         "HTTP ${response.code}"
                     }
-                    throw DownloadHttpException(response.code, message)
+                    throw RcnMapApiException(response.code, message, response.header("Retry-After")?.toLongOrNull())
                 }
                 val dispositionName = parseContentDispositionFilename(response.header("Content-Disposition"))
                 val candidateName = dispositionName ?: response.request.url.pathSegments.lastOrNull().orEmpty()

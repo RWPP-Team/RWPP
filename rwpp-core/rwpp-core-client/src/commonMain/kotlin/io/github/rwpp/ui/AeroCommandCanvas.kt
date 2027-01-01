@@ -121,7 +121,7 @@ internal data class CommandButton(
     val restricted: Boolean = false,
 )
 
-internal enum class HudActionGlyph { WAYPOINT, RALLY, UPGRADE }
+internal enum class HudActionGlyph { WAYPOINT, COMPACT_ORDER, RALLY, UPGRADE }
 internal data class CommandFrame(
     val title: String = "", val health: Float = 0f,
     val shield: Float = 0f, val count: Int = 0, val buttons: List<CommandButton> = emptyList(),
@@ -1057,6 +1057,7 @@ internal fun CommandSurface(
     touch: Boolean = false,
     productionSelection: HudProductionSelection? = null,
     visible: Boolean = true,
+    buttonHeightScale: Float = 1f,
 ) {
     val geometry = remember(visible) { CommandGeometry() }
     // Keep visible captions and shortcuts together even on densely packed mod action grids.
@@ -1398,7 +1399,7 @@ internal fun CommandSurface(
         val hasCustomButtonTheme = buttonStyle.buttonBackgroundPainter != null || buttonStyle.foregroundOverlayPainter != null
         val hasCustomScrollbarTheme = scrollbarStyle.trackPainter != null || scrollbarStyle.thumbPainter != null
         val effectiveScrollbarWidth = if (!touch && hasCustomScrollbarTheme) maxOf(scrollbarWidth.toPx(), 10.dp.toPx()) else scrollbarWidth.toPx()
-        geometry.updateLayout(snapshot, size.width, size.height, 4.dp.toPx(), 64.dp.roundToPx(), 4.dp.roundToPx(), effectiveScrollbarWidth)
+        geometry.updateLayout(snapshot, size.width, size.height, 4.dp.toPx(), (64.dp * buttonHeightScale).roundToPx(), 4.dp.roundToPx(), effectiveScrollbarWidth)
         visibility?.ids = geometry.visibleIds()
 
         fun outlinePath(shape: Shape, origin: Offset, extent: Size): Path {
@@ -1628,7 +1629,8 @@ internal fun CommandSurface(
                             // Keep an accent outline so a queued count stays readable against any theme fill.
                             drawPath(buttonPath, colors.primary.copy(alpha = 0.78f), style = Stroke(1.25.dp.toPx()))
                         }
-                        if (button.glyph != null) {
+                        val compactOrder = button.glyph == HudActionGlyph.COMPACT_ORDER
+                        if (!compactOrder && button.glyph != null) {
                             drawHudActionGlyph(button.glyph, origin, extent)
                         } else button.image?.let { image ->
                             // The caption overlays the sprite; short native action rows must not reserve
@@ -1715,7 +1717,12 @@ internal fun CommandSurface(
                             economyReserved = origin.x + extent.width - left
                         }
                         val captionHeight = minOf(30.dp.toPx(), extent.height - 4.dp.toPx())
-                        if (button.label.isNotEmpty()) label(
+                        if (compactOrder) {
+                            drawCompactOrder(
+                                button, origin, extent, text,
+                                actionCaptionColor(button, if (button.dimmed) colors.onSurfaceVariant else colors.onSurface),
+                            )
+                        } else if (button.label.isNotEmpty()) label(
                             commandButtonCaption(button.label, CustomResource.CREDITS in button.shortages.upfront),
                             origin + Offset(6.dp.toPx(), extent.height - captionHeight),
                             // The caption shares the bottom edge with the economy chip.
@@ -1741,7 +1748,7 @@ internal fun CommandSurface(
                             )
                         }
                         val badgeWidth = badgeLayout?.let { maxOf(28.dp.toPx(), it.size.width + 8.dp.toPx()) } ?: 0f
-                        if (button.hotkey.isNotBlank()) {
+                        if (!compactOrder && button.hotkey.isNotBlank()) {
                             val layout = text.measure(
                                 AnnotatedString(button.hotkey),
                                 style = TextStyle(color = Color(0xff8cf59a), fontSize = 10.sp),
@@ -1850,6 +1857,8 @@ internal fun GameScreen.AeroCommandConsole() {
     val displayedImages = remember { HashMap<String, ImageBitmap>() }
     val imageTarget = remember { arrayOfNulls<com.corrodinggames.rts.game.units.Unit>(1) }
     val buttonFrameBuilder = remember { CommandButtonFrameBuilder() }
+    val settings = remember { io.github.rwpp.appKoin.get<io.github.rwpp.config.Settings>() }
+    var buttonHeightScale by remember { mutableFloatStateOf(1f) }
     val standbyTitle = remember { readI18n("rwpp.hud.standby") }
     val cachedFrameTitle = remember { arrayOf(standbyTitle) }
     val cachedTitlePrimary = remember { arrayOfNulls<com.corrodinggames.rts.game.units.Unit>(1) }
@@ -1858,6 +1867,7 @@ internal fun GameScreen.AeroCommandConsole() {
     val cachedInfoPrimary = remember { arrayOfNulls<com.corrodinggames.rts.game.units.Unit>(1) }
     OnGameUpdate {
         val engine = GameEngine.getInstance()
+        buttonHeightScale = settings.commandButtonHeightScale.takeIf { it.isFinite() }?.coerceIn(0.75f, 1.75f) ?: 1f
         val selection = selectedUnits
         val primary = selection.firstOrNull()
         if (imageTarget[0] !== primary) {
@@ -1943,7 +1953,8 @@ internal fun GameScreen.AeroCommandConsole() {
             if (!touch || showCommands) {
                 CommandSurface(model, Modifier.fillMaxSize(), isEditMode, visibility, placementActive = {
                     GameEngine.getInstance()?.interfaceEngine?.activeSpecialAction?.actionType == ActionType.placeBuilding
-                }, touch = touch, productionSelection = productionSelection.takeIf { touch }, visible = showCommands)
+                }, touch = touch, productionSelection = productionSelection.takeIf { touch }, visible = showCommands,
+                    buttonHeightScale = buttonHeightScale)
                 val queueButton = productionSelection.identity?.let { identity ->
                     model.value.buttons.firstOrNull { it.identity == identity && it.opensTouchQueue }
                 }?.takeUnless { isEditMode || showPauseMenu }
@@ -1993,16 +2004,50 @@ internal fun hudActionGlyph(identity: String): HudActionGlyph? {
 }
 
 private fun SpecialAction.aeroCommandGlyph(displayName: String, tooltipTitle: String): HudActionGlyph? =
-    hudActionGlyph("$actionIdString ${javaClass.simpleName} $displayName $tooltipTitle")
+    when (actionType) {
+        ActionType.guardUnit, ActionType.patrol -> HudActionGlyph.COMPACT_ORDER
+        else -> hudActionGlyph("$actionIdString ${javaClass.simpleName} $displayName $tooltipTitle")
+    }
+
+/** Native patrol and guard rows are only 50–60% tall. Keep the binding first and give the label the remainder. */
+private fun DrawScope.drawCompactOrder(
+    button: CommandButton, origin: Offset, extent: Size, text: androidx.compose.ui.text.TextMeasurer, color: Color,
+) {
+    val gap = minOf(4.dp.toPx(), extent.width / 16f)
+    val mid = origin.y + extent.height / 2f
+    var left = origin.x + gap
+    val right = origin.x + extent.width - gap
+    if (button.hotkey.isNotBlank()) {
+        val key = text.measure(
+            button.hotkey, style = TextStyle(color = Color(0xff8cf59a), fontSize = 10.sp),
+            constraints = Constraints(maxWidth = (extent.width * 0.4f).toInt()),
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        val keyHeight = key.size.height + 2.dp.toPx()
+        val keyWidth = key.size.width + 2 * gap
+        drawRoundRect(Color.Black.copy(alpha = 0.5f), Offset(left, mid - keyHeight / 2),
+            Size(keyWidth, keyHeight), androidx.compose.ui.geometry.CornerRadius(gap))
+        drawText(key, topLeft = Offset(left + gap, mid - key.size.height / 2))
+        left += keyWidth + gap
+    }
+    val name = text.measure(
+        button.label, style = TextStyle(color = color, fontSize = 11.sp, shadow = Shadow(Color.Black, Offset(1f, 1f), 2f)),
+        constraints = Constraints(maxWidth = (right - left).toInt().coerceAtLeast(1)),
+        maxLines = 1, overflow = TextOverflow.Ellipsis,
+    )
+    drawText(name, topLeft = Offset(left, mid - name.size.height / 2))
+}
 
 private fun DrawScope.drawHudActionGlyph(glyph: HudActionGlyph, origin: Offset, extent: Size) {
     val color = when (glyph) {
         HudActionGlyph.UPGRADE -> Color(0xffffd58a)
         HudActionGlyph.RALLY -> Color(0xff73e4c0)
         HudActionGlyph.WAYPOINT -> Color(0xffa8edff)
+        HudActionGlyph.COMPACT_ORDER -> return
     }
-    val center = Offset(origin.x + extent.width * 0.5f, origin.y + extent.height * 0.39f)
+    val center = origin + Offset(extent.width / 2f, extent.height * 0.39f)
     val radius = minOf(extent.width, extent.height - 22.dp.toPx()).coerceAtLeast(24.dp.toPx()) * 0.22f
+    if (radius < 1f) return
     drawCircle(Color(0xff061522).copy(alpha = 0.66f), radius * 1.8f, center)
     drawCircle(color.copy(alpha = 0.12f), radius * 1.55f, center, style = Stroke(1.5.dp.toPx()))
     val stroke = Stroke(width = maxOf(2.dp.toPx(), radius * 0.19f), cap = StrokeCap.Round)
@@ -2026,6 +2071,7 @@ private fun DrawScope.drawHudActionGlyph(glyph: HudActionGlyph, origin: Offset, 
                 Offset(center.x + radius * 0.56f, center.y + radius * 0.55f), stroke.width
             )
         }
+        HudActionGlyph.COMPACT_ORDER -> return
         HudActionGlyph.WAYPOINT -> {
             val route = Path().apply {
                 moveTo(center.x - radius * 0.68f, center.y + radius * 0.48f)

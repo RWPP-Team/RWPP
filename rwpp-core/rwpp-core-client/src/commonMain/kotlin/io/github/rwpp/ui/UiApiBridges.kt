@@ -1,6 +1,7 @@
 package io.github.rwpp.ui
 
 import androidx.compose.ui.graphics.toArgb
+import com.corrodinggames.rts.game.Player
 import com.corrodinggames.rts.game.Team
 import com.corrodinggames.rts.game.units.UnitTypeInterface
 import com.corrodinggames.rts.game.units.custom.CustomUnitMetadata
@@ -19,6 +20,7 @@ import io.github.rwpp.appKoin
 import io.github.rwpp.config.Settings
 import io.github.rwpp.generated.Res
 import io.github.rwpp.graphics.ActionImages
+import io.github.rwpp.graphics.nativeHudCanvasAvailable
 import io.github.rwpp.sound.Sounds
 import java.io.ByteArrayInputStream
 
@@ -74,12 +76,27 @@ internal fun installUiApiBridges() {
     syncUiApiSettings()
 }
 
+// Player(slot, false) computes the native palette without registering a player in Team.teamArray.
+private val previewTeams = Array(10) { slot -> lazy { Player(slot, false) } }
+
 private fun loadExtensionUnitTypeIcon(internalName: String, teamId: Int): androidx.compose.ui.graphics.ImageBitmap? {
     val type = resolveLoadedUnitType(internalName) ?: return null
-    val team = runCatching {
-        if (teamId >= 0) Team.getTeam(teamId) else Team.grayTeam
-    }.getOrNull() ?: Team.grayTeam
-    return runCatching { ActionImages.loadUnitType(type, team, visible = true) }.getOrNull()
+    val team = if (teamId < 0) Team.grayTeam else previewTeams[teamId % previewTeams.size].value
+    val sprite = runCatching { ActionImages.loadUnitSprite(type, team) }.getOrNull()
+    if (sprite == null && ActionImages.hasPendingImages()) requestExtensionIconFrame()
+    return sprite
+}
+
+// Full-screen editor pages can suspend the native drawAll loop entirely.
+internal expect fun requestExtensionIconFrame()
+
+internal fun renderExtensionIcons(): Boolean {
+    val engine = GameEngine.getInstance() ?: return false
+    synchronized(engine.renderLock) {
+        if (engine.graphics == null || !nativeHudCanvasAvailable()) return false
+        ActionImages.renderPending()
+    }
+    return ActionImages.hasPendingImages()
 }
 
 private fun resolveLoadedUnitType(internalName: String): UnitTypeInterface? {

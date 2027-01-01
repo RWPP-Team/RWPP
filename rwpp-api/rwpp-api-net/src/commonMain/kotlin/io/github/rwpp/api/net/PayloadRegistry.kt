@@ -220,9 +220,23 @@ class PayloadRegistry {
     }
 
     /** Builds a control frame advertising currently registered local payload keys. */
-    fun encodeCapabilitiesFrame(): ByteArray {
-        val localRoutes = synchronized(routeLock) { routes.values.toList() }
-            .sortedWith(compareBy({ it.namespace }, { it.version }))
+    fun encodeCapabilitiesFrame(): ByteArray =
+        encodeCapabilities(synchronized(routeLock) { routes.values.toList() })
+
+    /** Only advertise the mandatory room routes before joining. Other extensions stay private. */
+    fun registrationCapabilities(required: List<PayloadKey<*>>): ByteArray? {
+        val selected = synchronized(routeLock) {
+            required.map { key ->
+                val route = routes[PayloadId(key.namespace, key.version)] ?: return null
+                if (!route.matches(key) || route.receivers.isEmpty()) return null
+                route
+            }
+        }
+        return encodeCapabilities(selected)
+    }
+
+    private fun encodeCapabilities(selected: List<Route>): ByteArray {
+        val localRoutes = selected.sortedWith(compareBy({ it.namespace }, { it.version }))
         require(localRoutes.size <= MAX_CAPABILITY_ENTRIES) {
             "Cannot advertise more than $MAX_CAPABILITY_ENTRIES payload keys"
         }

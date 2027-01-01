@@ -48,7 +48,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -132,7 +131,6 @@ fun SurvivalTimelineDialog(
     }
 
     var catalogById by remember { mutableStateOf<Map<String, ClientUnitEntry>>(emptyMap()) }
-    val iconCache = remember(state) { HashMap<String, ImageBitmap?>() }
     LaunchedEffect(Unit) {
         catalogById = LiveClientCatalog.loadUnits().associateBy { it.internalName.lowercase() }
     }
@@ -403,7 +401,6 @@ fun SurvivalTimelineDialog(
                                             state = state,
                                             waves = previewWaves,
                                             catalogById = catalogById,
-                                            iconCache = iconCache,
                                             metric = metric,
                                             selectedWaveIndex = selectedWaveIndex,
                                             isGeneratorPreview = false,
@@ -422,7 +419,6 @@ fun SurvivalTimelineDialog(
                                             index = idx,
                                             wave = wave,
                                             catalogById = catalogById,
-                                            iconCache = iconCache,
                                             selected = selectedWaveIndex == idx,
                                             expanded = expandedWaveIndex == idx,
                                             onSelect = { selectedWaveIndex = idx },
@@ -456,7 +452,6 @@ fun SurvivalTimelineDialog(
                                             state = state,
                                             waves = previewWaves,
                                             catalogById = catalogById,
-                                            iconCache = iconCache,
                                             metric = metric,
                                             selectedWaveIndex = selectedWaveIndex,
                                             isGeneratorPreview = true,
@@ -469,7 +464,6 @@ fun SurvivalTimelineDialog(
                                             state = state,
                                             group = group,
                                             catalogById = catalogById,
-                                            iconCache = iconCache,
                                             compactWidth = compactWidth,
                                             onPickUnit = { pickingUnitForGroup = idx },
                                             onChange = { spawnGroups[idx] = it },
@@ -519,7 +513,7 @@ fun SurvivalTimelineDialog(
                                                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                                             for (entry in parsed.take(6)) {
                                                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                                                    LiveUnitIcon(state, entry.unit, ev.team ?: "1", iconCache, 18.dp)
+                                                                    LiveUnitIcon(entry.unit, ev.team ?: "1", 18.dp)
                                                                     Text("×${entry.count} ${entry.unit}", fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                                                                 }
                                                             }
@@ -543,7 +537,6 @@ fun SurvivalTimelineDialog(
                         state = state,
                         waves = previewWaves,
                         catalogById = catalogById,
-                        iconCache = iconCache,
                         metric = metric,
                         selectedWaveIndex = selectedWaveIndex,
                         isGeneratorPreview = selectedTab == 1,
@@ -574,7 +567,6 @@ fun SurvivalTimelineDialog(
                                             index = idx,
                                             wave = wave,
                                             catalogById = catalogById,
-                                            iconCache = iconCache,
                                             selected = selectedWaveIndex == idx,
                                             expanded = expandedWaveIndex == idx,
                                             onSelect = { selectedWaveIndex = idx },
@@ -619,7 +611,6 @@ fun SurvivalTimelineDialog(
                                             state = state,
                                             group = group,
                                             catalogById = catalogById,
-                                            iconCache = iconCache,
                                             compactWidth = compactWidth,
                                             onPickUnit = { pickingUnitForGroup = idx },
                                             onChange = { spawnGroups[idx] = it },
@@ -678,7 +669,7 @@ fun SurvivalTimelineDialog(
                                                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                                             for (entry in parsed.take(6)) {
                                                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                                                    LiveUnitIcon(state, entry.unit, ev.team ?: "1", iconCache, 18.dp)
+                                                                    LiveUnitIcon(entry.unit, ev.team ?: "1", 18.dp)
                                                                     Text("×${entry.count} ${entry.unit}", fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                                                                 }
                                                             }
@@ -744,7 +735,6 @@ private fun WaveCurveChart(
     state: EditorState,
     waves: List<SurvivalWave>,
     catalogById: Map<String, ClientUnitEntry>,
-    iconCache: HashMap<String, ImageBitmap?>,
     metric: WaveChartMetric,
     selectedWaveIndex: Int,
     isGeneratorPreview: Boolean,
@@ -940,7 +930,7 @@ private fun WaveCurveChart(
                     val c = SERIES_COLORS[idx % SERIES_COLORS.size]
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Box(Modifier.size(10.dp, 3.dp).background(c))
-                        LiveUnitIcon(state, unitName, "1", iconCache, 15.dp)
+                        LiveUnitIcon(unitName, "1", 15.dp)
                         Text(
                             text = catalogById[unitName.lowercase()]?.displayName ?: unitName,
                             fontSize = 10.sp,
@@ -960,7 +950,6 @@ private fun VisualWaveCard(
     index: Int,
     wave: SurvivalWave,
     catalogById: Map<String, ClientUnitEntry>,
-    iconCache: HashMap<String, ImageBitmap?>,
     selected: Boolean,
     expanded: Boolean,
     onSelect: () -> Unit,
@@ -1035,7 +1024,7 @@ private fun VisualWaveCard(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        LiveUnitIcon(state, unit.unit, "1", iconCache, 24.dp)
+                        LiveUnitIcon(unit.unit, "1", 24.dp)
                         Column {
                             Text(displayName, fontSize = 10.sp, fontWeight = FontWeight.Bold, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("×${unit.count}", fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = colors.primary, fontWeight = FontWeight.Bold)
@@ -1132,7 +1121,6 @@ private fun SpawnGroupRuleCard(
     state: EditorState,
     group: WaveSpawnGroup,
     catalogById: Map<String, ClientUnitEntry>,
-    iconCache: HashMap<String, ImageBitmap?>,
     compactWidth: Boolean,
     onPickUnit: () -> Unit,
     onChange: (WaveSpawnGroup) -> Unit,
@@ -1150,7 +1138,7 @@ private fun SpawnGroupRuleCard(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            LiveUnitIcon(state, group.unit, "1", iconCache, 28.dp)
+            LiveUnitIcon(group.unit, "1", 28.dp)
             Column(Modifier.weight(1f)) {
                 Text(displayName, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(group.unit, fontSize = 9.sp, fontFamily = FontFamily.Monospace, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -9,6 +9,11 @@ package io.github.rwpp.api.aoi.core
 
 import java.io.ByteArrayOutputStream
 
+/** Return null when sending the original slice costs fewer or equal bytes. */
+fun interface FogCompressor {
+    fun compress(cells: ByteArray, offset: Int, length: Int): ByteArray?
+}
+
 /** Independent RLE blocks; decoding is bounded by the already validated cell count. */
 object FogPacking {
     fun pack(cells: ByteArray): ByteArray {

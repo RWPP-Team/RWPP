@@ -22,6 +22,7 @@ import io.github.rwpp.api.aoi.client.network.GroupDelivery
 import io.github.rwpp.api.aoi.api.i18n.AoiText
 import io.github.rwpp.api.aoi.api.logging.logger
 import io.github.rwpp.api.aoi.core.*
+import io.github.rwpp.api.aoi.rwml.nativeStages
 import io.github.rwpp.api.appKoin
 import io.github.rwpp.api.command.CommandException
 import io.github.rwpp.api.command.Commands
@@ -39,8 +40,6 @@ import io.github.rwpp.api.game.impl.RwppRoomProtocol
 import io.github.rwpp.api.game.impl.NativeRoomInputModeration
 import io.github.rwpp.api.game.impl.nativeGameFailure
 import io.github.rwpp.api.net.*
-import kotlinx.coroutines.delay
-import kotlin.time.Duration.Companion.milliseconds
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -169,7 +168,7 @@ internal object ProtectedNativeRuntime {
         codec = codec,
         maxPayloadBytes = MAX_PAYLOAD_BYTES,
     )
-    private val operationKey = PayloadKey(
+    internal val operationKey = PayloadKey(
         namespace = "rwpp:aoi-operations",
         version = 1,
         direction = PacketDirection.CLIENT_TO_SERVER,
@@ -221,54 +220,6 @@ internal object ProtectedNativeRuntime {
         }, owner)
     }
 
-    private const val PEER_SYNC_WAIT_MILLIS = 4_000L
-    private const val PEER_SYNC_RETRY_MILLIS = 1_200L
-
-    private fun supportsProtectedPayloads(selectedNet: Net, connection: Connection, restricted: Boolean): Boolean =
-        RwppRoomProtocol.supportsOptions(selectedNet, connection) &&
-            selectedNet.supportsPayload(connection, serverPayloadKey) &&
-            (!restricted || (selectedNet.supportsPayload(connection, clientPayloadKey) &&
-                selectedNet.supportsPayload(connection, operationKey)))
-
-    fun peersNegotiated(network: NetworkEngine, restricted: Boolean): Boolean {
-        if (!network.networked || !network.isServer || network.singlePlayerServer) return true
-        val selectedNet = net ?: return false
-        val connections = network.connections.filterIsInstance<Connection>().filter { it.connected && !it.isRelay }
-        return connections.all { supportsProtectedPayloads(selectedNet, it, restricted) }
-    }
-
-    /** Gives unnegotiated peers a short window to finish capability exchange before native start. */
-    suspend fun preparePeerSync(network: NetworkEngine, restricted: Boolean) {
-        if (!network.networked || !network.isServer || network.singlePlayerServer) return
-        val selectedNet = net ?: return
-        val startNanos = System.nanoTime()
-        val deadlineNanos = startNanos + PEER_SYNC_WAIT_MILLIS * 1_000_000L
-        val lastNegotiated = java.util.IdentityHashMap<Connection, Long>()
-        val syncedOptions = java.util.IdentityHashMap<Connection, Boolean>()
-        while (network.networked && network.isServer && !network.gameStarted) {
-            val connections = network.connections.filterIsInstance<Connection>().filter { it.connected && !it.isRelay }
-            val now = System.nanoTime()
-            var pending = false
-            for (connection in connections) {
-                if (supportsProtectedPayloads(selectedNet, connection, restricted)) {
-                    if (syncedOptions.put(connection, true) == null) {
-                        RwppRoomProtocol.onPeerPayload(connection, force = true)
-                    }
-                    continue
-                }
-                pending = true
-                val previous = lastNegotiated[connection]
-                if (previous == null || now - previous >= PEER_SYNC_RETRY_MILLIS * 1_000_000L) {
-                    lastNegotiated[connection] = now
-                    runCatching { selectedNet.negotiatePayloadsToClient(connection) }
-                        .onFailure { log.warn("Could not negotiate AOI with a native room client", it) }
-                }
-            }
-            if (!pending || now >= deadlineNanos) break
-            delay(50.milliseconds)
-        }
-    }
-
     /** Called at the head of the native sendStartGame path. False means the native start is refused. */
     fun prepareNativeStart(network: NetworkEngine, target: Connection?): Boolean {
         if (!network.networked || !network.isServer || network.singlePlayerServer) return true
@@ -281,10 +232,7 @@ internal object ProtectedNativeRuntime {
             if (target != null && !peers.containsKey(target)) {
                 val player = target.player ?: return false
                 if (!target.connected || matchSlots[player.teamId] !== player) return false
-                if (pendingRejoins.add(target)) {
-                    runCatching { selectedNet.negotiatePayloadsToClient(target) }
-                        .onFailure { log.warn("Could not negotiate AOI with a reconnecting native client", it) }
-                }
+                pendingRejoins.add(target)
                 return false
             }
             if ((restricted && !AoiRoomMaps.readyForStart(network, target)) || !AoiUnitCatalog.ready(network, target)) return false
@@ -292,9 +240,7 @@ internal object ProtectedNativeRuntime {
             for (connection in recipients) {
                 val team = peers[connection] ?: return false
                 if (!connection.connected || connection.player?.teamId != team ||
-                    !network.connections.filterIsInstance<Connection>().any { it === connection } ||
-                    !selectedNet.supportsPayload(connection, serverPayloadKey) ||
-                    !RwppRoomProtocol.supportsOptions(selectedNet, connection)
+                    !network.connections.filterIsInstance<Connection>().any { it === connection }
                 ) return false
                 runCatching {
                     RwppRoomProtocol.syncOptionsForStart(connection)
@@ -336,7 +282,7 @@ internal object ProtectedNativeRuntime {
         } else {
             AoiUnitCatalog.clearHost()
         }
-        val connections = network.connections.filterIsInstance<Connection>().filter { it.connected && !it.isRelay }
+        val connections = network.connections.filterIsInstance<Connection>().filter { it.connected && !it.isRelay && it.player != null }
         val candidates = if (target == null || restricted) connections else connections.filter { it === target }
         if (target != null && target !in candidates) return false
         val teams = HashSet<Int>()
@@ -344,23 +290,6 @@ internal object ProtectedNativeRuntime {
             val team = connection.player
             if (restricted && (team == null || team.isSpectator || team.teamId < 0 || team.teamId == network.localTeam?.teamId)) {
                 network.sendChatMessage("AOI protected rooms require every remote player to have an assigned team.")
-                return false
-            }
-            if (!supportsProtectedPayloads(selectedNet, connection, restricted)) {
-                log.warn(
-                    "AOI start blocked (syncNotReady): peer={} team={} relay={} remoteCaps={} optionsKey={} serverKey={} clientKey={} opKey={}",
-                    connection.id,
-                    team?.teamId,
-                    network.usingRelayServer,
-                    selectedNet.payloadRegistry.hasRemoteCapabilities(connection),
-                    RwppRoomProtocol.supportsOptions(selectedNet, connection),
-                    selectedNet.supportsPayload(connection, serverPayloadKey),
-                    selectedNet.supportsPayload(connection, clientPayloadKey),
-                    selectedNet.supportsPayload(connection, operationKey),
-                )
-                runCatching { selectedNet.negotiatePayloadsToClient(connection) }
-                    .onFailure { log.warn("Could not negotiate AOI with a native room client", it) }
-                network.sendSystemMessage(AoiText.text("veil.nativeRoom.syncNotReady"))
                 return false
             }
             if (restricted && !teams.add(requireNotNull(team).teamId)) {
@@ -387,7 +316,7 @@ internal object ProtectedNativeRuntime {
             } catch (failure: Exception) {
                 peers.clear()
                 log.warn("Could not queue the RWPP room mode before start", failure)
-                network.sendSystemMessage(AoiText.text("veil.nativeRoom.syncNotReady"))
+                network.sendSystemMessage(AoiText.text("veil.nativeRoom.activationFailed"))
                 return false
             }
         }
@@ -500,7 +429,7 @@ internal object ProtectedNativeRuntime {
                 mode,
                 expectedRestricted,
             )
-            GameEventPublisher.systemMessage(AoiText.text("veil.nativeRoom.syncNotReady"))
+            GameEventPublisher.systemMessage(AoiText.text("veil.nativeRoom.activationFailed"))
             return -1
         }
         if (restricted && !expectedRestricted) {
@@ -547,7 +476,6 @@ internal object ProtectedNativeRuntime {
     }
 
     private fun resumePendingPeers(network: NetworkEngine, currentRoom: HybridRoom) {
-        val selectedNet = net ?: return
         val connections = network.connections
         for (connection in pendingRejoins) {
             val player = connection.player
@@ -558,7 +486,6 @@ internal object ProtectedNativeRuntime {
                 lastPeerFailureLog.remove(connection)
                 continue
             }
-            if (!supportsProtectedPayloads(selectedNet, connection, restricted = true)) continue
             val terrainReady = runCatching {
                 !SessionMode.visibilityRestricted || AoiRoomMaps.readyForStart(network, connection)
             }.getOrElse {
@@ -711,7 +638,7 @@ internal object ProtectedNativeRuntime {
                     val fog = selectedAdapter.fogState(team)
                     if (team !in lastFogStates || fog != lastFogStates[team]) {
                         if (fog == null) payloads.add(WireCodec.fogClear(currentRoom.tick, team))
-                        else payloads.addAll(WireCodec.encodeFog(currentRoom.tick, fog))
+                        else payloads.addAll(WireCodec.encodeFog(currentRoom.tick, fog, nativeStages))
                         lastFogStates[team] = fog
                     }
                 }

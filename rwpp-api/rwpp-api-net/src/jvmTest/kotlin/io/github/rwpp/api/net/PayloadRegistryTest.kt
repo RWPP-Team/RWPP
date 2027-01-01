@@ -17,6 +17,26 @@ class PayloadRegistryTest {
         maxPayloadBytes = 64,
     )
 
+    @Test
+    fun admissionAdvertisesOnlyInstalledMandatoryReceivers() {
+        val registry = PayloadRegistry()
+        val extra = PayloadKey("rwpp:optional", 1, key.direction, key.codec, 64)
+        val required = listOf(key)
+        kotlin.test.assertNull(registry.registrationCapabilities(required))
+        registry.registerType(key)
+        kotlin.test.assertNull(registry.registrationCapabilities(required))
+        registry.register(key) { _, _ -> }
+        val expected = registry.encodeCapabilitiesFrame()
+        registry.register(extra) { _, _ -> }
+        kotlin.test.assertContentEquals(expected, registry.registrationCapabilities(required))
+        kotlin.test.assertContentEquals(registry.encodeCapabilitiesFrame(), registry.registrationCapabilities(listOf(key, extra)))
+        val peer = stubConnection().apply { connected = false }
+        registry.dispatchEnvelope(expected, peer, PacketDirection.CLIENT_TO_SERVER, true)
+        peer.connected = true
+        assertTrue(registry.supports(peer, key, true))
+        assertFalse(registry.supports(peer, extra, true))
+    }
+
     private fun stubConnection(): Connection {
         val unsafe = sun.misc.Unsafe::class.java.getDeclaredField("theUnsafe").apply { isAccessible = true }
             .get(null) as sun.misc.Unsafe
@@ -71,7 +91,7 @@ class PayloadRegistryTest {
         )
 
         // After cooldown, an explicit host re-negotiation retry receives a fresh client reply so
-        // a dropped initial client reply recovers instead of deadlocking at syncNotReady.
+        // a dropped initial client reply can still recover optional routes.
         now += 1_000_000_000L
         assertTrue(
             client.dispatchEnvelope(

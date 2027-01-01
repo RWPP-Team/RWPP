@@ -86,6 +86,18 @@ private fun showAndroidAeroPauseMenu(): Boolean {
 
 private val nativePauseMenuHandler by lazy { Handler(Looper.getMainLooper()) }
 
+private val extensionIconsRequested = AtomicBoolean()
+
+internal actual fun requestExtensionIconFrame() {
+    if (!extensionIconsRequested.compareAndSet(false, true)) return
+    nativePauseMenuHandler.post {
+        android.view.Choreographer.getInstance().postFrameCallback {
+            extensionIconsRequested.set(false)
+            if (renderExtensionIcons()) requestExtensionIconFrame()
+        }
+    }
+}
+
 internal actual fun requestClientTouchPauseMenu() {
     nativePauseMenuHandler.post { showAndroidAeroPauseMenu() }
 }
@@ -234,6 +246,9 @@ class RwppUiFramework : UiFramework {
         }
         ProductTranslations.install()
         installUiApiBridges()
+        val documents = appKoin.get<AppContext>() as io.github.rwpp.android.impl.AppContextImpl
+        io.github.rwpp.api.ui.core.ExtensionFileBridge.openDocumentResult = documents::openDocument
+        io.github.rwpp.api.ui.core.ExtensionFileBridge.saveDocument = documents::saveDocument
         appKoin.get<AppContext>().init()
         runBlocking { appKoin.get<Game>().load {} }
         val surface = host.createSurface()

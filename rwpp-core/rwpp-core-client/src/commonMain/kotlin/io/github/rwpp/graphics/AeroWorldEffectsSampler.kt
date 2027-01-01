@@ -12,6 +12,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import com.corrodinggames.rts.game.units.OrderableUnit
+import com.corrodinggames.rts.game.units.WaypointType
 import com.corrodinggames.rts.game.units.actions.ActionType
 import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.api.game.impl.ReverseMoveProtocol
@@ -41,8 +42,12 @@ internal class AeroWorldEffectsSampler(
     private val presentation: AeroWorldPresentation,
 ) {
     private val footprintScratch = RectF()
-    private val trails = HashMap<Long, Float>()
-    private val liveTrailIds = HashSet<Long>()
+    // The HUD samples thousands of healthy units too, so that the first hit animates.
+    // Reuse their trail records instead of boxing IDs and rebuilding a live-ID set every scan.
+    private class Trail(var value: Float, var scan: Long)
+    private val trails = java.util.IdentityHashMap<GameUnit, Trail>()
+    private var trailScan = 0L
+    private val noTransport = -1 to -1
     private var lastTrailSampleAt = 0L
     private val productionSampler = AeroProductionSampler()
     private val refresh = WorldVisualRefreshSchedule()
@@ -53,6 +58,11 @@ internal class AeroWorldEffectsSampler(
     private var selectedViewSource: List<Pair<GameUnit, SelectedVisual>>? = null
     private var selectedViewValue: List<SelectedVisual>? = null
     private val trackedRanges = AeroRangeTracker<GameUnit>()
+    // Grouping allocates one key per order. Reuse the previous grouped result when
+    // a refresh rebuilt an equal order list, which is common while units are idle.
+    private var groupedOrdersInput: List<AeroOrder>? = null
+    private var groupedOrdersMerged = false
+    private var groupedOrdersValue: List<AeroOrder> = emptyList()
     private var sampledSelection: List<GameUnit> = emptyList()
     private var sampledWorld: NativeWorldFrame? = null
     private var sampledGameTime = 0
@@ -68,6 +78,8 @@ internal class AeroWorldEffectsSampler(
         selectedViewSource = null
         selectedViewValue = null
         trackedRanges.clear()
+        groupedOrdersInput = null
+        groupedOrdersValue = emptyList()
         sampledSelection = emptyList()
         refresh.reset()
         sampledWorld = null
@@ -79,7 +91,6 @@ internal class AeroWorldEffectsSampler(
 
     private fun clearDamageTrails() {
         trails.clear()
-        liveTrailIds.clear()
         lastTrailSampleAt = 0L
     }
 
@@ -97,16 +108,16 @@ internal class AeroWorldEffectsSampler(
      * values have to be sampled here and carried into the replacement bars.
      */
     private fun transportSlots(unit: GameUnit, eligible: Boolean): Pair<Int, Int> {
-        if (!eligible || unit.dead || unit.transportedBy != null) return -1 to -1
+        if (!eligible || unit.dead || unit.transportedBy != null) return noTransport
         return try {
             val used = unit.usedTransportSlotsForDisplay
             val capacity = unit.transportSlotsForDisplay
             if (used >= 0 && capacity > 0) {
                 val bounded = capacity.coerceAtMost(MAX_TRANSPORT_SLOTS)
                 used.coerceIn(0, bounded) to bounded
-            } else -1 to -1
+            } else noTransport
         } catch (_: Throwable) {
-            -1 to -1
+            noTransport
         }
     }
 
@@ -205,7 +216,14 @@ internal class AeroWorldEffectsSampler(
         if (animateDamage) lastTrailSampleAt = now
         fun sampleTrail(unit: GameUnit, hp: Float): Float {
             if (!animateDamage) return hp
-            return damageTrail(trails[unit.id] ?: hp, hp, trailElapsed).also { trails[unit.id] = it }
+            val trail = trails[unit]
+            if (trail == null) {
+                trails[unit] = Trail(hp, trailScan)
+                return hp
+            }
+            trail.scan = trailScan
+            trail.value = damageTrail(trail.value, hp, trailElapsed)
+            return trail.value
         }
         val selectionChanged = sampledSelection !== selectedUnits
         val reverseTargetingChanged = sampledReverseTargeting != reverseTargeting
@@ -303,8 +321,14 @@ internal class AeroWorldEffectsSampler(
         trackedVisuals.clear()
         trackedRanges.clear()
         visibleUnits.clear()
-        for (entry in GameUnit.unitList) {
-            val unit = entry as? GameUnit ?: continue
+        val left = engine.cameraRenderX
+        val top = engine.cameraRenderY
+        val right = left + engine.screenWidth / engine.zoomScale
+        val bottom = top + engine.screenHeight / engine.zoomScale
+        val units = GameUnit.unitList
+        val items = units.items()
+        for (i in 0 until units.size) {
+            val unit = items[i] ?: continue
             if (!unit.dead && unit.transportedBy == null && nativeUnitVisibleInFrame(world, unit)) {
                 visibleUnits.add(unit)
             }
@@ -329,14 +353,14 @@ internal class AeroWorldEffectsSampler(
         val orders = ArrayList<AeroOrder>()
         val circles = ArrayList<AeroRangeCircle>()
         val production = ArrayList<AeroProductionVisual>()
+        // The world lock is held for the frame. Checking pause can walk the
+        // entire pending path list, so share one result across visible buildings.
+        var productionPaused: Boolean? = null
         val collisionBounds = if (settings.showCollisionBoxes) ArrayList<AeroCollisionVisual>() else null
         val targetLines = if (settings.showUnitTargetLine) ArrayList<Pair<Offset, Offset>>() else null
-        val left = engine.cameraRenderX
-        val top = engine.cameraRenderY
-        val right = left + engine.screenWidth / engine.zoomScale
-        val bottom = top + engine.screenHeight / engine.zoomScale
         val viewCenter = Offset((left + right) * .5f, (top + bottom) * .5f)
-        liveTrailIds.clear()
+        trailScan++
+        var liveTrails = 0
         allVisible.forEach { unit ->
             val coords = mapPeriods.imageNear(Offset(unit.x, unit.y), viewCenter)
             val inView = coords.x + unit.radius >= left && coords.y + unit.radius >= top &&
@@ -360,7 +384,7 @@ internal class AeroWorldEffectsSampler(
                 val hp = unitHealthRatio(unit.hp, unit.maxHp)
                 val trail = if (animateDamage && inView) {
                     // A healthy unselected unit may get a visible bar only after taking damage.
-                    liveTrailIds.add(unit.id)
+                    liveTrails++
                     sampleTrail(unit, hp)
                 } else hp
                 val construction = unit.constructionProgress
@@ -414,7 +438,8 @@ internal class AeroWorldEffectsSampler(
                     viewer
                 ))
             ) {
-                productionSampler.sample(unit, engine.gameTimeMillis.toLong(), engine.isGamePaused(false))
+                val paused = productionPaused ?: engine.isGamePaused(false).also { productionPaused = it }
+                productionSampler.sample(unit, engine.gameTimeMillis.toLong(), paused)
                     ?.let(production::add)
             }
             if (unit is OrderableUnit) {
@@ -483,6 +508,9 @@ internal class AeroWorldEffectsSampler(
                         var from = Offset(unit.x, unit.y)
                         val count = if (showAllOrders || settings.aeroWaypointEffects) unit.waypointCount
                         else min(1, unit.waypointCount)
+                        var firstPatrol = Offset.Unspecified
+                        var lastPatrol = Offset.Unspecified
+                        var patrolCount = 0
                         for (index in 0 until count) {
                             val waypoint = unit.getWaypoint(index) ?: continue
                             val target = waypoint.targetUnit
@@ -500,7 +528,9 @@ internal class AeroWorldEffectsSampler(
                                 waypoint.targetX, waypoint.targetY, targetVisible, needsFogGate
                             )
                             if (!destinationVisible) break
-                            val kind = if (ReverseMoveProtocol.isReverseMoveWaypoint(waypoint)) {
+                            val kind = if (waypoint.type == WaypointType.patrol) {
+                                AeroOrderKind.PATROL
+                            } else if (ReverseMoveProtocol.isReverseMoveWaypoint(waypoint)) {
                                 AeroOrderKind.REVERSE_MOVE
                             } else {
                                 aeroOrderKind(waypoint.type.name) ?: continue
@@ -512,6 +542,10 @@ internal class AeroWorldEffectsSampler(
                                 else -> true
                             }
                             if (allowed) {
+                                if (kind == AeroOrderKind.PATROL) {
+                                    if (patrolCount++ == 0) firstPatrol = to
+                                    lastPatrol = to
+                                }
                                 val radius = target?.radius ?: 16f
                                 orders += AeroOrder(
                                     from, to, kind == AeroOrderKind.ATTACK,
@@ -520,6 +554,11 @@ internal class AeroWorldEffectsSampler(
                                 )
                             }
                             from = to
+                        }
+                        // Native drawWaypointLines closes the visible patrol loop without a second marker.
+                        if (patrolCount > 1 && lastPatrol != firstPatrol) {
+                            orders += AeroOrder(lastPatrol, firstPatrol, false,
+                                kind = AeroOrderKind.PATROL_RETURN, team = unit.team.teamId)
                         }
                     }
                 }
@@ -598,13 +637,23 @@ internal class AeroWorldEffectsSampler(
             }
         }
 
-        if (animateDamage) trails.keys.retainAll(liveTrailIds)
+        if (animateDamage && liveTrails != trails.size) trails.values.removeAll { it.scan != trailScan }
         productionSampler.endFrame()
         val immutableTracking = animatedVisuals.update(trackedVisuals) { it }
         lastAnimatedByUnit.clear()
         immutableTracking.forEach { lastAnimatedByUnit[it.first] = it }
         val selectedView = selectedViewFor(immutableTracking)
-        val groupedOrders = aeroOrderGroups(orders, settings.aeroGroupOrders)
+        val groupedOrders = if (!settings.aeroGroupOrders) {
+            orders
+        } else if (groupedOrdersMerged && groupedOrdersInput == orders) {
+            groupedOrdersValue
+        } else {
+            aeroOrderGroups(orders, merge = true).also {
+                groupedOrdersInput = orders
+                groupedOrdersMerged = true
+                groupedOrdersValue = it
+            }
+        }
         val snapshot = WorldVisuals(
             selectedView,
             groupedOrders,
@@ -628,6 +677,7 @@ internal class AeroWorldEffectsSampler(
         presentation.publishFrameSnapshot(snapshot, immutableTracking, trackedRanges.snapshot())
         return snapshot
     }
+
 
 }
 

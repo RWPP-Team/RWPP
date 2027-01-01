@@ -251,17 +251,17 @@ object WireCodec {
         out.writeBoolean(state.wipedOut)
         out.writeBoolean(state.observer)
     }
-    fun encodeFog(tick: Long, fog: ReplicaFog): List<ByteArray> {
+    fun encodeFog(tick: Long, fog: ReplicaFog) = encodeFog(tick, fog, null)
+
+    fun encodeFog(tick: Long, fog: ReplicaFog, compressor: FogCompressor?): List<ByteArray> {
         require(fog.cells.all { it in 0..10 })
         val count = (fog.cells.size + 47_999) / 48_000
         return List(count) { index ->
             encode { out ->
                 val from = index * 48_000
                 val length = minOf(48_000, fog.cells.size - from)
-                val raw = fog.cells.copyOfRange(from, from + length)
-                val packed = FogPacking.pack(raw)
-                val compressed = packed.size < raw.size
-                val payload = if (compressed) packed else raw
+                val packed = if (compressor != null) compressor.compress(fog.cells, from, length)
+                else FogPacking.pack(fog.cells.copyOfRange(from, from + length)).takeIf { it.size < length }
                 out.writeByte(FOG)
                 out.writeLong(tick)
                 out.writeInt(fog.team)
@@ -270,9 +270,9 @@ object WireCodec {
                 out.writeShort(index)
                 out.writeShort(count)
                 out.writeInt(length)
-                out.writeBoolean(compressed)
-                out.writeInt(payload.size)
-                out.write(payload)
+                out.writeBoolean(packed != null)
+                out.writeInt(packed?.size ?: length)
+                if (packed == null) out.write(fog.cells, from, length) else out.write(packed)
             }
         }
     }

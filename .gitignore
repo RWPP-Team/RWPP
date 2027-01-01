@@ -13,6 +13,9 @@ build/
 
 /.kotlin/
 /.workbuddy/
+/.local/base-engine-worktree/
+/.local/native-bench/
+/.cache/webpack/
 /.codex/
 /.wrangler/
 /docs/*

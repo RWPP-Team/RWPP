@@ -210,6 +210,7 @@ class GameRoomImpl : GameRoom, ModeCapableRoom {
             wasExclusive = roomOptions.value.exclusive
             if (options != null) {
                 roomOptions.value = effectiveOptions
+                RwppRoomProtocol.movementOptions = effectiveOptions
                 NativeMapEdges.edges = effectiveOptions.mapEdges
             }
             setupRevision.incrementAndGet()
@@ -362,6 +363,7 @@ class GameRoomImpl : GameRoom, ModeCapableRoom {
             committedSessionSnapshot = currentSnapshot.copy(options = options)
         }
         NativeMapEdges.edges = options.mapEdges
+        RwppRoomProtocol.movementOptions = options
         if (!wasExclusive && options.exclusive && network.isServer && !network.gameStarted) {
             gameModes.applyDefaultModes()
         }
@@ -907,9 +909,7 @@ class GameRoomImpl : GameRoom, ModeCapableRoom {
             }
             val protectedTerrain = options.aoiEnabled && setup.mapType == GameSetupMapType.customMap
             val protectedMods = options.aoiEnabled && ProtectedSessionBridge.current.hasMods(network)
-            val needsPeerSync = options.hybridSync &&
-                !ProtectedSessionBridge.current.peersNegotiated(network, options.aoiEnabled)
-            if (options.hybridSync && (needsPeerSync || protectedTerrain || protectedMods)) {
+            if (options.hybridSync && (protectedTerrain || protectedMods)) {
                 val hostNetwork = network
                 val expectedSetupRevision = setupRevision.get()
                 val expectedSetupType = setup.mapType
@@ -921,15 +921,13 @@ class GameRoomImpl : GameRoom, ModeCapableRoom {
                 val modeSnapshot = gameModes.activeModes
                 val job = GameScope.launch(start = CoroutineStart.LAZY) {
                     var started = false
-                    var stage = 0 // 0 = peerSync, 1 = modCatalog, 2 = terrain
+                    var preparingTerrain = false
                     try {
-                        ProtectedSessionBridge.current.preparePeerSync(hostNetwork, options.aoiEnabled)
                         if (protectedMods) {
-                            stage = 1
                             ProtectedSessionBridge.current.prepareUnitCatalog(hostNetwork)
                         }
                         if (protectedTerrain) {
-                            stage = 2
+                            preparingTerrain = true
                             ProtectedSessionBridge.current.prepareRoomMap(hostNetwork, originalPath) { generatedFile?.inputStream() ?: source.openInputStream() }
                         }
                         check(committedSessionSnapshot == sessionSnapshot &&
@@ -947,20 +945,13 @@ class GameRoomImpl : GameRoom, ModeCapableRoom {
                         hostNetwork.startGame()
                         started = hostNetwork.gameStarted
                     } catch (failure: TimeoutCancellationException) {
-                        val key = when (stage) {
-                            1 -> "veil.nativeRoom.modCatalogTimeout"
-                            2 -> "veil.nativeRoom.terrainTimeout"
-                            else -> "veil.nativeRoom.syncNotReady"
-                        }
+                        val key = if (preparingTerrain) "veil.nativeRoom.terrainTimeout" else "veil.nativeRoom.modCatalogTimeout"
                         sendSystemMessage(AoiText.text(key))
                     } catch (failure: CancellationException) {
                         throw failure
                     } catch (failure: Exception) {
-                        val message = when (stage) {
-                            1 -> AoiText.text("veil.nativeRoom.modCatalogFailure", failure.message)
-                            2 -> AoiText.text("veil.nativeRoom.terrainFailure", failure.message)
-                            else -> failure.message?.takeIf(String::isNotBlank) ?: AoiText.text("veil.nativeRoom.syncNotReady")
-                        }
+                        val key = if (preparingTerrain) "veil.nativeRoom.terrainFailure" else "veil.nativeRoom.modCatalogFailure"
+                        val message = AoiText.text(key, failure.message)
                         sendSystemMessage(message)
                     } finally {
                         if (pendingProtectedStart === currentCoroutineContext()[Job]) {

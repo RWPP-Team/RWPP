@@ -10,7 +10,8 @@
 package io.github.rwpp.mapeditor.game
 
 import io.github.rwpp.mapeditor.tmx.TmxObject
-import io.github.rwpp.mapeditor.tmx.TmxTileset
+import io.github.rwpp.mapeditor.tmx.TmxMap
+import io.github.rwpp.mapeditor.tmx.rawGid
 
 /** A built-in unit name with its picker category; labels come from `mapeditor.unit.<name>`. */
 data class BuiltinUnit(val name: String, val category: String)
@@ -39,43 +40,25 @@ val UNIT_CATEGORIES = listOf("building", "land", "sea", "air", "experimental", "
 
 val BUILTIN_UNIT_NAMES: Set<String> = BUILTIN_UNITS.mapTo(LinkedHashSet()) { it.name }
 
-/** One preview tile of the official unit atlases (units.tsx / misc.tsx). */
-data class UnitPreviewTile(val tileset: TmxTileset, val localId: Int, val unit: String, val team: String, val subtype: String?)
+/** Object properties override inherited tile metadata. Never write the display suffix back to TMX. */
+internal data class ObjectUnit(val type: String, val team: String?, val name: String) {
+    val label: String get() = if (team.isNullOrBlank()) name else "$name (t:$team)"
+    val teamId: Int get() = team?.toIntOrNull() ?: -1
+}
 
-/**
- * Unit icons reuse the official atlases so maps never need units.tsx just for previews.
- * Lookups match unit, team and subtype first, then fall back to any team of that unit.
- */
-class UnitCatalog(builtins: BuiltinTilesets) {
-    val tiles: List<UnitPreviewTile>
-    val tilesets: List<TmxTileset>
+private val oldTeamSuffix = Regex(""" \(t:(?:-?\d+|none)\)$""")
 
-    init {
-        val loaded = listOf("units.tsx", "misc.tsx").mapNotNull { builtins.loadTsx(it) }
-        tilesets = loaded
-        tiles = loaded.flatMap { tileset ->
-            tileset.tileProperties.mapNotNull { (id, properties) ->
-                val unit = properties["unit"]?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                UnitPreviewTile(tileset, id, unit, properties["team"].orEmpty(), properties["type"])
-            }
-        }
+internal fun TmxObject.resolveUnit(map: TmxMap?): ObjectUnit? {
+    val tile = gid?.let { id ->
+        map?.tilesetFor(id)?.let { it.tileProperties[rawGid(id) - it.firstGid] }
     }
-
-    private val byUnit = tiles.groupBy { it.unit.lowercase() }
-
-    fun find(unit: String, team: String?, subtype: String? = null): UnitPreviewTile? {
-        val candidates = byUnit[unit.lowercase()] ?: return null
-        return candidates.firstOrNull { it.team == team && it.subtype == subtype }
-            ?: candidates.firstOrNull { it.team == team }
-            ?: candidates.firstOrNull { subtype != null && it.subtype == subtype }
-            ?: candidates.first()
+    fun Map<String, String>.unitType() = get("customUnit")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: get("unit")?.trim()?.takeIf { it.isNotEmpty() }
+    val type = properties.unitType() ?: tile?.unitType() ?: return null
+    val team = (properties["team"] ?: tile?.get("team"))?.trim()
+    val displayName = when {
+        name.isBlank() || name.replace(oldTeamSuffix, "") == type -> type
+        else -> name
     }
-
-    fun forObject(obj: TmxObject): UnitPreviewTile? {
-        val unit = obj.properties["unit"]?.takeIf { it.isNotBlank() } ?: return null
-        return find(unit, obj.properties["team"], obj.properties["type"])
-    }
-
-    /** Unit names present in the atlases but missing from the curated list (game updates). */
-    val extraUnitNames: List<String> = tiles.map { it.unit }.distinct().filterNot { it in BUILTIN_UNIT_NAMES }
+    return ObjectUnit(type, team, displayName)
 }

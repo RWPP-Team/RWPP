@@ -16,6 +16,7 @@ import com.corrodinggames.rts.game.units.Waypoint
 import com.corrodinggames.rts.game.units.af as NativePathNode
 import com.corrodinggames.rts.game.units.land.Builder
 import com.corrodinggames.rts.gameFramework.GameEngine
+import com.corrodinggames.rts.gameFramework.ReplayEngine
 import com.corrodinggames.rts.gameFramework.network.NetworkEngine
 import com.corrodinggames.rts.gameFramework.path.FlowFieldPath
 import com.corrodinggames.rts.gameFramework.path.MapCosts

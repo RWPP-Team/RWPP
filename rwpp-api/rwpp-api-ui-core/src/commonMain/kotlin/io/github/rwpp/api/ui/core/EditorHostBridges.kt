@@ -27,8 +27,16 @@ object ExtensionFileBridge {
     @Volatile
     var openDocument: ((onSelected: (File) -> Unit) -> Unit)? = null
 
+    /** A null file means cancellation. The result is delivered even if launching or copying fails. */
+    @Volatile
+    var openDocumentResult: ((mimeTypes: Array<String>, onResult: (Result<File?>) -> Unit) -> Unit)? = null
+
     @Volatile
     var releaseImportedDocument: ((File) -> Unit)? = null
+
+    @Volatile
+    var saveDocument: ((name: String, mime: String, write: (java.io.OutputStream) -> Unit,
+                        done: (Result<Boolean>) -> Unit) -> Unit)? = null
 
     @Volatile
     var exportDocument: ((suggestedName: String, bytes: ByteArray, onResult: (Result<Unit>) -> Unit) -> Unit)? = null

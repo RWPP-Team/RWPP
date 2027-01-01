@@ -21,13 +21,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -54,12 +52,10 @@ import io.github.rwpp.graphics.aeroObservingTeam
 import io.github.rwpp.graphics.aeroSecondaryResourceTeam
 import org.koin.compose.koinInject
 import kotlin.math.PI
-import kotlin.math.pow
 import kotlin.math.sin
 
 internal val CreditsPrimaryGreen = Color(0xFF4AFF7A)
 internal val CreditsFlashWhiteGreen = Color(0xFFEAFFF2)
-internal val CreditsGlowEmerald = Color(0xFF28E864)
 internal val CreditsIncomePositive = Color(0xFF8CFFAD)
 internal val CreditsIncomeNegative = Color(0xFFFF8282)
 internal val CreditsExpenseCoral = Color(0xFFFF987A)
@@ -69,8 +65,6 @@ internal data class CreditsCarryFlashProfile(
     val durationMillis: Int,
     val peakScale: Float,
     val glowStrength: Float,
-    val shimmerPasses: Int,
-    val showStarGlints: Boolean,
 )
 
 /**
@@ -90,12 +84,29 @@ internal fun creditsCarryTier(previous: Int, current: Int): Int {
     }
 }
 
-internal fun creditsCarryFlashProfile(tier: Int): CreditsCarryFlashProfile = when (tier.coerceIn(1, 5)) {
-    1 -> CreditsCarryFlashProfile(tier = 1, durationMillis = 360, peakScale = 1.045f, glowStrength = 0.34f, shimmerPasses = 0, showStarGlints = false)
-    2 -> CreditsCarryFlashProfile(tier = 2, durationMillis = 560, peakScale = 1.095f, glowStrength = 0.56f, shimmerPasses = 1, showStarGlints = false)
-    3 -> CreditsCarryFlashProfile(tier = 3, durationMillis = 820, peakScale = 1.155f, glowStrength = 0.78f, shimmerPasses = 2, showStarGlints = false)
-    4 -> CreditsCarryFlashProfile(tier = 4, durationMillis = 1080, peakScale = 1.215f, glowStrength = 0.92f, shimmerPasses = 2, showStarGlints = true)
-    else -> CreditsCarryFlashProfile(tier = 5, durationMillis = 1360, peakScale = 1.275f, glowStrength = 1.00f, shimmerPasses = 3, showStarGlints = true)
+internal fun creditsCarryFlashProfile(tier: Int): CreditsCarryFlashProfile {
+    val level = tier.coerceIn(1, 5)
+    return CreditsCarryFlashProfile(
+        tier = level,
+        durationMillis = 320 + 80 * level,
+        peakScale = 1f + 0.005f * level,
+        glowStrength = 0.18f + 0.05f * level,
+    )
+}
+
+/** Re-arm after a quiet interval. Continuous income only highlights the first carry. */
+internal class CreditsCarryGate {
+    private var lastCarry: Long? = null
+
+    fun reset() { lastCarry = null }
+
+    fun sample(previous: Int, current: Int, nowMillis: Long): Int {
+        val tier = creditsCarryTier(previous, current)
+        if (tier == 0) return 0
+        val last = lastCarry
+        lastCarry = nowMillis
+        return if (last == null || nowMillis - last >= 1400L) tier else 0
+    }
 }
 
 internal data class CreditsDisplaySnapshot(
@@ -197,11 +208,12 @@ internal fun GameScreen.AeroGameTelemetry() {
     var lastCreditsValue by remember { mutableStateOf<Int?>(null) }
     var lastCreditsTeamId by remember { mutableIntStateOf(Int.MIN_VALUE) }
     var lastCreditsMap by remember { mutableStateOf<Any?>(null) }
+    val carryGate = remember { CreditsCarryGate() }
     var activeCarryTier by remember { mutableIntStateOf(0) }
     var carryFlashNonce by remember { mutableIntStateOf(0) }
     val carryFlashProgress = remember { Animatable(1f) }
 
-    LaunchedEffect(carryFlashNonce, creditsEnhanced) {
+    LaunchedEffect(carryFlashNonce, activeCarryTier, creditsEnhanced) {
         val tier = activeCarryTier
         if (!creditsEnhanced || carryFlashNonce <= 0 || tier <= 0) {
             carryFlashProgress.snapTo(1f)
@@ -237,6 +249,8 @@ internal fun GameScreen.AeroGameTelemetry() {
                 lastCreditsValue = null
                 lastCreditsTeamId = Int.MIN_VALUE
                 lastCreditsMap = null
+                activeCarryTier = 0
+                carryGate.reset()
             } else {
                 val seconds = engine.gameTimeMillis / 1000
                 val resource = com.corrodinggames.rts.game.units.custom.resources.CustomResource.CREDITS
@@ -258,9 +272,12 @@ internal fun GameScreen.AeroGameTelemetry() {
                 lastCreditsTeamId = team.teamId
                 lastCreditsMap = engine.map
                 lastCreditsValue = currentCredits
-                if (previousCredits != null && nextEnhanced) {
-                    val tier = creditsCarryTier(previousCredits, currentCredits)
-                    if (tier > 0 && (tier >= activeCarryTier || carryFlashProgress.value >= 0.72f)) {
+                if (previousCredits == null || !nextEnhanced || !settings.hudAnimations) {
+                    carryGate.reset()
+                    activeCarryTier = 0
+                } else {
+                    val tier = carryGate.sample(previousCredits, currentCredits, System.nanoTime() / 1_000_000L)
+                    if (tier > 0) {
                         activeCarryTier = tier
                         carryFlashNonce++
                     }
@@ -343,20 +360,9 @@ internal fun GameScreen.AeroGameTelemetry() {
             } else {
                 val progress = carryFlashProgress.value.coerceIn(0f, 1f)
                 val profile = if (activeCarryTier > 0 && progress < 1f) creditsCarryFlashProfile(activeCarryTier) else null
-                // Fast attack (0..0.12), luminous decay with harmonic pulse for higher carry tiers (万位+).
-                val rawEnvelope = if (profile != null) {
-                    val attack = (progress / 0.12f).coerceIn(0f, 1f)
-                    val decay = (1f - progress).pow(1.45f)
-                    val harmonic = if (profile.tier >= 3) {
-                        val cycles = if (profile.tier >= 5) 3.0 else 2.0
-                        0.78f + 0.22f * sin(progress * cycles * 2.0 * PI).toFloat()
-                    } else 1f
-                    (attack * decay * harmonic).coerceIn(0f, 1f)
-                } else 0f
-                val scalePop = if (profile != null) {
-                    val popCurve = sin((progress.coerceAtMost(0.65f) / 0.65f) * PI).toFloat().coerceIn(0f, 1f)
-                    1f + (profile.peakScale - 1f) * popCurve
-                } else 1f
+                // One gentle pulse behind the text. Keep the digits clear of foreground effects.
+                val rawEnvelope = sin(progress * PI).toFloat().coerceIn(0f, 1f)
+                val scalePop = 1f + ((profile?.peakScale ?: 1f) - 1f) * rawEnvelope
                 val glowIntensity = (rawEnvelope * (profile?.glowStrength ?: 0f)).coerceIn(0f, 1f)
                 val creditsText = buildCreditsAnnotatedString(
                     snapshot = snapshot,
@@ -366,9 +372,6 @@ internal fun GameScreen.AeroGameTelemetry() {
                     carryTier = profile?.tier ?: 0,
                 )
                 val borderEmerald = lerp(CreditsPrimaryGreen.copy(alpha = 0.58f), CreditsFlashWhiteGreen, glowIntensity)
-                val shadowColor = if (glowIntensity > 0.05f) {
-                    lerp(Color(0xFF041C0C), CreditsGlowEmerald, glowIntensity * 0.70f)
-                } else Color.Black
 
                 Box(
                     modifier = Modifier
@@ -399,57 +402,6 @@ internal fun GameScreen.AeroGameTelemetry() {
                             color = borderEmerald,
                             shape = creditsShape,
                         )
-                        .drawWithContent {
-                            // Subtle radiant emerald aura inside the badge.
-                            if (glowIntensity > 0.01f && profile != null) {
-                                drawRect(
-                                    brush = Brush.radialGradient(
-                                        colors = listOf(
-                                            CreditsFlashWhiteGreen.copy(alpha = 0.42f * glowIntensity),
-                                            CreditsGlowEmerald.copy(alpha = 0.26f * glowIntensity),
-                                            Color.Transparent,
-                                        ),
-                                        center = Offset(size.width * 0.5f, size.height * 0.5f),
-                                        radius = maxOf(size.width, size.height) * (0.65f + 0.12f * profile.tier),
-                                    )
-                                )
-                            }
-                            drawContent()
-                            if (glowIntensity > 0.01f && profile != null) {
-                                // Sweeping diagonal luminous emerald-white shimmer across the pill (千位+).
-                                val passes = profile.shimmerPasses
-                                if (passes > 0) {
-                                    val sweep = ((progress * passes) % 1f)
-                                    val sweepCenterX = -size.width * 0.35f + sweep * size.width * 1.7f
-                                    val bandHalf = size.width * (0.14f + 0.03f * profile.tier)
-                                    drawRect(
-                                        brush = Brush.linearGradient(
-                                            colors = listOf(
-                                                Color.Transparent,
-                                                CreditsFlashWhiteGreen.copy(alpha = 0.54f * glowIntensity),
-                                                Color.Transparent,
-                                            ),
-                                            start = Offset(sweepCenterX - bandHalf, 0f),
-                                            end = Offset(sweepCenterX + bandHalf, size.height),
-                                        )
-                                    )
-                                }
-                                // Twin star-cross corner glints for 十万位 / 百万位+ milestones.
-                                if (profile.showStarGlints) {
-                                    val starAlpha = (glowIntensity * 0.95f).coerceIn(0f, 1f)
-                                    val r = (4.dp + 1.5.dp * (profile.tier - 3)).toPx() * (0.65f + 0.35f * rawEnvelope)
-                                    val stroke = 1.4.dp.toPx()
-                                    for (center in listOf(
-                                        Offset(size.width - 7.dp.toPx(), 6.dp.toPx()),
-                                        Offset(7.dp.toPx(), size.height - 6.dp.toPx()),
-                                    )) {
-                                        drawLine(CreditsFlashWhiteGreen.copy(alpha = starAlpha), center + Offset(-r, 0f), center + Offset(r, 0f), stroke, StrokeCap.Round)
-                                        drawLine(CreditsFlashWhiteGreen.copy(alpha = starAlpha), center + Offset(0f, -r), center + Offset(0f, r), stroke, StrokeCap.Round)
-                                        drawCircle(CreditsPrimaryGreen.copy(alpha = starAlpha * 0.65f), r * 0.42f, center)
-                                    }
-                                }
-                            }
-                        }
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                 ) {
                     Text(
@@ -457,11 +409,12 @@ internal fun GameScreen.AeroGameTelemetry() {
                         textAlign = TextAlign.End,
                         style = MaterialTheme.typography.bodySmall.copy(
                             fontSize = 14.sp * creditsScale,
+                            fontFeatureSettings = "tnum",
                             letterSpacing = 0.35.sp,
                             shadow = Shadow(
-                                color = shadowColor,
+                                color = Color.Black,
                                 offset = Offset(1f, 1f),
-                                blurRadius = 3f + glowIntensity * 8f,
+                                blurRadius = 3f,
                             ),
                         ),
                     )

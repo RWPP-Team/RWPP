@@ -357,11 +357,7 @@ class RwGameAdapter(
         val collisions = CombatCollisionInterest.resolve(collisionBodies,
             if (edges.horizontal) map.pixelWidth else 0f, if (edges.vertical) map.pixelHeight else 0f)
         links.addAll(collisions)
-        val frozen = visibleByTeam.mapValues { (_, ids) ->
-            // Previous visibility never grants access to current state. Tactical peers remain
-            // admitted only while a current target/projectile relation connects them to a seed.
-            CombatInterest.expand(ids, links, valid)
-        }
+        val frozen = combatVisibility(visibleByTeam, links, valid)
         if (allowNativeHostConnections && !fullWorld) {
             val stableCollisions = combatCollisionLinks.update(tick, collisions, valid) { left, right ->
                 val leftOwner = unitById.getValue(left).team.teamId
@@ -434,6 +430,7 @@ class RwGameAdapter(
         val width = engine.map.mapWidthInTiles
         val height = engine.map.mapHeightInTiles
         require(width.toLong() * height <= 1_000_000)
+        nativeStages?.let { return ReplicaFog(team, width, height, it.captureFog(grid, width, height)) }
         val cells = ByteArray(width * height)
         for (x in 0 until width) {
             for (y in 0 until height) {

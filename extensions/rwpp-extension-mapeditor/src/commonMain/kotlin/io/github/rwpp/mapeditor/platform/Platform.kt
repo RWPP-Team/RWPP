@@ -21,8 +21,11 @@ class DecodedImageLayer(
 /** Builds an immutable bitmap from non-premultiplied ARGB pixels. */
 expect fun imageBitmapFromArgb(width: Int, height: Int, pixels: IntArray): ImageBitmap
 
-/** Decodes an arbitrary image (PNG/JPG/BMP/WebP), safely downsampling if larger than [maxDimension]. */
-expect fun decodeImageLayerBitmap(bytes: ByteArray, maxDimension: Int = 2048, transHex: String? = null): DecodedImageLayer?
+/** Image layers can be downsampled. Tilesets need exact source rectangles, so reject oversized
+ * sources before allocating their pixels when [fullSizePixelLimit] is supplied. */
+expect fun decodeImageLayerBitmap(
+    bytes: ByteArray, maxDimension: Int = 2048, transHex: String? = null, fullSizePixelLimit: Long? = null,
+): DecodedImageLayer?
 
 /** Shows the platform file chooser (AWT on desktop, SAF OpenDocument on Android); returns null if cancelled. */
 expect suspend fun chooseFileToOpen(title: String, directory: File?, extensions: List<String>): File?
@@ -44,3 +47,11 @@ expect fun isAndroidPlatform(): Boolean
 
 /** Removes platform-specific extra font padding on compact single-line controls (Android). */
 expect fun platformCompactTextStyle(base: TextStyle): TextStyle
+
+/** Only for bitmaps owned by a single synchronous preview render, never editor caches. */
+internal expect fun releasePreviewBitmap(bitmap: ImageBitmap)
+internal expect fun drawPreviewMarkers(map: io.github.rwpp.mapeditor.tmx.TmxMap, bitmap: ImageBitmap)
+
+internal expect suspend fun exportMapPreview(
+    name: String, target: File?, render: (maxEdge: Int) -> ImageBitmap,
+): Boolean

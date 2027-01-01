@@ -8,6 +8,14 @@
 package io.github.rwpp.mapeditor.platform
 
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asSkiaBitmap
+import io.github.rwpp.mapeditor.game.previewMarkers
+import io.github.rwpp.mapeditor.tmx.TmxMap
+import org.jetbrains.skia.Font
+import org.jetbrains.skia.FontMgr
+import org.jetbrains.skia.FontStyle
+import org.jetbrains.skia.Paint
+import org.jetbrains.skia.PaintMode
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.text.TextStyle
 import java.awt.FileDialog
@@ -40,12 +48,15 @@ actual fun imageBitmapFromArgb(width: Int, height: Int, pixels: IntArray): Image
     return Image.makeRaster(info, bytes, width * 4).toComposeImageBitmap()
 }
 
-actual fun decodeImageLayerBitmap(bytes: ByteArray, maxDimension: Int, transHex: String?): DecodedImageLayer? {
+actual fun decodeImageLayerBitmap(
+    bytes: ByteArray, maxDimension: Int, transHex: String?, fullSizePixelLimit: Long?,
+): DecodedImageLayer? {
     if (bytes.isEmpty()) return null
     val source = runCatching { Image.makeFromEncoded(bytes) }.getOrNull() ?: return null
     val srcW = source.width
     val srcH = source.height
     if (srcW <= 0 || srcH <= 0) return null
+    if (fullSizePixelLimit != null && (max(srcW, srcH) > maxDimension || srcW.toLong() * srcH > fullSizePixelLimit)) return null
     val key = transHex?.trim()?.removePrefix("#")?.takeIf { it.length == 6 }?.toIntOrNull(16)
     val scale = if (max(srcW, srcH) > maxDimension) maxDimension.toFloat() / max(srcW, srcH).toFloat() else 1f
     if (scale >= 1f && key == null) {
@@ -147,3 +158,52 @@ actual fun gameRootDirectory(): File = File(System.getProperty("user.dir")).abso
 actual fun isAndroidPlatform(): Boolean = false
 
 actual fun platformCompactTextStyle(base: TextStyle): TextStyle = base
+
+internal actual suspend fun exportMapPreview(
+    name: String, target: File?, render: (maxEdge: Int) -> ImageBitmap,
+): Boolean {
+    val file = checkNotNull(target)
+    val bitmap = render(2048)
+    try {
+        return withContext(Dispatchers.IO) {
+            Image.makeFromBitmap(bitmap.asSkiaBitmap()).use { image ->
+                checkNotNull(image.encodeToData(org.jetbrains.skia.EncodedImageFormat.PNG)).use { data ->
+                    check(data.size > 0) { "Preview PNG encoding failed" }
+                    file.writeBytes(data.bytes)
+                }
+            }
+            true
+        }
+    } finally {
+        releasePreviewBitmap(bitmap)
+    }
+}
+
+internal actual fun releasePreviewBitmap(bitmap: ImageBitmap) = bitmap.asSkiaBitmap().close()
+
+internal actual fun drawPreviewMarkers(map: TmxMap, bitmap: ImageBitmap) {
+    SkiaCanvas(bitmap.asSkiaBitmap()).use { canvas ->
+        val typeface = FontMgr.default.matchFamilyStyle(null, FontStyle.BOLD)
+        typeface.use {
+            Font(typeface, 12f).use { font ->
+                Paint().use { paint ->
+                    paint.isAntiAlias = true
+                    map.previewMarkers(bitmap.width, bitmap.height) { label, x, y, radius, color ->
+                        paint.mode = PaintMode.FILL
+                        paint.color = if (label == "$") 0xed142614.toInt() else 0xbb000000.toInt()
+                        canvas.drawCircle(x, y, radius, paint)
+                        paint.color = color
+                        paint.mode = PaintMode.STROKE
+                        paint.strokeWidth = max(1f, radius * .08f)
+                        canvas.drawCircle(x, y, radius, paint)
+                        paint.mode = PaintMode.FILL
+                        font.size = (radius * 1.32f).toInt().coerceAtLeast(1).toFloat()
+                        val bounds = font.measureText(label)
+                        canvas.drawString(label, x - (bounds.left + bounds.right) / 2,
+                            y - (bounds.top + bounds.bottom) / 2, font, paint)
+                    }
+                }
+            }
+        }
+    }
+}

@@ -357,6 +357,14 @@ internal object AndroidExtensionPageHost {
         }.getOrDefault(false)
     }
 
+    fun foregroundPage(): Activity? = synchronized(lock) {
+        // An editor dialog can own window focus while the Activity remains resumed.
+        hosts.entries.firstOrNull { (activity, page) ->
+            !activity.isFinishing && !activity.isDestroyed &&
+                page.owners.lifecycle.currentState == Lifecycle.State.RESUMED
+        }?.key
+    }
+
     fun hasActivePage(): Boolean = synchronized(lock) {
         hosts.keys.any { !it.isFinishing && !it.isDestroyed }
     }

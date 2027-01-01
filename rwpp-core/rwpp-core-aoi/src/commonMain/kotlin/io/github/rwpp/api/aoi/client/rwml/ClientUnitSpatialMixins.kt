@@ -12,6 +12,7 @@ package io.github.rwpp.api.aoi.client.rwml
 import com.corrodinggames.rts.game.RWGameEngine
 import com.corrodinggames.rts.game.units.search.UnitGeoIndex
 import com.corrodinggames.rts.gameFramework.GameEngine
+import io.github.rwpp.api.game.impl.RwppRoomProtocol
 import io.github.rwpp.api.aoi.rwml.ServerBirthOrder
 import io.github.rwpp.api.aoi.rwml.ServerCollisionCadence
 import io.github.rwpp.api.aoi.rwml.ServerUnitSpatialOrder
@@ -27,10 +28,20 @@ object ClientCollisionOrderMixin {
     @AsmInject(
         method = "updateAllCollisions(F)V",
         target = InjectionPoint.HEAD,
+        cancellable = true,
         require = 1,
         allow = 1,
     )
     fun sortCollisionUnits(callback: CallbackInfo, delta: Float) {
+        val options = RwppRoomProtocol.movementOptions
+        if (RoomCollisionBatch.enabled(options)) {
+            val engine = GameEngine.getInstance() as? RWGameEngine ?: return
+            if (ServerBirthOrder.recording) ServerUnitSpatialOrder.prepare(engine)
+            else if (SessionMode.aoi) ClientUnitSpatialOrder.prepare(engine)
+            RoomCollisionBatch.update(GameUnit.unitList, delta, engine.simulationTick)
+            callback.cancel()
+            return
+        }
         if (!SessionMode.aoi && !ServerBirthOrder.recording) return
         val engine = GameEngine.getInstance() as? RWGameEngine ?: return
         if (ServerBirthOrder.recording) {
