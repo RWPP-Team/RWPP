@@ -215,7 +215,10 @@ internal object DesktopComposeRuntime {
         // The HUD frame pacer can skip a Compose frame, so this state must not be gated by it.
         val engine = GameEngine.getInstance()
         val nativeWorld = engine?.let {
-            nativeMapOwnsSurface(it.gameLoopActive, it.map?.mapLoaded == true, it.currentMapPath)
+            nativeMapOwnsSurface(
+                it.gameLoopActive, it.map?.mapLoaded == true, it.currentMapPath,
+                networkGameStarted = it.networkEngine?.let { net -> net.networked && net.gameStarted } == true,
+            )
         } ?: false
         val wallpaperChanged = UI.nativeWorldOwnsSurface != nativeWorld
         if (wallpaperChanged) UI.nativeWorldOwnsSurface = nativeWorld

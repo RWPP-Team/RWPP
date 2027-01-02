@@ -10,6 +10,8 @@ import io.github.rwpp.graphics.HudIconKey
 import io.github.rwpp.graphics.HudIconRequest
 import io.github.rwpp.graphics.releaseNativeHudTarget
 import io.github.rwpp.graphics.withNativeHudCanvas
+import io.github.rwpp.graphics.WorldTextureFrame
+import io.github.rwpp.mixin.graphics.WorldMapTextureFilterMixin
 import org.junit.Assume
 import org.lwjgl.opengl.ContextAttribs
 import org.lwjgl.opengl.Pbuffer
@@ -68,6 +70,24 @@ class NativeHudImagesGlTest {
             image.readPixels(pixels)
             assertEquals(0xffe04020.toInt(), pixels[20 * 96 + 48], "top must remain red after GPU readback")
             assertEquals(0xff2040e0.toInt(), pixels[76 * 96 + 48], "bottom must remain blue after GPU readback")
+            // Compare the native renderer and RWPP redirect using the same two-colour atlas.
+            val tile = texture
+            val paint = com.corrodinggames.rts.gameFramework.render.UniquePaint().apply { setFilterBitmap(false) }
+            val src = Rect(0, 0, 4, 2)
+            val dst = android.graphics.RectF(0f, 0f, 96f, 96f)
+            fun tilePixels(redirect: Boolean): IntArray = synchronized(engine.renderLock) {
+                val result = withNativeHudCanvas { canvas ->
+                    if (redirect) {
+                        WorldTextureFrame.draw(WorldTextureFrame.useSmoothing(requested = true, multiplayer = true)) {
+                            WorldMapTextureFilterMixin.drawMapTile(canvas, tile, src, dst, paint)
+                        }
+                    } else canvas.drawImage(tile, src, dst, paint)
+                }
+                IntArray(96 * 96).also { result.readPixels(it) }
+            }
+            val vanilla = tilePixels(false)
+            assertEquals(0xffe04020.toInt(), vanilla[48 * 96 + 48])
+            assertContentEquals(vanilla, tilePixels(true), "Multiplayer tile edges must match native sampling")
             assertSame(renderer, engine.graphics)
             val key = HudIconKey(JavaBitmap::class.java, "native-readback", 0, 1, 0, 0, 0,
                 texture.id, texture.version, 0, 0, 4, 4, -1, 0, 0, 0, 0, 0, 0)

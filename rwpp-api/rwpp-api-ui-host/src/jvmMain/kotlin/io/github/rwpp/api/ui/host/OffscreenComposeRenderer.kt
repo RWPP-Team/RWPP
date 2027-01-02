@@ -349,7 +349,7 @@ class OffscreenComposeRenderer(
             GL13.glActiveTexture(GL13.GL_TEXTURE0)
             GL11.glDisable(GL11.GL_SCISSOR_TEST)
             GL11.glColorMask(true, true, true, true)
-            GL11.glDisable(32928) // GL_FRAMEBUFFER_SRGB
+            GL11.glDisable(GL30.GL_FRAMEBUFFER_SRGB)
 
             // Layout and native icon rendering can touch this context between Skia draws. Invalidate
             // Skia's binding cache immediately before it resumes ownership, including the first draw.
@@ -389,11 +389,7 @@ class OffscreenComposeRenderer(
         GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER, 0)
         GL15.glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, 0)
 
-        GL11.glPushAttrib(
-            GL11.GL_ENABLE_BIT or GL11.GL_COLOR_BUFFER_BIT or GL11.GL_SCISSOR_BIT or
-                GL11.GL_TEXTURE_BIT or GL11.GL_VIEWPORT_BIT or GL11.GL_CURRENT_BIT or GL11.GL_POLYGON_BIT
-        )
-        GL11.glDisable(32928) // GL_FRAMEBUFFER_SRGB
+        val srgb = beginWindowOverlay()
         GL11.glDisable(GL13.GL_MULTISAMPLE)
         GL11.glDisable(GL11.GL_SCISSOR_TEST)
         GL11.glDisable(GL11.GL_STENCIL_TEST)
@@ -410,7 +406,6 @@ class OffscreenComposeRenderer(
         GL11.glPolygonMode(GL11.GL_FRONT_AND_BACK, GL11.GL_FILL)
 
         GL11.glViewport(0, 0, physWinW, physWinH)
-        GL13.glActiveTexture(GL13.GL_TEXTURE0)
         if (hasOpenGL33) GL33.glBindSampler(0, 0)
         GL11.glTexEnvi(GL11.GL_TEXTURE_ENV, GL11.GL_TEXTURE_ENV_MODE, GL11.GL_MODULATE)
         GL11.glEnable(GL11.GL_TEXTURE_2D)
@@ -448,7 +443,7 @@ class OffscreenComposeRenderer(
         GL11.glMatrixMode(GL11.GL_TEXTURE)
         GL11.glPopMatrix()
         GL11.glMatrixMode(GL11.GL_MODELVIEW)
-        GL11.glPopAttrib()
+        endWindowOverlay(srgb)
     }
 
     private fun resetGLStateToFixedFunction() {
@@ -462,7 +457,7 @@ class OffscreenComposeRenderer(
         GL11.glPixelStorei(GL11.GL_UNPACK_SKIP_ROWS, 0)
         GL11.glPixelStorei(GL11.GL_UNPACK_ALIGNMENT, 4)
 
-        GL11.glDisable(32928) // GL_FRAMEBUFFER_SRGB
+        GL11.glDisable(GL30.GL_FRAMEBUFFER_SRGB)
         GL11.glDisable(GL13.GL_MULTISAMPLE)
         GL11.glDisable(GL11.GL_SCISSOR_TEST)
         GL11.glDisable(GL11.GL_STENCIL_TEST)

@@ -32,6 +32,14 @@ import kotlin.test.assertTrue
 
 class WorldGraphicsEnhancementsTest {
     @Test
+    fun multiplayerKeepsVanillaSamplingWithoutChangingSinglePlayerPreference() {
+        assertFalse(WorldTextureFrame.useSmoothing(requested = true, multiplayer = true))
+        assertFalse(WorldTextureFrame.useSmoothing(requested = false, multiplayer = true))
+        assertTrue(WorldTextureFrame.useSmoothing(requested = true, multiplayer = false))
+        assertFalse(WorldTextureFrame.useSmoothing(requested = false, multiplayer = false))
+    }
+
+    @Test
     fun nativeWorldQualityFlagsAreScopedAndRestoredWhenDrawingFails() {
         var flags = WorldRenderFlagState(
             extraShadows = false,
@@ -136,6 +144,12 @@ class WorldGraphicsEnhancementsTest {
 
     @Test
     fun coreClientWorldAndCanvasMixinsTransformCleanlyWithoutSelfTargetDescriptors() {
+        assertHook(
+            "com/corrodinggames/rts/java/JavaBitmap",
+            io.github.rwpp.mixin.graphics.NativeTextureReadbackMixin::class.java,
+            "recreateImageDataFromTexture",
+            "readSource",
+        )
         assertHook(
             "com/corrodinggames/rts/game/RWGameEngine",
             WorldGraphicsDrawMixin::class.java,

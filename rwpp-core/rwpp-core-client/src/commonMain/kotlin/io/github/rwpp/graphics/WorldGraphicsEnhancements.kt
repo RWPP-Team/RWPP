@@ -30,7 +30,12 @@ import io.github.rwpp.logic.GameVisualSettings
 
 internal expect fun clipNativeConnectedWorld(graphics: GraphicsEngine, bounds: RectF)
 
+internal fun GameEngine.isMultiplayerWorld(): Boolean =
+    networkEngine?.let { it.networked && !it.singlePlayerServer } == true
+
 internal object WorldTextureFrame {
+    fun useSmoothing(requested: Boolean, multiplayer: Boolean): Boolean = requested && !multiplayer
+
     private val filtered = ThreadLocal.withInitial { false }
     fun isFiltered(): Boolean = filtered.get() == true
     fun <T> draw(smooth: Boolean, block: () -> T): T {
@@ -165,8 +170,9 @@ internal object WorldGraphicsEnhancements {
         val currentSettings = settings()
         val hook = WorldGraphicsBridge.renderHook
         val enhanced = hook?.isEnhancedWorldRenderingEnabled() == true
-        withNativeWorldQuality(gameEngine, enhanced, currentSettings.smoothGameTextures) {
-            WorldTextureFrame.draw(currentSettings.smoothGameTextures) {
+        val smooth = WorldTextureFrame.useSmoothing(currentSettings.smoothGameTextures, gameEngine.isMultiplayerWorld())
+        withNativeWorldQuality(gameEngine, enhanced, smooth) {
+            WorldTextureFrame.draw(smooth) {
                 if (hook != null) {
                     hook.drawWorld(gameEngine, canvas, frameDelta) {
                         invokeNativeWorld(engine, canvas, frameDelta)
@@ -197,7 +203,9 @@ internal object WorldGraphicsEnhancements {
         destination: RectF,
         paint: Paint,
     ) {
-        if (!settings().smoothGameTextures || WorldTextureFrame.isFiltered() &&
+        // MapLayer selects its own UniquePaint for ground, overlay and zoom level.
+        // Never override it during multiplayer or while building tiles outside a world draw.
+        if (!WorldTextureFrame.isFiltered() ||
             graphics.currentCanvas is com.corrodinggames.rts.gameFramework.render.CanvasDirect
         ) {
             graphics.drawImage(texture, source, destination, paint)

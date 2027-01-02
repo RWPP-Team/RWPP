@@ -1,6 +1,7 @@
 package io.github.rwpp.game
 
 import com.corrodinggames.rts.java.JavaCanvas
+import io.github.rwpp.mixin.graphics.withSlickTextureReadback
 import org.junit.Assume
 import org.lwjgl.opengl.*
 import java.awt.image.BufferedImage
@@ -53,6 +54,29 @@ class NativeModReloadGraphicsTest {
                 assertEquals(255, channel(2, 2, 3))
                 assertEquals(0xe0, channel(2, 2, 0))
                 assertEquals(128, channel(1, 2, 3), "Partially transparent pixels survive native upload")
+                // A raw GL bind (e.g. an overlay) does not update Slick's lastBind.
+                val foreign = GL11.glGenTextures()
+                try {
+                    withSlickTextureUploadState {
+                        texture.bind()
+                        GL11.glBindTexture(GL11.GL_TEXTURE_2D, foreign)
+                        GL11.glTexImage2D(GL11.GL_TEXTURE_2D, 0, GL11.GL_RGBA8,
+                            texture.textureWidth, texture.textureHeight, 0, GL11.GL_RGBA,
+                            GL11.GL_UNSIGNED_BYTE, org.lwjgl.BufferUtils.createByteBuffer(pixels.size))
+                    }
+                    assertEquals(0, texture.textureData[2 * stride + 2 * 4 + 3].toInt(), "Stale binding reproduces lost alpha")
+                    GL11.glPixelStorei(GL11.GL_PACK_ROW_LENGTH, 16)
+                    GL13.glActiveTexture(GL13.GL_TEXTURE1)
+                    withSlickTextureReadback { bitmap.recreateImageDataFromTexture() }
+                    assertEquals(0xffe02a70.toInt(), bitmap.getPixel(2, 2))
+                    assertEquals(0x803180e0.toInt(), bitmap.getPixel(1, 2))
+                    assertEquals(GL13.GL_TEXTURE1, GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE))
+                    assertEquals(16, GL11.glGetInteger(GL11.GL_PACK_ROW_LENGTH))
+                } finally {
+                    GL13.glActiveTexture(GL13.GL_TEXTURE0)
+                    GL11.glPixelStorei(GL11.GL_PACK_ROW_LENGTH, 0)
+                    GL11.glDeleteTextures(foreign)
+                }
             } finally {
                 bitmap.disposeBitmap()
             }
