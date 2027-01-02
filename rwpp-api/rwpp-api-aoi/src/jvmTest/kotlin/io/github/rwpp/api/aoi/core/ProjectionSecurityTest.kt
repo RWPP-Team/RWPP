@@ -161,6 +161,32 @@ class ProjectionSecurityTest {
         }
     }
 
+    @Test
+    fun `native corrections use admitted handles and never follow enemies into fog`() {
+        val session = ProjectionSession(1, policy = ReplicationPolicy(60, 10), localSimulation = true)
+        session.nativeCorrections = true
+        val initial = project(session, world(0, listOf(own, seen, secret), setOf(seen.id)))
+        val enemy = initial.upserts.single { it.ownerTeam == 2 }
+        val samples = (1L..12L).flatMap { tick ->
+            val entities = listOf(own, seen.copy(x = 35f, hitPoints = 50f), secret.copy(x = tick.toFloat()))
+            val frame = project(session, world(tick, entities, setOf(seen.id)))
+            assertTrue(frame.upserts.isEmpty())
+            WireCodec.encodeProjection(frame).flatMap { WireCodec.decodeProjection(it).deltas }
+        }
+        val delta = samples.single()
+        assertEquals(enemy.handle, delta.handle)
+        assertEquals(UnitDelta.POSITION or UnitDelta.HEALTH, delta.mask)
+        assertEquals(35f, delta.value.x)
+        assertEquals(50f, delta.value.hitPoints)
+        val hidden = project(session, world(13, listOf(own, seen, secret), emptySet()))
+        assertEquals(listOf(enemy.handle), hidden.forgotten)
+        assertTrue(hidden.deltas.isEmpty())
+        assertNull(session.resolve(enemy.handle))
+        for (tick in 14L..22L) {
+            assertTrue(project(session, world(tick, listOf(own, seen.copy(x = 999f)), emptySet())).deltas.isEmpty())
+        }
+    }
+
     private fun unit(id: Long, owner: Int, type: String, x: Float, y: Float) =
         EntityState(id, owner, type, x, y, 100f, 0f)
 

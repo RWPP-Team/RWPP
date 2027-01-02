@@ -51,7 +51,7 @@ internal object ProtectedNativeRuntime {
     private const val VISION_TEST_MARKER = 0x7e
     private const val INPUT_QUEUE_CAPACITY = 1024
     const val REPLICATION_TICK_HZ = 60
-    private const val REPLICATION_UPDATE_HZ = 15
+    private const val REPLICATION_UPDATE_HZ = 20
     private const val REPLICATION_BUDGET = 128 * 1024
     private const val NATIVE_ROOM_PROTOCOL_VERSION = 11
     private const val FILTERED_SYNC = 1
@@ -80,6 +80,9 @@ internal object ProtectedNativeRuntime {
     private var nativeProjection: NativeProjection? = null
     private var replicaView = ReplicaView()
     private var projectionSnapshot = emptyMap<Int, ReplicaUnit>()
+    private val corrections = ArrayList<UnitDelta>()
+    private var correctionTick = -1L
+    private var membershipChanged = false
     private var groupAssembler = GroupTickAssembler()
     private var nativeAssembler = NativeStateAssembler(100_000)
     private var groupCheckpoint: NativeStateFrame? = null
@@ -123,6 +126,9 @@ internal object ProtectedNativeRuntime {
         factory: com.corrodinggames.rts.game.units.buildings.Factory,
         item: com.corrodinggames.rts.game.units.buildings.BuildQueueItem,
     ): Float? = if (SessionMode.nativeGuest) nativeProjection?.productionProgress(factory, item) else null
+
+    fun retainConfirmedUnit(unit: com.corrodinggames.rts.game.units.Unit): Boolean =
+        nativeProjection?.retainConfirmedUnit(unit) == true
 
     fun constructionProgress(unit: com.corrodinggames.rts.game.units.Unit): Float? =
         if (SessionMode.nativeGuest) nativeProjection?.constructionProgress(unit) else null
@@ -804,7 +810,9 @@ internal object ProtectedNativeRuntime {
                     log.debug("Could not request AOI projection recovery yet", failure)
                 }
             }
-            val deadline = System.nanoTime() + 4_000_000L
+            // Give a backlogged guest a bounded catch-up window without skipping any group ticks.
+            val budgetMillis = 4L + (guestInbound.size / 16).coerceAtMost(8)
+            val deadline = System.nanoTime() + budgetMillis * 1_000_000L
             for (index in 0 until 256) {
                 val payload = guestInbound.poll() ?: break
                 acceptGuestPayload(payload)
@@ -907,10 +915,22 @@ internal object ProtectedNativeRuntime {
                 groupResyncRequests.clear()
                 replicaView = ReplicaView()
                 projectionSnapshot = emptyMap()
+                corrections.clear()
+                membershipChanged = true
             }
-            is ServerMessage.Projection -> if (replicaView.accept(message.part)) {
-                projectionSnapshot = replicaView.entities
-                if (groupReset && message.part.full) fullProjectionAfterReset = true
+            is ServerMessage.Projection -> {
+                val part = message.part
+                if (part.index == 0) {
+                    check(corrections.isEmpty())
+                    correctionTick = part.tick
+                }
+                check(correctionTick == part.tick)
+                if (part.full || part.upserts.isNotEmpty() || part.forgotten.isNotEmpty()) membershipChanged = true
+                part.deltas.filterTo(corrections) { it.mask and (UnitDelta.POSITION or UnitDelta.HEALTH) != 0 }
+                if (replicaView.accept(part)) {
+                    projectionSnapshot = replicaView.entities
+                    if (groupReset && part.full) fullProjectionAfterReset = true
+                }
             }
             is ServerMessage.Native -> nativeAssembler.accept(message.part)?.let { groupCheckpoint = it }
             is ServerMessage.Group -> groupAssembler.accept(message.part)?.let(::commitGroup)
@@ -946,9 +966,13 @@ internal object ProtectedNativeRuntime {
             fog = localFog,
         )
         check(!groupReset || fullProjectionAfterReset)
-        requireNotNull(nativeProjection).commit(GroupDelivery(
+        check(corrections.isEmpty() || correctionTick == frame.tick && replicaView.tick == frame.tick)
+        val delivery = GroupDelivery(
             frame, currentView, groupCheckpoint, game.playerTeam.teamId, groupReset, fullProjectionAfterReset,
-        ))
+        )
+        requireNotNull(nativeProjection).commitNative(delivery, corrections, membershipChanged)
+        corrections.clear()
+        membershipChanged = false
         game.networkEngine.nextBlockingFrame = game.simulationTick
         snapshot = currentView
         nextResyncRequest = 0L
@@ -1019,6 +1043,8 @@ internal object ProtectedNativeRuntime {
         nativeProjection = null
         replicaView = ReplicaView()
         projectionSnapshot = emptyMap()
+        corrections.clear()
+        membershipChanged = false
         groupAssembler.reset()
         nativeAssembler = NativeStateAssembler(100_000)
         groupCheckpoint = null

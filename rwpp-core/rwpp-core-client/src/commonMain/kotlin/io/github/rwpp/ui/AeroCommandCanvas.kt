@@ -46,6 +46,8 @@ import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.findRootCoordinates
+import io.github.rwpp.game.camera.CameraConsole
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -1934,7 +1936,13 @@ internal fun GameScreen.AeroCommandConsole() {
             model.value = CommandFrame(title, health, shield, selection.size, nextButtons, cachedFrameInfo[0])
         }
     }
-    Column(Modifier.fillMaxSize().padding(6.dp)) {
+    DisposableEffect(Unit) {
+        onDispose { CameraConsole.clear() }
+    }
+    Column(Modifier.fillMaxSize().onGloballyPositioned { coordinates ->
+        val bounds = coordinates.boundsInRoot()
+        CameraConsole.update(bounds.left, bounds.right, coordinates.findRootCoordinates().size.width.toFloat())
+    }.padding(6.dp)) {
         // Leave room for the divider, the command grid inset and one row of actions on tall maps.
         AeroMinimap(
             reservedControlsHeight = 74.dp,

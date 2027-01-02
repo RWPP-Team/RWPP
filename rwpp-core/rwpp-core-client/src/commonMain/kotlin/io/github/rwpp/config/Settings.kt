@@ -17,6 +17,9 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.Transient
 import org.koin.core.annotation.Single
+import kotlin.math.roundToInt
+
+internal const val UNLIMITED_CAMERA_TILES = 41
 
 @Serializable
 enum class UnitMapColorMode { PLAYER, TEAM, RELATION }
@@ -155,8 +158,11 @@ data class Settings(
     var changeGameTheme: Boolean = false,
     var showUnitTargetLine: Boolean = false,
     @Volatile var mouseMoveView: Boolean = false,
-    var allowCameraOverscroll: Boolean = false,
-    var cameraOverscrollPixels: Float = 160f,
+    @Volatile var allowCameraOverscroll: Boolean = false,
+    // Legacy preference at 1x on a standard map. Only used when decoding pre-tile settings.
+    private var cameraOverscrollPixels: Float = 160f,
+    @Volatile var cameraOverscrollTiles: Int =
+        cameraOverscrollPixels.takeIf { it.isFinite() }?.let { (it.coerceIn(0f, 800f) / 20f).roundToInt() } ?: 8,
     /** Local command assistance; all resulting orders still use the native multiplayer protocol. */
     var singleUnitMoveAssist: Boolean = false,
     var singleUnitMoveDebug: Boolean = false,

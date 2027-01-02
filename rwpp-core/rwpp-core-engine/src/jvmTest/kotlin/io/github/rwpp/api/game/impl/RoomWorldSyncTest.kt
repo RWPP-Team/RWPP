@@ -13,6 +13,77 @@ class RoomWorldSyncTest {
         return message.copy(digest = digest)
     }
 
+    @Test fun optionalWorldDetailsStayWithinExistingCarrierAndRejectInvalidData() {
+        val unit = UnitSample(19, 31, 4f, 20f, 94f, 0f, 14, 1)
+        val index = WorldIndex().apply { add(unit.id, unit.hashCode(), 60) }
+        for (detail in listOf(unit, CreditSample(1, 425.75), index)) {
+            val message = WorldCheck(60, -3L, detail = detail)
+            val data = WorldCheckCodec.encode(message)
+            assertTrue(data.size <= 52)
+            val decoded = WorldCheckCodec.decode(data)
+            if (detail is WorldIndex) assertContentEquals(index.bins, (decoded.detail as WorldIndex).bins)
+            else assertEquals(message, decoded)
+            assertFails { WorldCheckCodec.decode(data.dropLast(1).toByteArray()) }
+            assertFails { WorldCheckCodec.decode(WorldCheckCodec.encode(message.copy(ticket = 3))) }
+        }
+        assertFails { unit.copy(x = Float.NaN) }
+        assertFails { CreditSample(0, Double.POSITIVE_INFINITY) }
+    }
+
+    @Test fun guestCannotSupplyAuthoritativeValuesAndIndexIsBoundToOneComparison() {
+        fun issue(tick: Int): WorldCheck {
+            val check = WorldCheck(tick, -tick.toLong(), base)
+            peer.sent(check)
+            return check.copy(digest = base.copy(units = 88))
+        }
+        val first = issue(60)
+        assertEquals(0, peer.compare(first))
+        val next = issue(120)
+        peer.receiveIndex(next.copy(digest = null, detail = CreditSample(1, 1000.0)))
+        peer.receiveIndex(next.copy(ticket = -55, digest = null, detail = WorldIndex()))
+        assertNull(peer.takeIndex(next, 124, 100))
+        peer.receiveIndex(next.copy(digest = null, detail = WorldIndex()))
+        assertEquals(1, peer.compare(next))
+        assertNotNull(peer.takeIndex(next, 124, 100))
+        assertNull(peer.takeIndex(next, 125, 110))
+        val early = issue(180)
+        peer.receiveIndex(early.copy(digest = null, detail = WorldIndex()))
+        peer.compare(early)
+        assertNull(peer.takeIndex(early, 185, 200_000_000))
+        val late = issue(240)
+        peer.receiveIndex(late.copy(digest = null, detail = WorldIndex()))
+        peer.compare(late)
+        assertNull(peer.takeIndex(late, 301, 2_000_000_000))
+    }
+
+    @Test fun delayedCorrectionsPreserveInterveningProgressAndCapEachBatch() {
+        assertEquals(15f, corrected(25f, 20f, 10f))
+        assertEquals(78f, corrected(73f, 85f, 90f))
+        assertEquals(87f, corrected(87f, 80f, 80f))
+        val samples = WorldSamples(60)
+        repeat(40) { samples.capture(it, 80.0 + it) }
+        assertTrue(samples.changes(samples.index, 8, 0).isEmpty())
+        val other = WorldIndex(samples.index.bins.map { (it + 1).toByte() }.toByteArray())
+        assertEquals(MAX_PATCHES, samples.changes(other, 8, 0).size)
+        assertTrue(samples.changes(other, 2, 0).isEmpty())
+    }
+
+    @Test fun nativeChecksRequireNewerEvidenceAndCannotBlockReconnectIndefinitely() {
+        val diff = base.copy(motion = 89)
+        peer.compare(send(300, diff))
+        peer.compare(send(360, diff))
+        assertTrue(peer.awaitingPatch(301, 365))
+        assertFalse(peer.awaitingPatch(301, 780))
+        peer.patched(360)
+        assertFalse(peer.repaired(301))
+        peer.compare(send(420))
+        assertTrue(peer.repaired(301))
+        assertFalse(peer.repaired(100))
+        assertFalse(peer.repaired(602))
+        peer.reset()
+        assertFalse(peer.repaired(301))
+    }
+
     @Test fun onlyNetworkedExclusiveLockstep() {
         assertFalse(RoomWorldSync.enabled(RwppRoomOptions()))
         assertFalse(RoomWorldSync.enabled(RwppRoomOptions(true, localOnly = true)))

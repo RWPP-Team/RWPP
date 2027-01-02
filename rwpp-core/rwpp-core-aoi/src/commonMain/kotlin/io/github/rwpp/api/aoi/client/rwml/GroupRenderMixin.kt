@@ -32,7 +32,7 @@ object GroupRenderMixin {
     )
     fun drawWithCorrections(receiver: Any, canvas: CanvasLike?, delta: Float) {
         val engine = receiver as RWGameEngine
-        if (SessionMode.aoi) {
+        if (SessionMode.aoi || RenderCorrections.hasOffsets()) {
             RenderCorrections.render(engine, canvas, delta)
         } else {
             engine.drawAll(canvas, delta)

@@ -456,7 +456,7 @@ class GameRoomImpl : GameRoom, ModeCapableRoom {
     }
 
     private fun validateVisibilityRules() {
-        check(!network.modsEnabled || (engine.modManager.enabledMods.isEmpty() && !ProtectedSessionBridge.current.hasMods(network))) {
+        check(engine.modManager.enabledMods.isEmpty() && !ProtectedSessionBridge.current.hasMods(network)) {
             AoiText.text("veil.nativeRoom.visibilityVanillaOnly")
         }
         check(gameModes.activeModes.all { it.supportsVisibilityFiltering() }) {

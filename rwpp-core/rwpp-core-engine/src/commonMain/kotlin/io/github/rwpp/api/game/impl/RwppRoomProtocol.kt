@@ -26,11 +26,14 @@ import io.github.rwpp.api.game.mode.RoomGameMode
 import io.github.rwpp.api.game.mode.gameModes
 import io.github.rwpp.api.game.mode.validGameModeId
 import io.github.rwpp.api.net.*
-import java.util.WeakHashMap
+import io.github.rwpp.api.net.impl.NativeCommandPayload
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.WeakHashMap
 
 object RwppRoomProtocol {
     /** Same session boundary as NativeMapEdges. Read directly on the simulation thread. */
@@ -53,6 +56,7 @@ object RwppRoomProtocol {
         NativeRoomInputModeration.install(owner)
         val net = appKoin.get<Net>()
         RoomWorldSync.install(owner, net)
+        ModWorldSync.install(owner, net)
         net.payloadRegistry.register(owner, optionsKey) { connection, options ->
             val network = GameEngine.getInstance()?.networkEngine ?: return@register
             if (!network.isServer && connection === network.clientConnection) room()?.setSessionRwppOptions(options)
@@ -76,20 +80,35 @@ object RwppRoomProtocol {
     }
 
     private fun requiredRoutes() = appKoin.get<Net>().payloadRegistry.registrationCapabilities(
-        ProtectedSessionBridge.current.admissionKeys + optionsKey + RoomWorldSync.key
+        buildList {
+            addAll(ProtectedSessionBridge.current.admissionKeys)
+            add(optionsKey)
+            add(RoomWorldSync.key)
+            if (!movementOptions.aoiEnabled) add(ModWorldSync.key)
+        }
     )
 
     fun beforeNativeSend(network: NetworkEngine, packet: Packet) {
         if (network.isServer || packet.type != 110) return
         val version = clientVersion() ?: return
         val body = packet.data ?: return
-        packet.data = RwppRoomHello.append(body, version, requiredRoutes() ?: byteArrayOf())
+        val routes = requiredRoutes() ?: byteArrayOf()
+        packet.data = if (isRcnRoomQuery(network.queryString) || NativeCommandPayload.isRcn(network)) {
+            RwppRoomHello.encodeRelay(body, version, routes)
+        } else {
+            RwppRoomHello.append(body, version, routes)
+        }
     }
 
     fun onNativePacketStarting(network: NetworkEngine, packet: Packet) {
-        if (!network.isServer || packet.type != 110 || room()?.rwppOptions?.value?.exclusive != true) return
+        if (!network.isServer || packet.type != 110) return
         val connection = packet.connection ?: return
-        val hello = packet.data?.let(RwppRoomHello::parse)
+        val body = packet.data ?: return
+        val relay = connection.parent != null && NativeCommandPayload.isRcn(network)
+        val registration = if (relay) RwppRoomHello.decodeRelay(body) else null
+        if (registration != null) packet.data = registration.first
+        if (room()?.rwppOptions?.value?.exclusive != true) return
+        val hello = if (relay) registration?.second else RwppRoomHello.parse(body)
         synchronized(registrations) {
             if (hello == null) registrations.remove(connection) else registrations[connection] = hello
         }
@@ -260,7 +279,6 @@ internal object RoomGameModesCodec : PayloadCodec<List<RoomGameMode>> {
             mode.displayName.none(Char::isISOControl))
     }
 }
-
 internal object RwppRoomOptionsCodec : PayloadCodec<RwppRoomOptions> {
     const val MAX_BYTES = 4_500_000
 
@@ -331,13 +349,13 @@ internal object RwppRoomOptionsCodec : PayloadCodec<RwppRoomOptions> {
     }
 }
 
-/** Bounded suffix on packet 110. Release versions and wire schemas are independent. */
+/** Native registration (110). Release versions and wire schemas are independent. */
 internal class RwppRoomHello private constructor(
     val version: String,
     private val protocol: Int,
-    private val routes: ByteArray,
+    private val routeDigest: ByteArray,
 ) {
-    fun supports(expected: ByteArray) = protocol == VERSION && routes.contentEquals(expected)
+    fun supports(expected: ByteArray) = protocol == VERSION && routeDigest.contentEquals(digest(expected))
 
     companion object {
         const val VERSION = 9
@@ -345,6 +363,67 @@ internal class RwppRoomHello private constructor(
         private val magic = byteArrayOf(0x52, 0x57, 0x50, 0x50, 0x4a, 0x4e, 0x0d, 0x0a)
         private val release = Regex("[A-Za-z0-9][A-Za-z0-9._+~-]{0,95}")
         fun validVersion(value: String) = release.matches(value)
+
+        private fun digest(routes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(routes)
+
+        // RCN rebuilds 110 from its native fields. Restore gameTitle (Connection.packageName)
+        // before native dispatch so other join hooks see the original package name.
+        private const val MARKER = ";RWPP/"
+        private val relaySuffix = Regex("([0-9]{1,3})/(${release.pattern})/([0-9a-f]{64})")
+
+        fun encodeRelay(body: ByteArray, version: String, routes: ByteArray): ByteArray {
+            if (!validVersion(version)) return body
+            val field = titleField(body) ?: return body
+            if (MARKER in field.title) return body
+            val suffix = "$MARKER$VERSION/$version/${digest(routes).toHexString()}"
+            if (body.size + suffix.length > MAX_REGISTRATION_BYTES) return body
+            return field.replace(body, field.title + suffix)
+        }
+
+        fun decodeRelay(body: ByteArray): Pair<ByteArray, RwppRoomHello>? {
+            val field = titleField(body) ?: return null
+            val start = field.title.indexOf(MARKER)
+            if (start < 0) return null
+            val suffix = relaySuffix.matchEntire(field.title.substring(start + MARKER.length)) ?: return null
+            val (protocol, version, hash) = suffix.destructured
+            val original = field.replace(body, field.title.substring(0, start))
+            return original to RwppRoomHello(version, protocol.toInt(), hash.hexToByteArray())
+        }
+
+        private class TitleField(val title: String, val start: Int, val end: Int) {
+            fun replace(body: ByteArray, value: String): ByteArray {
+                val buffer = ByteArrayOutputStream(body.size + value.length - title.length)
+                DataOutputStream(buffer).use {
+                    it.write(body, 0, start)
+                    it.writeUTF(value)
+                    it.write(body, end, body.size - end)
+                }
+                return buffer.toByteArray()
+            }
+        }
+
+        private fun titleField(body: ByteArray): TitleField? {
+            if (body.size > MAX_REGISTRATION_BYTES) return null
+            return try {
+                with(DataInputStream(ByteArrayInputStream(body))) {
+                    if (readUTF() != "com.corrodinggames.rts" || readInt() != 5) return null
+                    readInt() // game version
+                    readInt() // version code
+                    readUTF() // player name
+                    if (readBoolean()) readUTF() // optional password hash
+                    val start = body.size - available()
+                    val title = readUTF()
+                    val end = body.size - available()
+                    readUTF() // client ID
+                    readInt() // checksum
+                    readUTF() // integrity response
+                    readUTF() // extra challenge
+                    TitleField(title, start, end)
+                }
+            } catch (_: IOException) {
+                null
+            }
+        }
 
         fun append(body: ByteArray, version: String, routes: ByteArray): ByteArray {
             if (!validVersion(version) || parse(body) != null) return body
@@ -374,7 +453,7 @@ internal class RwppRoomHello private constructor(
             if (length !in 1..96 || length >= size) return null
             val version = String(body, start + 1, length, Charsets.US_ASCII)
             if (!validVersion(version)) return null
-            return RwppRoomHello(version, body[end + 2].toInt() and 255, body.copyOfRange(start + 1 + length, end))
+            return RwppRoomHello(version, body[end + 2].toInt() and 255, digest(body.copyOfRange(start + 1 + length, end)))
         }
     }
 }

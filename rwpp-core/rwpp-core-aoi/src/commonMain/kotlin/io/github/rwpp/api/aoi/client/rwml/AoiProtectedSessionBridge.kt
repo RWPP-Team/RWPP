@@ -38,6 +38,9 @@ object AoiProtectedSessionBridge : ProtectedSessionBridge {
         installBuiltInAoi(context, owner)
     }
 
+    override fun smoothWorldCorrection(unit: com.corrodinggames.rts.game.units.Unit, oldX: Float, oldY: Float) =
+        RenderCorrections.correct(unit, oldX, oldY)
+
     override fun hasMods(network: NetworkEngine): Boolean = AoiUnitCatalog.hasMods(network)
 
     override val admissionKeys: List<PayloadKey<*>> get() = listOf(

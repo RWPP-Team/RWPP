@@ -13,6 +13,7 @@ import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.api.event.hooks.publishNativeAfterTick
 import io.github.rwpp.api.event.hooks.publishNativeBeforeTick
 import io.github.rwpp.api.game.impl.RoomWorldSync
+import io.github.rwpp.api.game.impl.ModWorldSync
 import io.github.rwpp.api.game.impl.SyncedSimulationExecutor
 import io.github.rwpp.api.game.rules.AreaRestrictions
 import kim.der.relaycn.asm.api.annotation.AsmInject
@@ -32,6 +33,8 @@ object SimulationEventMixin {
     fun publishAfterTick(target: Any, deltaTime: Float) {
         AreaRestrictions.afterTick()
         publishNativeAfterTick(target)
-        RoomWorldSync.afterTick(target as GameEngine)
+        val engine = target as GameEngine
+        RoomWorldSync.afterTick(engine)
+        ModWorldSync.afterTick(engine)
     }
 }

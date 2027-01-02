@@ -79,6 +79,8 @@ object RenderCorrections {
         }
     }
 
+    internal fun hasOffsets() = synchronized(lock) { offsets.isNotEmpty() }
+
     @JvmStatic
     fun clear() {
         synchronized(lock) {

@@ -203,7 +203,7 @@ class HybridRoom(private val engine: EngineAdapter, private val limits: RoomLimi
             }
             missed.clear()
         }
-        return ExternalRoomFrame(reset, captureFrames(onPlayerFailure))
+        return ExternalRoomFrame(reset, captureFrames(onPlayerFailure, nativeCorrections = limits.localSimulation && !limits.fullWorld))
     }
 
     fun retryReceipts(frame: PlayerFrame) {
@@ -257,7 +257,10 @@ class HybridRoom(private val engine: EngineAdapter, private val limits: RoomLimi
         }
     }
 
-    private fun captureFrames(onPlayerFailure: ((Int, Exception) -> Unit)? = null): List<PlayerFrame> {
+    private fun captureFrames(
+        onPlayerFailure: ((Int, Exception) -> Unit)? = null,
+        nativeCorrections: Boolean = false,
+    ): List<PlayerFrame> {
         val nextWorld = engine.snapshot()
         check(nextWorld.tick == engine.tick)
         val index = ChunkIndex(nextWorld.entities)
@@ -267,6 +270,7 @@ class HybridRoom(private val engine: EngineAdapter, private val limits: RoomLimi
         return players.values.mapNotNull { p ->
             p.admittedThisTick = 0
             try {
+                p.projection.nativeCorrections = nativeCorrections
                 val projection = p.projection.project(
                     world,
                     index,

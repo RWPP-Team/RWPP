@@ -51,6 +51,7 @@ import io.github.rwpp.api.extension.MapOverlays
 import io.github.rwpp.api.game.Game
 import io.github.rwpp.api.logging.logger
 import io.github.rwpp.config.Settings
+import io.github.rwpp.game.camera.CameraConsole
 import io.github.rwpp.game.camera.mapViewSpans
 import io.github.rwpp.game.minimap.*
 import io.github.rwpp.graphics.hudImageFromPixels
@@ -292,8 +293,9 @@ internal fun GameScreen.AeroMinimap(reservedControlsHeight: Dp, compactAndroid: 
     var clickTime by remember { mutableLongStateOf(0L) }
     OnGameUpdate {
         val engine = GameEngine.getInstance()
+        val cameraWidth = CameraConsole.worldWidth(engine)
         cameraTarget?.let {
-            engine.centerCameraOn(it.x, it.y)
+            engine.setCamera(it.x - cameraWidth / 2f, it.y - engine.viewHeight / 2f)
             engine.clampCamera()
             cameraTarget = null
         }
@@ -301,7 +303,7 @@ internal fun GameScreen.AeroMinimap(reservedControlsHeight: Dp, compactAndroid: 
         clickSignals = AeroMinimapOrders.snapshot(now)
         if (clickSignals.isNotEmpty()) clickTime = now
         camera.value =
-            MinimapCamera(engine.cameraWorldX, engine.cameraWorldY, engine.gameAreaWorldWidth, engine.viewHeight)
+            MinimapCamera(engine.cameraWorldX, engine.cameraWorldY, cameraWidth, engine.viewHeight)
         if (schedule.unitsDue(now)) {
             val sampled = sampler.sample(engine, schedule.fogDue(now), settings.minimapUsePlayerColors)
             frame = sampled?.let { data ->

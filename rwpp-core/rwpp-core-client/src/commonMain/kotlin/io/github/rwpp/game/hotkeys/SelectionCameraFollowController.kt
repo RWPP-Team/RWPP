@@ -11,11 +11,10 @@ package io.github.rwpp.game.hotkeys
 
 import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.api.coroutines.GameScope
-import io.github.rwpp.appKoin
-import io.github.rwpp.config.Settings
-import io.github.rwpp.game.camera.overscrollCameraAxis
+import io.github.rwpp.game.camera.CameraConsole
+import io.github.rwpp.game.camera.cameraAxis
+import io.github.rwpp.game.camera.cameraMarginTiles
 import io.github.rwpp.game.camera.roomMapEdges
-import io.github.rwpp.game.camera.wrapMapPosition
 import io.github.rwpp.logic.selection.SelectionCameraSmoother
 import io.github.rwpp.logic.selection.SelectionFollowSession
 import kotlinx.coroutines.launch
@@ -162,29 +161,18 @@ object SelectionCameraFollowController {
 
     private fun stepCameraTowards(engine: GameEngine, anchor: GameUnit, nowNanos: Long) {
         val zoom = engine.zoomScale.takeIf { it.isFinite() && it > 0.05f } ?: 1f
-        val rawTargetX = anchor.x - engine.gameAreaWorldWidth / 2f
+        val width = CameraConsole.worldWidth(engine)
+        val rawTargetX = anchor.x - width / 2f
         val rawTargetY = anchor.y - engine.viewHeight / 2f
         val map = engine.map
         val edges = roomMapEdges(engine)
-        val overscrollMargin = runCatching { appKoin.get<Settings>() }.getOrNull()
-            ?.takeIf { it.allowCameraOverscroll }
-            ?.cameraOverscrollPixels
-            ?.coerceIn(0f, 800f)
-            ?.div(zoom)
-            ?: 0f
-
+        val tiles = cameraMarginTiles()
         val periodX = if (map != null && edges.horizontal) map.pixelWidth else 0f
         val periodY = if (map != null && edges.vertical) map.pixelHeight else 0f
-        val targetX = when {
-            map == null -> rawTargetX
-            edges.horizontal -> wrapMapPosition(rawTargetX, map.pixelWidth)
-            else -> overscrollCameraAxis(rawTargetX, map.pixelWidth, engine.gameAreaWorldWidth, overscrollMargin)
-        }
-        val targetY = when {
-            map == null -> rawTargetY
-            edges.vertical -> wrapMapPosition(rawTargetY, map.pixelHeight)
-            else -> overscrollCameraAxis(rawTargetY, map.pixelHeight, engine.viewHeight, overscrollMargin)
-        }
+        val targetX = if (map == null) rawTargetX else
+            cameraAxis(rawTargetX, map.pixelWidth, width, map.tileWidth, tiles, edges.horizontal)
+        val targetY = if (map == null) rawTargetY else
+            cameraAxis(rawTargetY, map.pixelHeight, engine.viewHeight, map.tileHeight, tiles, edges.vertical)
 
         // Prevent residual manual pan or native camera follow inertia from fighting smooth follow.
         engine.cameraPanVelocityX = 0f

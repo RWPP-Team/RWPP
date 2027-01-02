@@ -6,6 +6,7 @@ package io.github.rwpp.api.game.impl
 
 import com.corrodinggames.rts.game.Projectile
 import com.corrodinggames.rts.game.Team
+import com.corrodinggames.rts.game.RWGameEngine
 import com.corrodinggames.rts.game.units.OrderableUnit
 import com.corrodinggames.rts.game.units.buildings.BuildQueueItem
 import com.corrodinggames.rts.game.units.buildings.Factory
@@ -23,7 +24,9 @@ import java.nio.ByteBuffer
 import java.util.WeakHashMap
 import java.util.concurrent.ArrayBlockingQueue
 
-private const val PERIOD = 60
+internal const val WORLD_PERIOD = 60
+private const val PERIOD = WORLD_PERIOD
+private const val PATCHABLE = 1 or 2 or 8
 private const val WINDOW = 6
 
 // Log mask bits in field order: 1 units, 2 motion, 4 orders, 8 teams, 16 projectiles.
@@ -34,23 +37,35 @@ internal data class WorldDigest(val units: Long, val motion: Long, val orders: L
             (if (shots != other.shots) 16 else 0)
 }
 
-// A request contains only the frame and a host-issued ticket. A reply can never supply game state.
-internal data class WorldCheck(val tick: Int, val ticket: Long, val digest: WorldDigest? = null)
+// Client replies are limited to digests and bin fingerprints. Only the host supplies corrections.
+internal data class WorldCheck(val tick: Int, val ticket: Long, val digest: WorldDigest? = null, val detail: WorldDetail? = null)
 internal object WorldCheckCodec : PayloadCodec<WorldCheck> {
     override fun encode(value: WorldCheck): ByteArray {
         val d = value.digest
-        val out = ByteBuffer.allocate(if (d == null) 12 else 52).putInt(value.tick).putLong(value.ticket)
+        require(d == null || value.detail == null)
+        val out = ByteBuffer.allocate(value.detail?.size ?: if (d == null) 12 else 52).putInt(value.tick).putLong(value.ticket)
         if (d != null) out.putLong(d.units).putLong(d.motion).putLong(d.orders).putLong(d.teams).putLong(d.shots)
+        value.detail?.write(out)
         return out.array()
     }
 
     override fun decode(payload: ByteArray): WorldCheck {
-        require(payload.size == 12 || payload.size == 52)
+        require(payload.size == 12 || payload.size == 52 ||
+            payload.size == 44 || payload.size == 48 || payload.size == 24)
         val input = ByteBuffer.wrap(payload)
         val tick = input.int
         require(tick > 0 && tick % PERIOD == 0)
-        return WorldCheck(tick, input.long, if (!input.hasRemaining()) null else
+        val ticket = input.long
+        if (payload.size == 12) return WorldCheck(tick, ticket)
+        if (payload.size == 52) return WorldCheck(tick, ticket,
             WorldDigest(input.long, input.long, input.long, input.long, input.long))
+        require(ticket < 0)
+        val detail = when (payload.size) {
+            44 -> WorldIndex(ByteArray(32).also { input.get(it) })
+            24 -> CreditSample(input.int, input.double)
+            else -> UnitSample(input.long, input.int, input.float, input.float, input.float, input.float, input.int, input.int)
+        }
+        return WorldCheck(tick, ticket, detail = detail)
     }
 }
 
@@ -62,12 +77,55 @@ internal class PeerWorldChecks {
     private var nextRecovery = 0L
     private var delay = 10L
     private var matches = 0
+    private var indexReply: WorldCheck? = null
+    private var nextPatchTick = 0
+    private var nextPatchTime = 0L
+    private var patchedAt = -1
+
+    // The native checksum is evaluated about half a checksum interval after sampling.
+    // Only retire a historical mismatch covered by a patch AND a newer matching digest.
+    fun patched(tick: Int) { patchedAt = tick }
+
+    fun repaired(nativeFrame: Int) = patchedAt >= 0 && nativeFrame > 0 &&
+        nativeFrame in (patchedAt - 2 * PERIOD)..(patchedAt + MAX_SAMPLE_AGE) &&
+        compared > maxOf(nativeFrame, patchedAt) && previous == 0
+
+    fun awaitingPatch(nativeFrame: Int, tick: Int) =
+        nativeFrame > 0 && tick - nativeFrame in 0..(5 * PERIOD) &&
+            tick - compared in 0..(2 * PERIOD) && previous and PATCHABLE != 0
+
+    var cursor = 0
+        private set
+
+    fun receiveIndex(reply: WorldCheck) {
+        val expected = outstanding[reply.tick / PERIOD % WINDOW] ?: return
+        if (reply.tick > compared && reply.tick == expected.tick && reply.ticket < 0 &&
+            reply.ticket == expected.ticket && reply.detail is WorldIndex) indexReply = reply
+    }
+
+    fun takeIndex(reply: WorldCheck, tick: Int, now: Long): WorldIndex? {
+        val index = indexReply ?: return null
+        if (reply.tick != compared || index.ticket != reply.ticket || index.tick != reply.tick ||
+            tick - reply.tick !in 0..MAX_SAMPLE_AGE || tick < nextPatchTick ||
+            (nextPatchTime != 0L && now - nextPatchTime < 0L)) return null
+        indexReply = null
+        nextPatchTick = tick + PERIOD
+        nextPatchTime = now + 750_000_000L
+        cursor += MAX_PATCHES
+        return index.detail as WorldIndex
+    }
+
     fun sent(sample: WorldCheck) {
         outstanding[(sample.tick / PERIOD) % WINDOW] = sample
     }
 
     fun reset() {
         outstanding.fill(null)
+        indexReply = null
+        patchedAt = -1
+        nextPatchTick = 0
+        nextPatchTime = 0L
+        cursor = 0
         compared = -1
         previous = 0
         matches = 0
@@ -108,11 +166,10 @@ internal object RoomWorldSync {
     private val pending = arrayOfNulls<WorldCheck>(WINDOW)
     private var ticket = 0L
     private var lastTick = -1
-    private var scheduledAt = -1
+    private var samples: WorldSamples? = null
     private var lastSave = -1
     private var network = WeakReference<NetworkEngine>(null)
     private var server = WeakReference<Connection>(null)
-    private var cooldown = 0L
     @Volatile private var resetRequested = false
 
     fun install(owner: EventOwner, transport: Net) {
@@ -135,6 +192,27 @@ internal object RoomWorldSync {
 
     internal fun enabled(options: RwppRoomOptions) = options.hybridSync && !options.aoiEnabled
 
+    // Called on the simulation thread. Explicit reconnect requests and unverified
+    // peers always retain their native recovery path.
+    fun deferNativeSave(n: NetworkEngine): Boolean {
+        if (!active || !n.isServer || !n.gameStarted || resetRequested || network.get() !== n ||
+            !enabled(RwppRoomProtocol.movementOptions) || n.resyncCount != lastSave) return false
+        var waiting = false
+        for (p in n.connections) {
+            val peer = p as? Connection ?: continue
+            if (peer.resyncRequested) return false
+            if (!peer.desyncDetected) continue
+            val state = checks[peer] ?: return false
+            if (state.repaired(n.lastChecksumFrame)) {
+                peer.desyncDetected = false
+                if (trace) log.info("World patch confirmed for native frame={} peer={}", n.lastChecksumFrame, peer.id)
+            } else if (state.awaitingPatch(n.lastChecksumFrame, lastTick)) {
+                waiting = true
+            } else return false
+        }
+        return waiting
+    }
+
     fun afterTick(engine: GameEngine) {
         if (!active || !enabled(RwppRoomProtocol.movementOptions)) return
         val n = engine.networkEngine ?: return
@@ -146,9 +224,8 @@ internal object RoomWorldSync {
         if (changed || n.resyncCount != lastSave) {
             if (changed) {
                 checks.clear()
-                cooldown = 0
             } else checks.values.forEach { it.reset() }
-            scheduledAt = -1
+            samples = null
             resetRequested = false
             network = WeakReference(n)
             server = WeakReference(client)
@@ -162,15 +239,18 @@ internal object RoomWorldSync {
         lastTick = tick
         try {
             if (tick % PERIOD == 0) {
-                val current = WorldCheck(tick, ++ticket, sampleWorld())
+                val frame = WorldSamples(tick)
+                samples = frame
+                val current = WorldCheck(tick, ++ticket, sampleWorld(frame))
                 if (n.isServer) {
-                    val request = current.copy(digest = null)
                     for (p in n.connections) {
                         val peer = p as? Connection ?: continue
                         if (!eligible(n, peer)) continue
                         try {
-                            net.sendPayloadToClient(peer, key, request)
-                            checks.getOrPut(peer) { PeerWorldChecks() }.sent(current)
+                            val state = checks.getOrPut(peer) { PeerWorldChecks() }
+                            val check = if (state.differences and PATCHABLE != 0) current.copy(ticket = -current.ticket) else current
+                            net.sendPayloadToClient(peer, key, check.copy(digest = null))
+                            state.sent(check)
                         } catch (failure: Exception) {
                             log.debug("World check peer left", failure)
                         }
@@ -189,28 +269,34 @@ internal object RoomWorldSync {
                     if (!active) return
                     val state = checks[peer] ?: return@repeat
                     if (!eligible(n, peer) || !n.connections.contains(peer)) return@repeat
+                    if (msg.detail != null) {
+                        state.receiveIndex(msg)
+                        return@repeat
+                    }
                     val mask = state.compare(msg) ?: return@repeat
                     if (trace) log.info("World check tick={} peer={} diff={} persistent={}",
                         msg.tick, peer.id, state.differences, mask)
                     if (mask == 0 || peer.resyncRequested || n.quickResyncPending) return@repeat
                     val now = System.nanoTime()
-                    // Coalesce all affected players into one pending save. Never trust guest input
-                    // to trigger unbounded global saves or to identify another player.
-                    val joining = scheduledAt >= 0 && tick - scheduledAt < PERIOD
-                    if (!joining && cooldown != 0L && now - cooldown < 0) return@repeat
-                    if (!state.allowRecovery(now)) return@repeat
-                    // Schedule a native save at the shared command barrier. Only the flagged peer
-                    // receives the host save. The engine also rebuilds local caches on the other peers.
-                    if (!joining) {
-                        n.requestQuickResync()
-                        scheduledAt = tick
-                        cooldown = now + 5_000_000_000L
+                    val remote = state.takeIndex(msg, tick, now)
+                    if (remote != null) {
+                        val frame = samples?.takeIf { it.tick == msg.tick } ?: return@repeat
+                        val changes = frame.changes(remote, mask, state.cursor)
+                        for (sample in changes) net.sendPayloadToClient(peer, key, WorldCheck(msg.tick, msg.ticket, detail = sample))
+                        if (changes.isNotEmpty()) state.patched(msg.tick)
+                        if (trace) log.info("World patch tick={} peer={} candidates={}", msg.tick, peer.id, changes.size)
                     }
-                    peer.resyncRequested = true
-                    log.warn("Persistent world drift tick={} peer={} mask={}, queued authoritative resync",
-                        msg.tick, peer.id, mask)
+                    if (state.allowRecovery(now)) {
+                        log.warn("Persistent world drift tick={} peer={} mask={}", msg.tick, peer.id, mask)
+                    }
                 } else if (peer === client && msg.digest == null) {
                     val slot = msg.tick / PERIOD % WINDOW
+                    if (msg.detail != null) {
+                        if (samples?.apply(engine as RWGameEngine, msg) == true && trace) {
+                            log.info("World correction sample={} tick={}", msg.tick, tick)
+                        }
+                        return@repeat
+                    }
                     if (msg.tick > tick && msg.tick - tick <= PERIOD * WINDOW) pending[slot] = msg
                     else history[slot]?.takeIf { it.tick == msg.tick }?.let { reply(msg, it) }
                 }
@@ -224,7 +310,15 @@ internal object RoomWorldSync {
         p.connected && p.isOpen && !p.isRelay && p.player != null && RwppRoomProtocol.eligiblePeer(n, p)
 
     private fun reply(request: WorldCheck, local: WorldCheck) {
-        if (active) net.sendPayloadToServer(key, request.copy(digest = local.digest))
+        if (!active) return
+        if (request.ticket < 0) {
+            val frame = samples
+            if (frame != null && frame.tick == request.tick && frame.ticket == 0L) {
+                frame.ticket = request.ticket
+                net.sendPayloadToServer(key, request.copy(detail = frame.index))
+            }
+        }
+        net.sendPayloadToServer(key, request.copy(digest = local.digest))
     }
 
     // Mix each entity independently before summing. Reloading a save may reorder native lists.
@@ -236,7 +330,7 @@ internal object RoomWorldSync {
         return a xor (a ushr 27)
     }
 
-    private fun sampleWorld(): WorldDigest {
+    private fun sampleWorld(frame: WorldSamples): WorldDigest {
         val list = GameUnit.unitList
         val items = list.items()
         var units = 0L
@@ -244,6 +338,7 @@ internal object RoomWorldSync {
         var orders = 0L
         for (i in 0 until list.size) {
             val u = items[i]
+            frame.capture(u)
             val id = u.id
             var h = mix(id, u.team?.teamId ?: -1)
             h = mix(h, u.unitTypeInterface?.internalName?.hashCode() ?: 0)
@@ -287,6 +382,7 @@ internal object RoomWorldSync {
         var teams = 0L
         for (i in 0 until Team.totalTeamSlots) {
             val team = Team.getTeam(i) ?: continue
+            frame.capture(i, team.credits)
             var h = mix(mix(i.toLong(), team.allyTeam), team.credits.toBits())
             h = mix(h, if (team.defeated) 1 else 0)
             teams += finish(mix(h, if (team.wipedOut) 1 else 0))

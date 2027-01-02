@@ -8,9 +8,7 @@
 package io.github.rwpp.mixin.camera
 
 import com.corrodinggames.rts.gameFramework.GameEngine
-import io.github.rwpp.logic.GameVisualSettings
 import io.github.rwpp.game.camera.clampOverscrollCamera
-import io.github.rwpp.game.camera.clampConnectedMapCamera
 import io.github.rwpp.game.camera.roomMapEdges
 import kim.der.relaycn.asm.api.annotation.AsmInject
 import kim.der.relaycn.asm.api.annotation.AsmMixin
@@ -22,13 +20,6 @@ object CameraOverscrollMixin {
     @AsmInject(method = "clampCamera()V", target = InjectionPoint.HEAD, cancellable = true, require = 1)
     fun clamp(callback: CallbackInfo, self: Any) {
         val engine = self as GameEngine
-        if (clampConnectedMapCamera(engine, roomMapEdges(engine))) {
-            callback.cancel()
-            return
-        }
-        val settings = GameVisualSettings.get() ?: return
-        if (!settings.allowCameraOverscroll || engine.map == null) return
-        clampOverscrollCamera(engine, settings.cameraOverscrollPixels)
-        callback.cancel()
+        if (clampOverscrollCamera(engine, roomMapEdges(engine))) callback.cancel()
     }
 }

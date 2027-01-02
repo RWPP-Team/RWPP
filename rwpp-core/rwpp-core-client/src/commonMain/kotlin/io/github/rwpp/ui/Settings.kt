@@ -34,6 +34,7 @@ import io.github.rwpp.api.ui.core.LocalWindowManager
 import io.github.rwpp.api.config.ConfigIO
 import io.github.rwpp.api.i18n.readI18n
 import io.github.rwpp.config.Settings
+import io.github.rwpp.config.UNLIMITED_CAMERA_TILES
 import io.github.rwpp.game.hotkeys.NativeGameHotkeys
 import io.github.rwpp.logic.config.SettingsEditSession
 import io.github.rwpp.api.ui.platform.BackHandler
@@ -501,24 +502,26 @@ class SettingsScreen(
                                             title = "CAMERA",
                                             tag = "CAMERA"
                                         ) {
-                                            var cameraMargin by remember { mutableFloatStateOf(settings.cameraOverscrollPixels) }
+                                            var cameraMargin by remember {
+                                                mutableIntStateOf(settings.cameraOverscrollTiles.coerceIn(0, UNLIMITED_CAMERA_TILES))
+                                            }
                                             AeroSettingToggle(
                                                 label = readI18n("rwpp.settings.allowCameraBeyondMap"),
                                                 defaultValue = settings.allowCameraOverscroll,
                                                 onCheckedChange = { settings.allowCameraOverscroll = it }
                                             )
                                             AeroSettingSlider(
-                                                value = cameraMargin,
+                                                value = cameraMargin.toFloat(),
                                                 onValueChange = {
-                                                    cameraMargin = it; settings.cameraOverscrollPixels = it
+                                                    cameraMargin = it.roundToInt().coerceIn(0, UNLIMITED_CAMERA_TILES)
+                                                    settings.cameraOverscrollTiles = cameraMargin
                                                 },
-                                                label = readI18n("rwpp.settings.cameraOverscrollPixels"),
-                                                valueRange = 0f..800f,
+                                                label = readI18n("rwpp.settings.cameraOverscrollTiles"),
+                                                valueRange = 0f..UNLIMITED_CAMERA_TILES.toFloat(),
                                                 valueFormat = {
-                                                    readI18n(
-                                                        "rwpp.settings.cameraOverscrollValue",
-                                                        it.toInt()
-                                                    )
+                                                    val tiles = it.roundToInt()
+                                                    if (tiles == UNLIMITED_CAMERA_TILES) readI18n("rwpp.settings.cameraUnlimited")
+                                                    else readI18n("rwpp.settings.cameraOverscrollValue", tiles)
                                                 }
                                             )
                                             var cameraDragSpeed by remember {
