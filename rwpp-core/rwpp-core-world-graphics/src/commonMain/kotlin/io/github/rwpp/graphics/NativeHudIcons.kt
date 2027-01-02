@@ -13,7 +13,30 @@ import androidx.compose.ui.graphics.ImageBitmap
 expect fun withNativeHudCanvas(draw: (com.corrodinggames.rts.gameFramework.render.GraphicsEngine) -> Unit): ImageBitmap
 expect fun nativeHudCanvasAvailable(): Boolean
 
-fun renderNativeHudIcon(request: HudIconRequest): ImageBitmap = withNativeHudCanvas { drawHudIcon(request, it) }
+fun renderNativeHudIcon(request: HudIconRequest): ImageBitmap =
+    conversionEmblemImage(request) ?: withNativeHudCanvas { drawHudIcon(request, it) }
+
+/** Copy the emblem's original ARGB values without blending it twice against a transparent target. */
+internal fun conversionEmblemImage(request: HudIconRequest): ImageBitmap? {
+    val key = request.key
+    if (!key.conversionEmblem || key.sourceWidth <= 0 || key.sourceHeight <= 0) return null
+    val icon = request.icon ?: return null
+    val scale = 77f / maxOf(key.sourceWidth, key.sourceHeight)
+    val width = (key.sourceWidth * scale).toInt().coerceIn(1, 77)
+    val height = (key.sourceHeight * scale).toInt().coerceIn(1, 77)
+    val source = try {
+        readHudTexturePixels(icon, key.left, key.top, key.sourceWidth, key.sourceHeight, width, height)
+    } catch (_: Exception) {
+        return null // GPU-only textures still use the native renderer.
+    }
+    if (source.size != width * height) return null
+    val pixels = IntArray(96 * 96)
+    val start = (96 - height) / 2 * 96 + (96 - width) / 2
+    for (row in 0 until height) {
+        source.copyInto(pixels, start + row * 96, row * width, (row + 1) * width)
+    }
+    return hudImageFromPixels(pixels, 96, 96)
+}
 
 internal expect fun renderNextHudIcons()
 

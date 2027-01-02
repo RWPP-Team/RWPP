@@ -224,11 +224,11 @@ private object DesktopOverlayRenderer {
         val width = Display.getWidth()
         val height = Display.getHeight()
         if (!DesktopOrderInstances.prepare(frame, sheet, entry.accent, entry.density.density, width, height)) return false
-        beginWindowQuads(width, height, (engine.gameAreaWidth * (width / frame.width)).toInt().coerceIn(0, width))
+        val srgb = beginWindowQuads(width, height, (engine.gameAreaWidth * (width / frame.width)).toInt().coerceIn(0, width))
         return try {
             DesktopOrderInstances.draw(frame.phase)
         } finally {
-            endWindowQuads()
+            endWindowQuads(srgb)
         }
     }
 
