@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,6 +34,7 @@ import io.github.rwpp.api.ui.core.LocalWindowManager
 import io.github.rwpp.api.config.ConfigIO
 import io.github.rwpp.api.i18n.readI18n
 import io.github.rwpp.config.Settings
+import io.github.rwpp.config.UNLIMITED_CAMERA_TILES
 import io.github.rwpp.game.hotkeys.NativeGameHotkeys
 import io.github.rwpp.logic.config.SettingsEditSession
 import io.github.rwpp.api.ui.platform.BackHandler
@@ -95,7 +97,8 @@ class SettingsScreen(
         val hotkeyConflicts = remember(hotkeySlots) {
             NativeGameHotkeys.detectConflicts(hotkeySlots)
         }
-        val items = remember {
+        val extensionSections by SettingsSections.sections.collectAsState()
+        val builtIn = remember {
             listOf(
                 "graphics",
                 "appearance",
@@ -108,6 +111,9 @@ class SettingsScreen(
                 "rwpp-theme",
             )
         }
+        val items = remember(extensionSections) {
+            (builtIn + extensionSections.map { it.category.trim() }).distinctBy { it.lowercase() }
+        }
         val hotkeysTabIndex = remember(items) { items.indexOf("hotkeys").coerceAtLeast(0) }
         fun applyHotkeyChanges() {
             hotkeySlots = synchronized(engine.gameUpdateLock) {
@@ -119,12 +125,24 @@ class SettingsScreen(
         val originalTheme = remember { UI.selectedColorSchemeName }
         val originalBackground = remember { UI.backgroundImagePath }
         val originalLanguage = remember { Rwml.get().ui().messages().language() }
-        val extensionSections by SettingsSections.sections.collectAsState()
-        val capturedSections = remember { mutableSetOf<String>() }
-        LaunchedEffect(extensionSections) {
-            for (section in extensionSections) {
-                if (capturedSections.add(section.id)) {
-                    section.onCapture?.invoke()
+        // Own each section's state for one settings session, even while its tab is absent.
+        val sectionStates = extensionSections.associateWith { section ->
+            key(section) {
+                LaunchedEffect(section) { section.onCapture?.invoke() }
+                rememberSaveableStateHolder()
+            }
+        }
+
+        @Composable
+        fun ExtensionSectionsFor(category: String) {
+            for ((section, holder) in sectionStates) {
+                if (!section.category.trim().equals(category, ignoreCase = true)) continue
+                key(section) {
+                    holder.SaveableStateProvider(section.id) {
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            section.content()
+                        }
+                    }
                 }
             }
         }
@@ -223,7 +241,8 @@ class SettingsScreen(
 
         val tabLabels = remember(items) {
             items.map { itemKey ->
-                if (itemKey == "hotkeys") readI18n("rwpp.hotkeys.title")
+                if (itemKey !in builtIn) Rwml.get().ui().messages().text(itemKey)
+                else if (itemKey == "hotkeys") readI18n("rwpp.hotkeys.title")
                 else if (itemKey == "appearance") readI18n("rwpp.appearance.title")
                 else if (itemKey.startsWith("rwpp-")) {
                     readI18n("rwpp.settings.${itemKey.removePrefix("rwpp-")}")
@@ -331,8 +350,8 @@ class SettingsScreen(
                             modifier = Modifier.fillMaxSize(),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            item(key = activeItem) {
-                                val activeCategory = items[activeItem]
+                            val activeCategory = items[activeItem]
+                            item(key = activeCategory) {
 
                                 when (activeCategory) {
                                     "appearance" -> UnitAppearancePreferences(settings)
@@ -418,12 +437,7 @@ class SettingsScreen(
                                                 }
                                             )
                                         }
-                                        val graphicsExtensionSections = extensionSections.filter { it.category == "graphics" }
-                                        for (section in graphicsExtensionSections) {
-                                            key(section.id) {
-                                                section.content()
-                                            }
-                                        }
+                                        ExtensionSectionsFor(activeCategory)
                                     }
 
                                     "gameplay" -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -488,24 +502,26 @@ class SettingsScreen(
                                             title = "CAMERA",
                                             tag = "CAMERA"
                                         ) {
-                                            var cameraMargin by remember { mutableFloatStateOf(settings.cameraOverscrollPixels) }
+                                            var cameraMargin by remember {
+                                                mutableIntStateOf(settings.cameraOverscrollTiles.coerceIn(0, UNLIMITED_CAMERA_TILES))
+                                            }
                                             AeroSettingToggle(
                                                 label = readI18n("rwpp.settings.allowCameraBeyondMap"),
                                                 defaultValue = settings.allowCameraOverscroll,
                                                 onCheckedChange = { settings.allowCameraOverscroll = it }
                                             )
                                             AeroSettingSlider(
-                                                value = cameraMargin,
+                                                value = cameraMargin.toFloat(),
                                                 onValueChange = {
-                                                    cameraMargin = it; settings.cameraOverscrollPixels = it
+                                                    cameraMargin = it.roundToInt().coerceIn(0, UNLIMITED_CAMERA_TILES)
+                                                    settings.cameraOverscrollTiles = cameraMargin
                                                 },
-                                                label = readI18n("rwpp.settings.cameraOverscrollPixels"),
-                                                valueRange = 0f..800f,
+                                                label = readI18n("rwpp.settings.cameraOverscrollTiles"),
+                                                valueRange = 0f..UNLIMITED_CAMERA_TILES.toFloat(),
                                                 valueFormat = {
-                                                    readI18n(
-                                                        "rwpp.settings.cameraOverscrollValue",
-                                                        it.toInt()
-                                                    )
+                                                    val tiles = it.roundToInt()
+                                                    if (tiles == UNLIMITED_CAMERA_TILES) readI18n("rwpp.settings.cameraUnlimited")
+                                                    else readI18n("rwpp.settings.cameraOverscrollValue", tiles)
                                                 }
                                             )
                                             var cameraDragSpeed by remember {
@@ -696,6 +712,7 @@ class SettingsScreen(
                                         }
                                     }
                                 }
+                                if (activeCategory != "graphics") ExtensionSectionsFor(activeCategory)
                             }
                         }
                     }

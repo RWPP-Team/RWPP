@@ -31,6 +31,7 @@ import io.github.rwpp.api.aoi.core.NativeObjectState
 import io.github.rwpp.api.aoi.core.NativeStateFrame
 import io.github.rwpp.api.aoi.core.ProjectionFrame
 import io.github.rwpp.api.aoi.core.ReplicaUnit
+import io.github.rwpp.api.aoi.core.UnitDelta
 import org.w3c.dom.Document
 import org.w3c.dom.Element
 import java.io.ByteArrayInputStream
@@ -98,6 +99,64 @@ class NativeProjection(private val engine: RWGameEngine, val hybrid: Boolean = f
     }
 
     fun commit(delivery: GroupDelivery): Boolean = simulation?.commit(delivery) ?: false
+
+    private var committingSnapshot: Map<Int, ReplicaUnit>? = null
+    private var samples: List<UnitDelta> = emptyList()
+    private var membershipUnchanged = false
+
+    internal fun commitNative(delivery: GroupDelivery, corrections: List<UnitDelta>, membershipChanged: Boolean) {
+        committingSnapshot = delivery.snapshot.entities
+        samples = corrections
+        // A delta cannot change identity, type or owner. Reuse the live objects for a
+        // delta-only tick instead of walking the whole army to rediscover that fact.
+        membershipUnchanged = !delivery.reset && !membershipChanged && delivery.snapshot.entities.size == units.size
+        try {
+            commit(delivery)
+        } finally {
+            committingSnapshot = null
+            samples = emptyList()
+            membershipUnchanged = false
+        }
+    }
+
+    // The authority has already completed this step. A predicted lethal hit must not
+    // destroy a live, still-admitted proxy. A forgotten handle never qualifies.
+    internal fun retainConfirmedUnit(unit: GameUnit): Boolean {
+        val current = committingSnapshot ?: return false
+        val handle = handles[unit] ?: return false
+        val sample = current[handle] ?: return false
+        if (unit.dead || unit.removed || sample.hitPoints <= 0f) return false
+        // An unchanged health value won't be sent again, so a placeholder HP would persist.
+        unit.hp = sample.hitPoints
+        return true
+    }
+
+    internal fun reconcileSamples(predicted: Set<Int>) {
+        for (delta in samples) {
+            val unit = units[delta.handle] ?: continue
+            if (unit.dead || unit.removed) continue
+            val sample = delta.value
+            if (delta.mask and UnitDelta.HEALTH != 0) {
+                require(sample.maxHitPoints > 0f)
+                unit.maxHp = sample.maxHitPoints
+                unit.hp = sample.hitPoints
+                unit.maxShield = sample.maxShield
+                unit.shield = sample.shield
+            }
+            if (delta.mask and UnitDelta.POSITION == 0 || delta.handle in predicted) continue
+            val oldX = unit.x
+            val oldY = unit.y
+            val dx = oldX - sample.x
+            val dy = oldY - sample.y
+            unit.height = sample.height
+            if (dx == 0f && dy == 0f) continue
+            unit.x = sample.x
+            unit.y = sample.y
+            engine.unitGeoIndex.updateUnitBucket(unit)
+            if (dx * dx + dy * dy > 0.25f) RenderCorrections.correct(unit, oldX, oldY)
+        }
+    }
+
     fun drainResync(nowNanos: Long): List<GroupRef> = simulation?.drainResync(nowNanos).orEmpty()
     val hasPendingResync: Boolean get() = simulation?.hasPendingResync == true
     fun authoritySnapshot(
@@ -105,7 +164,7 @@ class NativeProjection(private val engine: RWGameEngine, val hybrid: Boolean = f
         checkpoint: NativeStateFrame?,
         isCurrentBirth: (GameUnit) -> Boolean = { false },
     ) {
-        if (checkpoint == null && snapshot.entities === authorityMembership) {
+        if (checkpoint == null && (snapshot.entities === authorityMembership || membershipUnchanged)) {
             check(snapshot.tick >= tick)
             tick = snapshot.tick
             return

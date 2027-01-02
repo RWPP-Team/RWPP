@@ -431,6 +431,19 @@ private fun HudEditorSettingsDialog(
                                 title = "CONTROLS",
                                 tag = "Controls",
                             ) {
+                                var buttonHeight by remember(settings) {
+                                    mutableFloatStateOf(settings.commandButtonHeightScale.coerceIn(0.75f, 1.75f))
+                                }
+                                AeroSettingSlider(
+                                    label = readI18n("rwpp.hud.editor.settings.commandButtonHeight"),
+                                    value = buttonHeight,
+                                    onValueChange = {
+                                        buttonHeight = (it * 100).roundToInt() / 100f
+                                        settings.commandButtonHeightScale = buttonHeight
+                                    },
+                                    valueRange = 0.75f..1.75f,
+                                    valueFormat = { "${(it * 100).roundToInt()}%" },
+                                )
                                 var tooltipScale by remember(settings) {
                                     mutableFloatStateOf(settings.commandTooltipScale.coerceIn(0.5f, 2f))
                                 }

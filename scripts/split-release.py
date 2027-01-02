@@ -49,7 +49,7 @@ def classify_entry(name: str, entry_owner: dict[str, tuple[str, str]], compose: 
         return "skia", f"{compose}-{skiko}", ""
     if name.startswith(("androidx/", "org/jetbrains/compose/")):
         return "compose", compose, ""
-    if name.startswith(("io/github/rwpp/", "composeResources/io.github.rwpp.generated/", "i18n/")):
+    if name.startswith(("io/github/rwpp/", "composeResources/io.github.rwpp.generated/", "i18n/", "native/")):
         return "client-runtime", client_ver, ""
     return "deps", "1.0.0", ""
 

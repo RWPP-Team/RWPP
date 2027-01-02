@@ -39,10 +39,72 @@ internal data class ReplayInspectionReport(
     val resyncCount: Int,
     val strictTimeline: ReplayTimelineMetadata?,
     val recoveredTimeline: ReplayTimelineMetadata?,
+    val rwppMarked: Boolean = false,
 )
 
 /** Use the same abstract replay directory and mounted-storage backend as the game. */
 internal object ReplayFiles {
+    internal data class ReplaySeekCheckpoint(
+        val file: File,
+        val baseTick: Int,
+        val baseTimeMillis: Int,
+    )
+
+    /**
+     * Build a short replay stream from the latest native resync before [targetTick].
+     * The native reader still owns the game state, while the expensive prefix is
+     * replaced with the already recorded save contained in the resync block.
+     */
+    internal fun createSeekCheckpoint(replayName: String, targetTick: Int): ReplaySeekCheckpoint? {
+        val source = try { FileLoader.openByPath(file(replayName)) } catch (_: Exception) { null } ?: return null
+        val checkpoint = try {
+            source.use { scanSeekCheckpoint(it, targetTick) }
+        } catch (_: Exception) {
+            null
+        } ?: return null
+
+        val temporary = try { File.createTempFile("rwpp-replay-seek-", ".replay") } catch (_: Exception) { return null }
+        try {
+            val output = DataOutputStream(BufferedOutputStream(FileOutputStream(temporary)))
+            output.use { out ->
+                out.writeUTF("rustedWarfareReplay")
+                out.writeInt(checkpoint.versionCode)
+                out.writeInt(checkpoint.saveVersion)
+                out.writeUTF(checkpoint.platformDetails)
+                out.writeBoolean(checkpoint.demoVersion)
+                writeBlock(out, "gamesave", checkpoint.snapshot)
+                writeResyncBlock(out, checkpoint)
+
+                val second = try { FileLoader.openByPath(file(replayName)) } catch (_: Exception) { null }
+                    ?: error("Cannot reopen replay")
+                second.use { input ->
+                    val data = DataInputStream(BufferedInputStream(input))
+                    data.readUTF()
+                    data.readInt()
+                    data.readInt()
+                    data.readUTF()
+                    data.readBoolean()
+                    var index = 0
+                    while (true) {
+                        val name = try { data.readUTF() } catch (_: EOFException) { break }
+                        val length = data.readInt()
+                        require(length in 0..MAX_SINGLE_BLOCK_BYTES) { "Invalid replay block length" }
+                        val payload = ByteArray(length)
+                        data.readFully(payload)
+                        if (index++ <= checkpoint.blockIndex) continue
+                        if (name == "endReplayMetaData") continue
+                        writeBlock(out, name, payload)
+                        if (name == "end") break
+                    }
+                }
+            }
+            temporary.deleteOnExit()
+            return ReplaySeekCheckpoint(temporary, checkpoint.frame, checkpoint.timeMillis)
+        } catch (_: Exception) {
+            runCatching { temporary.delete() }
+            return null
+        }
+    }
     /** FileLoader treats relative paths as virtual asset paths on desktop. File-based
      * replay APIs resolve the same File using its absolute path, so use that form
      * for existence checks as well (including SAF mounted paths on Android).
@@ -129,12 +191,14 @@ internal object ReplayFiles {
     internal fun inspect(source: InputStream): ReplayInspectionReport {
         val counting = CountingInputStream(BufferedInputStream(source))
         val input = DataInputStream(counting)
+        var rwppReplayMarked = false
         try {
             if (input.readUTF() != "rustedWarfareReplay") return unrecoverableReport()
             input.readInt() // Engine version code.
             val saveVersion = input.readInt()
             if (saveVersion < 11) return unrecoverableReport()
-            input.readUTF() // Platform details.
+            val platformDetails = input.readUTF()
+            rwppReplayMarked = platformDetails.startsWith("RWPP_REPLAY|")
             input.readBoolean() // Demo version.
         } catch (_: Exception) {
             return unrecoverableReport()
@@ -293,6 +357,7 @@ internal object ReplayFiles {
                                 resyncCount = metaResyncCount,
                                 strictTimeline = strict,
                                 recoveredTimeline = strict,
+                                rwppMarked = rwppReplayMarked,
                             )
                         }
                         sawTruncatedTail = true
@@ -342,6 +407,7 @@ internal object ReplayFiles {
             resyncCount = resyncCount,
             strictTimeline = null,
             recoveredTimeline = recovered,
+            rwppMarked = rwppReplayMarked,
         )
     }
 
@@ -450,6 +516,92 @@ internal object ReplayFiles {
         output.write(payload)
     }
 
+    private data class SeekScan(
+        val versionCode: Int,
+        val saveVersion: Int,
+        val platformDetails: String,
+        val demoVersion: Boolean,
+        val frame: Int,
+        val timeSeconds: Int,
+        val timeMillis: Int,
+        val currentStepRate: Float,
+        val stepRate: Float,
+        val snapshot: ByteArray,
+        val blockIndex: Int,
+    )
+
+    private fun scanSeekCheckpoint(source: InputStream, targetTick: Int): SeekScan? {
+        val data = DataInputStream(BufferedInputStream(source))
+        if (data.readUTF() != "rustedWarfareReplay") return null
+        val versionCode = data.readInt()
+        val saveVersion = data.readInt()
+        val platformDetails = data.readUTF()
+        val demoVersion = data.readBoolean()
+        var index = 0
+        var best: SeekScan? = null
+        while (true) {
+            val name = try { data.readUTF() } catch (_: EOFException) { break }
+            val length = data.readInt()
+            if (length !in 0..MAX_SINGLE_BLOCK_BYTES) return best
+            val payload = ByteArray(length)
+            data.readFully(payload)
+            if (name == "resync") {
+                val parsed = parseResyncPayload(payload)
+                if (parsed != null && parsed.frame <= targetTick &&
+                    (best == null || parsed.frame > best.frame)
+                ) {
+                    best = SeekScan(
+                        versionCode, saveVersion, platformDetails, demoVersion,
+                        parsed.frame, parsed.timeSeconds, parsed.timeMillis, parsed.currentStepRate,
+                        parsed.stepRate, parsed.snapshot, index,
+                    )
+                }
+            }
+            index++
+        }
+        return best
+    }
+
+    private data class ParsedResync(
+        val frame: Int,
+        val timeSeconds: Int,
+        val timeMillis: Int,
+        val currentStepRate: Float,
+        val stepRate: Float,
+        val snapshot: ByteArray,
+    )
+
+    private fun parseResyncPayload(payload: ByteArray): ParsedResync? = try {
+        val data = DataInputStream(ByteArrayInputStream(payload))
+        val frame = data.readInt()
+        val timeSeconds = data.readInt()
+        val timeMillis = data.readInt()
+        val currentStepRate = data.readFloat()
+        val stepRate = data.readFloat()
+        val length = data.readInt()
+        if (frame < 0 || length !in 1..MAX_SINGLE_BLOCK_BYTES || length > data.available()) return null
+        val snapshot = ByteArray(length)
+        data.readFully(snapshot)
+        ParsedResync(frame, timeSeconds, timeMillis, currentStepRate, stepRate, snapshot)
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun writeResyncBlock(output: DataOutputStream, checkpoint: SeekScan) {
+        val payload = ByteArrayOutputStream(checkpoint.snapshot.size + 32).also { bytes ->
+            DataOutputStream(bytes).use { data ->
+                data.writeInt(checkpoint.frame)
+                data.writeInt(checkpoint.timeSeconds)
+                data.writeInt(checkpoint.timeMillis)
+                data.writeFloat(checkpoint.currentStepRate)
+                data.writeFloat(checkpoint.stepRate)
+                data.writeInt(checkpoint.snapshot.size)
+                data.write(checkpoint.snapshot)
+            }
+        }.toByteArray()
+        writeBlock(output, "resync", payload)
+    }
+
     private fun estimateReplayTimeMillis(
         stoppedFrame: Int,
         lastResyncFrame: Int,
@@ -476,6 +628,7 @@ internal object ReplayFiles {
         resyncCount = 0,
         strictTimeline = null,
         recoveredTimeline = null,
+        rwppMarked = false,
     )
 
     private fun copyExactBytes(source: InputStream, output: OutputStream, byteCount: Long) {

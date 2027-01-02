@@ -58,7 +58,22 @@ object NativeStateCodec {
     private const val PART = 48_000
     fun encode(frame: NativeStateFrame, baseline: MutableMap<Int, ByteArray>): List<NativeStatePart> {
         require(frame.tick >= 0 && frame.timeMillis >= 0 && frame.objects.size <= 100_000)
+        val compressor = Deflater(1)
+        return try {
+            encodeFrame(frame, baseline, compressor)
+        } finally {
+            compressor.end()
+        }
+    }
+
+    private fun encodeFrame(
+        frame: NativeStateFrame, baseline: MutableMap<Int, ByteArray>, compressor: Deflater,
+    ): List<NativeStatePart> {
         val output = ByteArrayOutputStream()
+        val buffer = ByteArray(4096)
+        val full = ByteArrayOutputStream()
+        val delta = ByteArrayOutputStream()
+        var xor = ByteArray(0)
         val next = HashMap<Int, ByteArray>()
         DataOutputStream(output).use { out ->
             out.writeInt(frame.timeMillis)
@@ -70,14 +85,14 @@ object NativeStateCodec {
                 require(obj.type.length in 1..128 && listOf(obj.x, obj.y, obj.height).all(Float::isFinite))
                 require(next.put(obj.handle, obj.bytes.copyOf()) == null)
                 val before = baseline[obj.handle]
-                val full = compress(obj.bytes)
-                val delta = if (before?.size == obj.bytes.size) {
-                    compress(ByteArray(before.size) { (before[it].toInt() xor obj.bytes[it].toInt()).toByte() })
-                } else {
-                    null
-                }
-                val useDelta = delta != null && delta.size < full.size
-                val encoded = if (useDelta) delta!! else full
+                compress(compressor, obj.bytes, obj.bytes.size, full, buffer)
+                val useDelta = if (before?.size == obj.bytes.size) {
+                    if (xor.size < before.size) xor = ByteArray(before.size)
+                    for (i in before.indices) xor[i] = (before[i].toInt() xor obj.bytes[i].toInt()).toByte()
+                    compress(compressor, xor, before.size, delta, buffer)
+                    delta.size() < full.size()
+                } else false
+                val encoded = if (useDelta) delta else full
                 out.writeInt(obj.handle)
                 out.writeLong(obj.simulationId)
                 out.writeUTF(obj.type)
@@ -88,8 +103,8 @@ object NativeStateCodec {
                 out.writeInt(obj.bytes.size)
                 out.writeLong(if (useDelta) crc(before!!) else 0)
                 out.writeLong(crc(obj.bytes))
-                out.writeInt(encoded.size)
-                out.write(encoded)
+                out.writeInt(encoded.size())
+                encoded.writeTo(out)
                 out.writeBoolean(obj.continuity != null)
                 obj.continuity?.let { continuity ->
                     out.writeLong(continuity.controlHash)
@@ -118,6 +133,17 @@ object NativeStateCodec {
     }
     fun decode(tick: Long, bytes: ByteArray, baseline: Map<Int, ByteArray>): NativeStateFrame {
         require(bytes.size in 12..MAX_FRAME)
+        val inflater = Inflater()
+        return try {
+            decodeFrame(tick, bytes, baseline, inflater)
+        } finally {
+            inflater.end()
+        }
+    }
+
+    private fun decodeFrame(
+        tick: Long, bytes: ByteArray, baseline: Map<Int, ByteArray>, inflater: Inflater,
+    ): NativeStateFrame {
         val input = DataInputStream(ByteArrayInputStream(bytes))
         val time = input.readInt()
         val seed = input.readInt()
@@ -142,7 +168,8 @@ object NativeStateCodec {
             val newCrc = input.readLong()
             val length = input.readInt()
             require(size in 1..MAX_BODY && length in 1..(MAX_BODY + 128) && length <= input.available())
-            val body = decompress(ByteArray(length).also(input::readFully), size)
+            val body = decompress(inflater, bytes, bytes.size - input.available(), length, size)
+            require(input.skipBytes(length) == length)
             if (delta) {
                 val before = requireNotNull(baseline[handle]) { AoiText.text("veil.nativestate.30eac60d") }
                 require(before.size == size && crc(before) == oldCrc)
@@ -170,41 +197,36 @@ object NativeStateCodec {
         return NativeStateFrame(tick, objects, time, seed)
     }
     private fun crc(bytes: ByteArray) = CRC32().apply { update(bytes) }.value
-    private fun compress(bytes: ByteArray): ByteArray {
-        val compressor = Deflater(1)
-        try {
-            compressor.setInput(bytes)
-            compressor.finish()
-            val output = ByteArrayOutputStream()
-            val buffer = ByteArray(4096)
-            while (!compressor.finished()) {
-                val n = compressor.deflate(buffer)
-                check(n > 0)
-                output.write(buffer, 0, n)
-            }
-            return output.toByteArray()
-        } finally {
-            compressor.end()
+    // Reuse the native zlib context only within a frame. Every body remains
+    // an independent stream, including full and XOR candidates for the same ID.
+    private fun compress(
+        compressor: Deflater, bytes: ByteArray, length: Int, output: ByteArrayOutputStream, buffer: ByteArray,
+    ) {
+        compressor.reset()
+        output.reset()
+        compressor.setInput(bytes, 0, length)
+        compressor.finish()
+        while (!compressor.finished()) {
+            val n = compressor.deflate(buffer)
+            check(n > 0)
+            output.write(buffer, 0, n)
         }
     }
-    private fun decompress(bytes: ByteArray, size: Int): ByteArray {
-        val inflater = Inflater()
-        try {
-            inflater.setInput(bytes)
-            val output = ByteArray(size)
-            var offset = 0
-            while (!inflater.finished() && offset < size) {
-                val n = inflater.inflate(output, offset, size - offset)
-                require(n > 0)
-                offset += n
-            }
-            // Consume the trailer even if the output buffer was filled exactly.
-            if (!inflater.finished()) require(inflater.inflate(ByteArray(1)) == 0)
-            require(offset == size && inflater.finished() && inflater.remaining == 0)
-            return output
-        } finally {
-            inflater.end()
+
+    private fun decompress(inflater: Inflater, bytes: ByteArray, start: Int, length: Int, size: Int): ByteArray {
+        inflater.reset()
+        inflater.setInput(bytes, start, length)
+        val output = ByteArray(size)
+        var offset = 0
+        while (!inflater.finished() && offset < size) {
+            val n = inflater.inflate(output, offset, size - offset)
+            require(n > 0)
+            offset += n
         }
+        // Consume the trailer even if the output buffer was filled exactly.
+        if (!inflater.finished()) require(inflater.inflate(ByteArray(1)) == 0)
+        require(offset == size && inflater.finished() && inflater.remaining == 0)
+        return output
     }
 }
 

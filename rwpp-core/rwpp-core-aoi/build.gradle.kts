@@ -4,6 +4,7 @@
  */
 
 import org.gradle.api.tasks.bundling.Zip
+import org.gradle.api.tasks.compile.JavaCompile
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -15,6 +16,13 @@ plugins {
 description = "Internal RWPP AOI-Veil protected-native runtime, authoritative adapter and ASM mixins."
 
 apply(from = rootProject.file("gradle/rwpp-core-module.gradle.kts"))
+
+// The optional desktop bridge uses JNI, so it stays loadable by the same JVM 17 ABI
+// as the rest of this multiplatform module. Android keeps the no-native fallback.
+tasks.withType<JavaCompile>().configureEach {
+    sourceCompatibility = "17"
+    targetCompatibility = "17"
+}
 
 
 kotlin {

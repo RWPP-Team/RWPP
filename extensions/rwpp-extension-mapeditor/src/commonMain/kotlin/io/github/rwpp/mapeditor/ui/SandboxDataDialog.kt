@@ -42,7 +42,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -201,7 +200,6 @@ private fun UnitDataBrowserTab(
     var search by remember { mutableStateOf("") }
     var onlyMod by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<ClientUnitEntry?>(null) }
-    val atlasCache = remember(state) { HashMap<String, ImageBitmap?>() }
 
     val needle = search.trim().lowercase()
     val filtered = remember(catalog, needle, onlyMod) {
@@ -234,7 +232,7 @@ private fun UnitDataBrowserTab(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                LiveUnitIcon(state, entry.internalName, state.placeTeam, atlasCache, 36.dp)
+                LiveUnitIcon(entry.internalName, state.placeTeam, 36.dp)
                 Column(Modifier.weight(1f)) {
                     Text(entry.displayName, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     Text(entry.internalName, fontSize = 11.sp, fontFamily = FontFamily.Monospace, color = colors.primary)
@@ -308,7 +306,7 @@ private fun UnitDataBrowserTab(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        LiveUnitIcon(state, itemEntry.internalName, state.placeTeam, atlasCache, 26.dp)
+                        LiveUnitIcon(itemEntry.internalName, state.placeTeam, 26.dp)
                         Column(Modifier.weight(1f)) {
                             Text(itemEntry.displayName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(itemEntry.internalName, fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -350,7 +348,7 @@ private fun UnitDataBrowserTab(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            LiveUnitIcon(state, entry.internalName, state.placeTeam, atlasCache, 26.dp)
+                            LiveUnitIcon(entry.internalName, state.placeTeam, 26.dp)
                             Column(Modifier.weight(1f)) {
                                 Text(entry.displayName, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(entry.internalName, fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -143,6 +143,8 @@ class VisualAndMusicHooksTest {
                     DesktopPaintStateAccessMixin::class.java,
                     DesktopObjectOpacityMixin::class.java,
                     UnitAppearanceJavaCanvasMixin::class.java,
+                    SpriteCanvasAccessMixin::class.java,
+                    UnitSpriteBatchMixin::class.java,
                 ),
                 "DesktopObjectOpacityMixin",
             ),
@@ -206,9 +208,13 @@ class VisualAndMusicHooksTest {
                         assertTrue(calls.any { it.owner.contains("WorldGraphicsDrawMixin") && it.name == "drawWorld" })
                         assertTrue(calls.any { it.owner.contains("NativeObjectOpacityMixin") && it.name == "back" })
                         assertTrue(calls.any { it.owner.contains("NativeObjectOpacityMixin") && it.name == "icon" })
+                        assertEquals(2, calls.count { it.owner.contains("NativeObjectOpacityMixin") && it.name == "overlay" })
                     }
 
                     "com/corrodinggames/rts/java/JavaCanvas" -> {
+                        for (hook in listOf("paint", "sprite")) {
+                            assertTrue(calls.any { it.owner.contains("UnitSpriteBatchMixin") && it.name == hook }, hook)
+                        }
                         assertTrue(calls.any { it.owner.contains("DesktopObjectOpacityMixin") && it.name == "invalidate" })
                         for (name in listOf("paint", "bitmap", "text"))
                             assertTrue(

@@ -55,6 +55,7 @@ import io.github.rwpp.api.event.GlobalEventChannel
 import io.github.rwpp.api.event.events.RefreshUIEvent
 import io.github.rwpp.api.game.Game
 import io.github.rwpp.api.game.GameRoom
+import io.github.rwpp.api.aoi.api.runtime.ProtectedSessionBridge
 import io.github.rwpp.api.game.ai.AiManager
 import io.github.rwpp.api.game.map.GameMap
 import io.github.rwpp.api.game.mode.*
@@ -1068,6 +1069,12 @@ class BattleRoomScreen : Screen {
         }
         val relayHost = GameEngine.getInstance()?.networkEngine?.usingRelayServer == true
         val modsEnabled = canConfigureRwppNetworking && !relayHost && GameEngine.getInstance()?.networkEngine?.modsEnabled == true
+        val aoiBlockedByMods = remember(room, rwppOptions, update, visible) {
+            val engine = GameEngine.getInstance()
+            val network = engine?.networkEngine
+            canConfigureRwppNetworking && network != null &&
+                (engine.modManager.enabledMods.isNotEmpty() || ProtectedSessionBridge.current.hasMods(network))
+        }
         var modSize by remember(room, visible, modsEnabled) { mutableStateOf<Long?>(null) }
         LaunchedEffect(visible, modsEnabled) {
             if (!visible || !modsEnabled) return@LaunchedEffect
@@ -1376,14 +1383,24 @@ class BattleRoomScreen : Screen {
                                 AeroToggleTile(
                                     label = readI18n("rwpp.multiplayer.aoi"),
                                     checked = rwppOptions.aoiEnabled,
+                                    enabled = !aoiBlockedByMods,
                                     onCheckedChange = { enabled ->
-                                        GameScope.launch {
-                                            runCatching { room.setAoiEnabled(enabled) }
-                                                .onFailure { UI.showWarning(it.message.orEmpty()) }
+                                        if (!aoiBlockedByMods) {
+                                            GameScope.launch {
+                                                runCatching { room.setAoiEnabled(enabled) }
+                                                    .onFailure { UI.showWarning(it.message.orEmpty()) }
+                                            }
                                         }
                                     },
                                     modifier = Modifier.fillMaxWidth(),
                                 )
+                                if (aoiBlockedByMods) {
+                                    Text(
+                                        text = readI18n("rwpp.multiplayer.aoi.modDisabled"),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
 

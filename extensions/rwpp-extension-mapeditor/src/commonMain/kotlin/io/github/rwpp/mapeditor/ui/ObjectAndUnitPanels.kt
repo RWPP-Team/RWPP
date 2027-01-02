@@ -9,7 +9,6 @@
 
 package io.github.rwpp.mapeditor.ui
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,6 +43,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -63,8 +63,6 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.rwpp.api.i18n.readI18n
@@ -92,7 +90,7 @@ import io.github.rwpp.mapeditor.game.ObjectGroupKind
 import io.github.rwpp.mapeditor.game.ObjectTypes
 import io.github.rwpp.mapeditor.game.SpawnUnitEntry
 import io.github.rwpp.mapeditor.game.SpawnUnits
-import io.github.rwpp.mapeditor.platform.imageBitmapFromArgb
+import io.github.rwpp.mapeditor.game.resolveUnit
 import io.github.rwpp.mapeditor.tmx.TmxObject
 import io.github.rwpp.mapeditor.tmx.TmxObjectGroup
 import io.github.rwpp.mapeditor.tmx.TmxPoint
@@ -169,7 +167,6 @@ internal fun ObjectListSection(state: EditorState, modifier: Modifier, inDrawer:
     var groupFilterIndex by remember(map) { mutableIntStateOf(-1) } // -1 = All object groups
     var showCreatePicker by remember { mutableStateOf(false) }
     var showUnitPlacePicker by remember { mutableStateOf(false) }
-    val unitBitmaps = remember(state) { HashMap<String, ImageBitmap?>() }
 
     val objectGroups = remember(map, state.structureRevision) {
         map?.layers?.withIndex()?.mapNotNull { (idx, item) ->
@@ -239,7 +236,7 @@ internal fun ObjectListSection(state: EditorState, modifier: Modifier, inDrawer:
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (activeUnitName != null) {
-                            LiveUnitIcon(state, activeUnitName, state.placeTeam, unitBitmaps, 24.dp)
+                            LiveUnitIcon(activeUnitName, state.placeTeam, 24.dp)
                         }
                         Text(
                             text = activeUnitName ?: readI18n("mapeditor.status.pickUnit"),
@@ -402,13 +399,9 @@ internal fun ObjectListSection(state: EditorState, modifier: Modifier, inDrawer:
                         val effType = ObjectTypes.effectiveType(obj)
                         val selected = entry.groupIndex == state.activeObjectGroupIndex && obj.id == state.selectedObjectId
                         val color = Color.fromArgb(ObjectTypes.color(obj))
-                        val unitName = if (obj.isUnit) {
-                            obj.properties["customUnit"]?.takeIf { it.isNotBlank() }
-                                ?: obj.properties["unit"]?.takeIf { it.isNotBlank() }
-                        } else {
-                            null
-                        }
-                        val teamProp = obj.properties["team"]
+                        val unit = obj.resolveUnit(map)
+                        val unitName = unit?.type
+                        val teamProp = unit?.team ?: obj.properties["team"]
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -428,13 +421,13 @@ internal fun ObjectListSection(state: EditorState, modifier: Modifier, inDrawer:
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (unitName != null) {
-                                LiveUnitIcon(state, unitName, teamProp, unitBitmaps, 20.dp)
+                                LiveUnitIcon(unitName, teamProp, 20.dp)
                             } else {
                                 Box(Modifier.size(8.dp).background(color))
                             }
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    text = obj.name.ifBlank { unitName ?: effType.ifBlank { "#${obj.id}" } },
+                                    text = unit?.name ?: obj.name.ifBlank { effType.ifBlank { "#${obj.id}" } },
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                                     color = if (obj.visible) colors.onSurface else colors.onSurfaceVariant,
@@ -443,7 +436,7 @@ internal fun ObjectListSection(state: EditorState, modifier: Modifier, inDrawer:
                                 )
                                 val subtitle = buildString {
                                     if (effType.isNotBlank()) append(effType)
-                                    if (obj.isUnit && !teamProp.isNullOrBlank()) {
+                                    if (unit != null && !teamProp.isNullOrBlank()) {
                                         if (isNotEmpty()) append(" · ")
                                         append("T$teamProp")
                                     }
@@ -720,25 +713,20 @@ internal fun TeamSelectorField(
     }
 }
 
-/** Renders a live native unit sprite via [UnitTypeIconBridge] (supports mod units + team color), falling back to official atlas. */
+/** Keep each request tied to its exact type and team, including recycled list rows. */
 @Composable
-internal fun LiveUnitIcon(
-    state: EditorState,
-    unitName: String,
-    team: String?,
-    cache: HashMap<String, ImageBitmap?>,
-    size: Dp,
-) {
-    val teamId = team?.toIntOrNull() ?: -1
-    val liveBitmap by produceState<ImageBitmap?>(null, unitName, teamId) {
-        val loader = UnitTypeIconBridge.loadUnitTypeIcon ?: return@produceState
-        var attempts = 0
-        while (value == null && attempts++ < 8) {
-            value = loader(unitName, teamId)
-            if (value == null) delay(120L)
-        }
+internal fun LiveUnitIcon(unitName: String, team: String?, size: Dp) {
+    val teamId = team?.trim()?.toIntOrNull() ?: -1
+    val bmp = key(unitName, teamId) {
+        produceState<ImageBitmap?>(null) {
+            var retryMs = 32L
+            while (value == null) {
+                value = UnitTypeIconBridge.loadUnitTypeIcon?.invoke(unitName, teamId)
+                if (value == null) delay(retryMs)
+                retryMs = (retryMs * 2).coerceAtMost(2000L)
+            }
+        }.value
     }
-    val bmp = liveBitmap
     if (bmp != null) {
         Image(
             bitmap = bmp,
@@ -751,44 +739,11 @@ internal fun LiveUnitIcon(
                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         )
     } else {
-        UnitThumbnail(state, unitName, team, cache, size)
-    }
-}
-
-@Composable
-internal fun UnitThumbnail(
-    state: EditorState,
-    unitName: String,
-    team: String?,
-    cache: HashMap<String, ImageBitmap?>,
-    size: Dp,
-) {
-    val tile = remember(unitName, team) { runCatching { state.services.units.find(unitName, team) }.getOrNull() }
-    val bitmap = tile?.let {
-        cache.getOrPut(it.tileset.image.lowercase()) {
-            state.services.unitAtlas(it.tileset.image)?.let { raster -> imageBitmapFromArgb(raster.width, raster.height, raster.pixels) }
-        }
-    }
-    if (tile == null || bitmap == null) {
         Box(
             Modifier.size(size).background(Color(0xFF1D242E)).border(1.dp, MaterialTheme.colorScheme.outlineVariant),
             contentAlignment = Alignment.Center,
         ) {
             Text("?", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        return
-    }
-    val src = tile.tileset.sourceRect(tile.localId)
-    Canvas(Modifier.size(size).background(Color(0xFF161C24)).border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))) {
-        if (src[0] + src[2] <= bitmap.width && src[1] + src[3] <= bitmap.height) {
-            drawImage(
-                bitmap,
-                IntOffset(src[0], src[1]),
-                IntSize(src[2], src[3]),
-                IntOffset.Zero,
-                IntSize(this.size.width.toInt(), this.size.height.toInt()),
-                filterQuality = FilterQuality.None,
-            )
         }
     }
 }
@@ -1053,7 +1008,6 @@ private fun ObjectInspectorBody(
     var colorPrompt by remember { mutableStateOf<ColorPickerPrompt?>(null) }
     var newPropKey by remember { mutableStateOf("") }
     var newPropVal by remember { mutableStateOf("") }
-    val unitBitmaps = remember(state) { HashMap<String, ImageBitmap?>() }
 
     val pointNames = remember(state.structureRevision, state.map) {
         val names = ArrayList<String>()
@@ -1076,11 +1030,10 @@ private fun ObjectInspectorBody(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             // Unified unit preview & quick switcher for both sandbox-saved and directly placed units
-            if (obj.isUnit) {
-                val unitName = obj.properties["customUnit"]?.takeIf { it.isNotBlank() }
-                    ?: obj.properties["unit"]?.takeIf { it.isNotBlank() }
-                    ?: ""
-                val teamProp = obj.properties["team"].orEmpty()
+            val unit = obj.resolveUnit(state.map)
+            if (obj.isUnit || unit != null) {
+                val unitName = unit?.type.orEmpty()
+                val teamProp = unit?.team ?: obj.properties["team"].orEmpty()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1091,7 +1044,7 @@ private fun ObjectInspectorBody(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (unitName.isNotBlank()) {
-                        LiveUnitIcon(state, unitName, teamProp, unitBitmaps, 36.dp)
+                        LiveUnitIcon(unitName, teamProp, 36.dp)
                     }
                     Column(Modifier.weight(1f)) {
                         Text(
@@ -2368,7 +2321,6 @@ internal fun UnitPickerDialog(
     var category by remember { mutableStateOf("all") }
     var customUnitName by remember { mutableStateOf("") }
     var catalog by remember { mutableStateOf<List<ClientUnitEntry>>(emptyList()) }
-    val unitBitmaps = remember(state) { HashMap<String, ImageBitmap?>() }
     LaunchedEffect(Unit) { catalog = LiveClientCatalog.loadUnits() }
 
     val hasCustomUnits = remember(catalog) { catalog.any { it.isCustom } }
@@ -2449,7 +2401,7 @@ internal fun UnitPickerDialog(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                LiveUnitIcon(state, unit.internalName, state.placeTeam, unitBitmaps, 26.dp)
+                                LiveUnitIcon(unit.internalName, state.placeTeam, 26.dp)
                                 Column(Modifier.weight(1f)) {
                                     Text(unit.displayName, style = MaterialTheme.typography.bodyMedium)
                                     val meta = buildString {

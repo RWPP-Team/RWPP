@@ -7,6 +7,7 @@
 
 package io.github.rwpp.ui
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 
@@ -24,12 +25,20 @@ internal class AeroAtlasBatch {
         index = 0
     }
 
-    fun add(region: AeroAtlasRegion, left: Float, top: Float, width: Float, height: Float, color: Int) {
+    private fun nextMesh(): AeroAtlasMesh {
         if (meshes[index].count == MAX_QUADS_PER_MESH) {
             index++
             if (index == meshes.size) meshes += AeroAtlasMesh()
         }
-        meshes[index].add(region, left, top, width, height, color)
+        return meshes[index]
+    }
+
+    fun add(region: AeroAtlasRegion, left: Float, top: Float, width: Float, height: Float, color: Int) {
+        nextMesh().add(region, left, top, width, height, color)
+    }
+
+    fun addOriented(region: AeroAtlasRegion, origin: Offset, along: Offset, across: Offset, color: Int) {
+        nextMesh().addOriented(region, origin, along, across, color)
     }
 
     fun finish() = meshes.forEach { it.finish() }
@@ -68,7 +77,7 @@ private class AeroAtlasMesh {
         }
     }
 
-    fun add(region: AeroAtlasRegion, left: Float, top: Float, width: Float, height: Float, color: Int) {
+    private fun reserve(region: AeroAtlasRegion, color: Int): Int {
         if (count == capacity) {
             capacity *= 2
             positions = positions.copyOf(capacity * 8)
@@ -76,11 +85,29 @@ private class AeroAtlasMesh {
             colors = colors.copyOf(capacity * 4)
             indices = indices(capacity)
         }
-        quad(positions, count * 8, left, top, left + width, top + height)
         quad(texCoords, count * 8, region.left.toFloat(), region.top.toFloat(),
             (region.left + region.width).toFloat(), (region.top + region.height).toFloat())
         colors.fill(color, count * 4, (count + 1) * 4)
-        count++
+        return count++ * 8
+    }
+
+    fun add(region: AeroAtlasRegion, left: Float, top: Float, width: Float, height: Float, color: Int) {
+        val i = reserve(region, color)
+        quad(positions, i, left, top, left + width, top + height)
+    }
+
+    fun addOriented(region: AeroAtlasRegion, origin: Offset, along: Offset, across: Offset, color: Int) {
+        val i = reserve(region, color)
+        val right = origin + along
+        val bottom = origin + across
+        positions[i] = origin.x
+        positions[i + 1] = origin.y
+        positions[i + 2] = right.x
+        positions[i + 3] = right.y
+        positions[i + 4] = right.x + across.x
+        positions[i + 5] = right.y + across.y
+        positions[i + 6] = bottom.x
+        positions[i + 7] = bottom.y
     }
 
     private fun quad(array: FloatArray, index: Int, left: Float, top: Float, right: Float, bottom: Float) {

@@ -99,20 +99,6 @@ internal fun roomMapEdges(engine: GameEngine): MapEdges {
 internal fun configuredMapEdges(): MapEdges =
     appKoin.getOrNull<Game>()?.gameRoom?.rwppOptions?.value?.mapEdges ?: MapEdges.Closed
 
-internal fun clampConnectedMapCamera(engine: GameEngine, edges: MapEdges): Boolean {
-    val map = engine.map ?: return false
-    if (edges == MapEdges.Closed) return false
-    val oldX = engine.cameraWorldX
-    val oldY = engine.cameraWorldY
-    val x = if (edges.horizontal) wrapMapPosition(oldX, map.pixelWidth)
-        else overscrollCameraAxis(oldX, map.pixelWidth, engine.gameAreaWorldWidth, 0f)
-    val y = if (edges.vertical) wrapMapPosition(oldY, map.pixelHeight)
-        else overscrollCameraAxis(oldY, map.pixelHeight, engine.viewHeight, 0f)
-    engine.cameraWasClamped = (!edges.horizontal && x != oldX) || (!edges.vertical && y != oldY)
-    engine.setCamera(x, y)
-    return true
-}
-
 /** The slice belongs to the current world draw, including nested native terrain and shader passes. */
 internal object ConnectedMapDraw {
     var currentSlice: ConnectedMapSlice? = null

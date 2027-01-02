@@ -13,6 +13,7 @@ import com.corrodinggames.rts.gameFramework.network.Connection
 import com.corrodinggames.rts.gameFramework.network.NetworkEngine
 import com.corrodinggames.rts.gameFramework.network.Packet
 import io.github.rwpp.api.game.impl.NativeReconnectSupport
+import io.github.rwpp.api.game.impl.RoomWorldSync
 import kim.der.relaycn.asm.api.annotation.AsmInject
 import kim.der.relaycn.asm.api.annotation.AsmMixin
 import kim.der.relaycn.asm.api.annotation.At
@@ -32,6 +33,11 @@ private const val PROCESS_SYSTEM_PACKET = "processSystemPacket($PACKET)V"
 // before NativeReconnectPacketScopeMixin (1030) and ClientSessionSafetyMixin (1000) wrap it.
 @AsmMixin("com/corrodinggames/rts/gameFramework/network/NetworkEngine", priority = 1040)
 object NativeReconnectNetworkMixin {
+    @AsmInject(method = "updateDesyncTimers(F)V", target = InjectionPoint.HEAD, cancellable = true, require = 1)
+    fun waitForLocalCorrection(callback: CallbackInfo, target: Any, delta: Float) {
+        if (RoomWorldSync.deferNativeSave(target as NetworkEngine)) callback.cancel()
+    }
+
     @AsmInject(method = "reconnectToServer()Z", target = InjectionPoint.HEAD, cancellable = true, require = 1)
     fun reconnectToServer(callback: CallbackInfo, target: Any) {
         callback.setReturnValue(NativeReconnectSupport.reconnectToServer(target as NetworkEngine))

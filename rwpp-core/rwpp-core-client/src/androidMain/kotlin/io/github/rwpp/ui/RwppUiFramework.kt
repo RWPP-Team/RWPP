@@ -86,6 +86,18 @@ private fun showAndroidAeroPauseMenu(): Boolean {
 
 private val nativePauseMenuHandler by lazy { Handler(Looper.getMainLooper()) }
 
+private val extensionIconsRequested = AtomicBoolean()
+
+internal actual fun requestExtensionIconFrame() {
+    if (!extensionIconsRequested.compareAndSet(false, true)) return
+    nativePauseMenuHandler.post {
+        android.view.Choreographer.getInstance().postFrameCallback {
+            extensionIconsRequested.set(false)
+            if (renderExtensionIcons()) requestExtensionIconFrame()
+        }
+    }
+}
+
 internal actual fun requestClientTouchPauseMenu() {
     nativePauseMenuHandler.post { showAndroidAeroPauseMenu() }
 }
@@ -234,6 +246,9 @@ class RwppUiFramework : UiFramework {
         }
         ProductTranslations.install()
         installUiApiBridges()
+        val documents = appKoin.get<AppContext>() as io.github.rwpp.android.impl.AppContextImpl
+        io.github.rwpp.api.ui.core.ExtensionFileBridge.openDocumentResult = documents::openDocument
+        io.github.rwpp.api.ui.core.ExtensionFileBridge.saveDocument = documents::saveDocument
         appKoin.get<AppContext>().init()
         runBlocking { appKoin.get<Game>().load {} }
         val surface = host.createSurface()
@@ -250,7 +265,7 @@ class RwppUiFramework : UiFramework {
             AndroidExtensionPageHost.install(activity)
             val composeView = ComposeView(AndroidExtensionResources.context(activity)).apply {
                 setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-                setContent { MainComposeContent(safeInsets = true) }
+                setContent { MainComposeContent(foregroundInsets = androidContentInsets(activity.window)) }
             }
             val restoreKeys = installVolumeKeyMapping(activity)
             val appContext = activity.applicationContext
@@ -285,7 +300,7 @@ class RwppUiFramework : UiFramework {
                 restoreLauncher = {
                     surface.uiExecutor().execute {
                         if (!surface.isClosed) {
-                            composeView.setContent { MainComposeContent(safeInsets = true) }
+                            composeView.setContent { MainComposeContent(foregroundInsets = androidContentInsets(activity.window)) }
                             composeView.visibility = View.VISIBLE
                         }
                     }
@@ -351,7 +366,7 @@ class RwppUiFramework : UiFramework {
             }
             val composeView = ComposeView(AndroidExtensionResources.context(gameActivity)).apply {
                 setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
-                setContent { MainComposeContent(showBackground = false, safeInsets = true) }
+                setContent { MainComposeContent(showBackground = false, foregroundInsets = androidContentInsets(gameActivity.window)) }
             }
             AndroidHudSurface.attach(composeView)
             container.addView(

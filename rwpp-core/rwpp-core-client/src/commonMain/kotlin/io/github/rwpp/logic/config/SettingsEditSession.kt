@@ -45,6 +45,7 @@ internal class SettingsEditSession private constructor(
         // Decode again: collections assigned to the live object must never alias the entry snapshot.
         val restored = decodeSettings()
         persistedFields.forEach { field -> field.set(settings, field.get(restored)) }
+        settings.extendIntoCutout = restored.extendIntoCutout
         settings.mouseOrderButton = restored.mouseOrderButton
         settings.mouseBuildConfirmButton = restored.mouseBuildConfirmButton
         settings.actionConfirmButtons = restored.actionConfirmButtons
@@ -81,6 +82,7 @@ internal class SettingsEditSession private constructor(
 
         private val persistedFields = Settings.serializer().descriptor.let { descriptor ->
             val observed = setOf(
+                Settings::extendIntoCutout.name,
                 Settings::mouseOrderButton.name, Settings::mouseBuildConfirmButton.name, Settings::actionConfirmButtons.name,
             )
             (0 until descriptor.elementsCount)

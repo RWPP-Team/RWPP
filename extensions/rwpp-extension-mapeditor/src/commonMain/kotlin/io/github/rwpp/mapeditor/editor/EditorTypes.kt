@@ -12,10 +12,8 @@ package io.github.rwpp.mapeditor.editor
 import io.github.rwpp.mapeditor.game.BuiltinTilesets
 import io.github.rwpp.mapeditor.game.GameAssetSource
 import io.github.rwpp.mapeditor.game.MacroBrushStore
-import io.github.rwpp.mapeditor.game.TileRaster
 import io.github.rwpp.mapeditor.game.TilesetImageLoader
 import io.github.rwpp.mapeditor.game.TilesetLibrary
-import io.github.rwpp.mapeditor.game.UnitCatalog
 import io.github.rwpp.mapeditor.tmx.FLIP_D
 import io.github.rwpp.mapeditor.tmx.FLIP_H
 import io.github.rwpp.mapeditor.tmx.FLIP_V
@@ -152,7 +150,6 @@ class EditorServices(
 ) {
     val builtins: BuiltinTilesets by lazy { BuiltinTilesets(assets) }
     val imageLoader: TilesetImageLoader by lazy { TilesetImageLoader(builtins) }
-    val units: UnitCatalog by lazy { UnitCatalog(builtins) }
     val playtest: PlaytestController = PlaytestController()
     val tilesetMemory: TilesetUiMemory by lazy { TilesetUiMemory(File(dataDirectory, "mapeditor-tileset-prefs.properties")) }
     val tilesetLibrary: TilesetLibrary by lazy { TilesetLibrary(dataDirectory, gameRoot) }
@@ -166,13 +163,6 @@ class EditorServices(
 
     /** Custom maps live in mods/maps on desktop; the game lists them as custom maps. */
     val customMapDirectory: File get() = File(gameRoot, "mods/maps")
-
-    private val unitRasters = HashMap<String, TileRaster?>()
-
-    @Synchronized
-    fun unitAtlas(imageName: String): TileRaster? = unitRasters.getOrPut(imageName.lowercase()) {
-        TilesetImageLoader.decode(builtins.readBuiltinImage(imageName))
-    }
 }
 
 enum class Tool(val key: String, val shortcut: Char) {

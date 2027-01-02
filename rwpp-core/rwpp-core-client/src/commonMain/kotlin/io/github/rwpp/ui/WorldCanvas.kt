@@ -46,8 +46,9 @@ internal expect fun registerNativeWorldCanvas(
 
 internal expect fun drawNativeWorldCanvases(engine: GameEngine)
 
-internal expect class WorldRangeShaderBinding() {
+internal expect class WorldRangeShaderBinding(orders: AeroOrderBatch, accent: androidx.compose.ui.graphics.Color) {
     fun register(density: Density, frame: () -> WorldVisuals): AutoCloseable
     fun drew(frame: WorldVisuals): Boolean
+    fun drewOrders(frame: WorldVisuals): Boolean
     fun drewSimpleEffects(frame: WorldVisuals): Boolean
 }

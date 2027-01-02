@@ -12,6 +12,8 @@ package io.github.rwpp.game.replay
 import com.corrodinggames.rts.game.Team
 import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.game.hud.isAeroLiveObserver
+import io.github.rwpp.graphics.NativeWorldFrame
+import io.github.rwpp.graphics.nativeUnitVisibleInFrame
 import com.corrodinggames.rts.game.map.Map as NativeMap
 import com.corrodinggames.rts.game.units.Unit as GameUnit
 
@@ -29,14 +31,11 @@ internal fun aeroViewerTeams(engine: GameEngine): List<Team> {
     return AeroViewerTeams.members(engine, viewer)
 }
 
-/** A unit is visible when any team in the selected player's ally group can see it. */
-internal fun aeroUnitVisible(world: io.github.rwpp.graphics.NativeWorldFrame, unit: GameUnit): Boolean {
-    val engine = world.engine
-    val teams = aeroViewerTeams(engine)
-    if (teams.isEmpty()) {
-        return io.github.rwpp.graphics.nativeUnitVisible(world, unit)
-    }
-    return teams.any { io.github.rwpp.graphics.nativeUnitVisible(world, unit, it) }
+/** Caller holds the update lock and resolves the ally group once for this frame. */
+internal fun aeroUnitVisibleInFrame(world: NativeWorldFrame, unit: GameUnit, teams: List<Team>): Boolean {
+    if (teams.isEmpty()) return nativeUnitVisibleInFrame(world, unit)
+    for (i in teams.indices) if (nativeUnitVisibleInFrame(world, unit, teams[i])) return true
+    return false
 }
 
 /** Fog grid presented to native terrain, minimap and waypoint rendering. */
@@ -45,8 +44,7 @@ internal fun aeroViewerFogGrid(engine: GameEngine): Array<ByteArray>? =
 
 /**
  * Ally membership is stable inside a session, so the member list is rebuilt only when the
- * ally signature changes. aeroUnitVisible runs once per unit and frame, and the minimap
- * samples every visible unit, so a per-call allocation is not affordable.
+ * ally signature changes.
  */
 private object AeroViewerTeams {
     private var owner: GameEngine? = null
@@ -76,8 +74,7 @@ private object AeroViewerTeams {
     }
 
     /**
-     * Allocation-free digest of the ally group. aeroUnitVisible runs once per unit and frame,
-     * and the digest still notices a mid-session AI takeover of an allied slot.
+     * The digest also notices a mid-session AI takeover of an allied slot.
      */
     private fun signature(viewer: Team): Int {
         var hash = viewer.allyTeam * 31 + 7

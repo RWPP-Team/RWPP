@@ -14,6 +14,7 @@ import io.github.rwpp.mapeditor.editor.EditorState
 import io.github.rwpp.mapeditor.editor.LoadedDocument
 import io.github.rwpp.mapeditor.editor.Stamp
 import io.github.rwpp.mapeditor.editor.UnitPreset
+import io.github.rwpp.mapeditor.game.resolveUnit
 import io.github.rwpp.mapeditor.game.GameAssetSource
 import io.github.rwpp.mapeditor.tmx.TmxMap
 import io.github.rwpp.mapeditor.tmx.TmxObject
@@ -41,6 +42,29 @@ class EditorStateTest {
         map.layers += TmxObjectGroup("Triggers")
         state.loadDocument(LoadedDocument(map, null, "test.tmx", emptyMap()))
         return state
+    }
+
+    @Test
+    fun cancelledStrokeRestoresFirstValuesAndPreservesHistory() {
+        val state = newState()
+        val layer = state.activeLayer!!
+        state.paintStamp(1, 1, Stamp.single(3))
+        state.erase(1, 1)
+        state.paintStamp(3, 2, Stamp.single(4))
+        state.cancelStroke()
+        assertTrue(layer.data.all { it == 1 })
+        assertFalse(state.dirty)
+        assertFalse(state.canUndo)
+
+        state.paintStamp(2, 2, Stamp.single(5))
+        state.commitStroke("mapeditor.history.paint")
+        state.undo()
+        state.erase(3, 3)
+        state.cancelStroke()
+        assertTrue(state.canRedo)
+        state.redo()
+        assertEquals(5, layer[2, 2])
+        assertEquals(1, layer[3, 3])
     }
 
     @Test
@@ -92,6 +116,14 @@ class EditorStateTest {
         assertNotNull(unitGroup)
         assertEquals(1, unitGroup.objects.size)
         val unit = unitGroup.objects[0]
+        assertEquals("tank", unit.name)
+        assertEquals("tank (t:2)", unit.resolveUnit(state.map)?.label)
+        state.updateObject(state.activeObjectGroupIndex, unit.id) { it.properties["team"] = "3" }
+        assertEquals("tank", unit.name)
+        assertEquals("tank (t:3)", unit.resolveUnit(state.map)?.label)
+        assertEquals("tank (t:3)", unit.copy().apply { name = "tank (t:2)" }.resolveUnit(state.map)?.label)
+        assertEquals("Alpha (t:3)", unit.copy().apply { name = "Alpha" }.resolveUnit(state.map)?.label)
+        state.undo()
         assertEquals("tank", unit.properties["unit"])
         assertEquals("2", unit.properties["team"])
         assertEquals(40.0, unit.x)
@@ -112,6 +144,29 @@ class EditorStateTest {
         assertEquals(6, state.map!!.width)
         assertEquals(6, state.map!!.height)
         assertEquals(36, state.map!!.tileLayer("Ground")!!.data.size)
+    }
+
+    @Test
+    fun temporaryImageLayerImportSurvivesReloadAndUndo() {
+        val state = newState()
+        val png = java.io.ByteArrayOutputStream().use {
+            javax.imageio.ImageIO.write(java.awt.image.BufferedImage(3, 4, 2), "png", it)
+            it.toByteArray()
+        }
+        state.addImageLayer("Reference", "old.png")
+        val map = state.map!!
+        val layer = map.layers.filterIsInstance<io.github.rwpp.mapeditor.tmx.TmxImageLayer>().single()
+        state.attachImageLayerImage(map.layers.indexOf(layer), "temporary.png", png, embed = true)
+        assertEquals("", layer.imageSource)
+        state.undo()
+        assertEquals("old.png", layer.imageSource)
+        assertEquals(null, layer.imageDataText)
+        state.redo()
+        val xml = io.github.rwpp.mapeditor.tmx.TmxSerializer.serialize(map)
+        val loaded = io.github.rwpp.mapeditor.tmx.TmxParser.parse(xml.toByteArray())
+        val image = loaded.layers.filterIsInstance<io.github.rwpp.mapeditor.tmx.TmxImageLayer>().single()
+        assertEquals("base64", image.imageDataEncoding)
+        assertTrue(java.util.Base64.getMimeDecoder().decode(image.imageDataText).contentEquals(png))
     }
 
     @Test

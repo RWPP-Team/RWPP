@@ -24,6 +24,8 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
@@ -166,10 +168,15 @@ internal fun LoadedExtensionCard(
                     text = readI18n(if (expanded) "rwpp.extensions.hideSettings" else "rwpp.extensions.settings"),
                     onClick = onToggle,
                 )
-                if (expanded) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        settings.forEach { setting ->
-                            key(setting) { ExtensionSettingRow(descriptor.id(), setting) }
+                key(settings) {
+                    val drafts = rememberSaveableStateHolder()
+                    if (expanded) drafts.SaveableStateProvider(descriptor.id()) {
+                        // One write may change other settings backed by plain configuration fields.
+                        val revision = remember { mutableIntStateOf(0) }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            settings.forEach { setting ->
+                                key(setting) { ExtensionSettingRow(descriptor.id(), setting, revision) }
+                            }
                         }
                     }
                 }
@@ -216,29 +223,37 @@ private fun LoadedExtensionIcon(extension: ExtensionHandle) {
 }
 
 @Composable
-private fun ExtensionSettingRow(extensionId: String, setting: ExtensionSetting<*>) {
+private fun ExtensionSettingRow(extensionId: String, setting: ExtensionSetting<*>, revision: MutableIntState) {
     when (setting) {
-        is ExtensionSetting.Toggle -> ExtensionSettingValue(extensionId, setting) { value, save ->
-            AeroToggleTile(setting.label, checked = value, onCheckedChange = save, modifier = Modifier.fillMaxWidth())
+        is ExtensionSetting.Toggle -> ExtensionSettingValue(extensionId, setting, revision) { value, save, enabled ->
+            AeroToggleTile(setting.label, checked = value, onCheckedChange = { save(it) },
+                enabled = enabled, modifier = Modifier.fillMaxWidth())
         }
-        is ExtensionSetting.Choice -> ExtensionSettingValue(extensionId, setting) { value, save ->
+        is ExtensionSetting.Choice -> ExtensionSettingValue(extensionId, setting, revision) { value, save, enabled ->
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(setting.label, color = MaterialTheme.colorScheme.onSurface)
                 AeroDropdownMenu(
                     items = setting.options,
                     selectedIndex = value,
-                    onItemSelected = save,
+                    onItemSelected = { save(it) },
                     modifier = Modifier.fillMaxWidth(),
+                    enabled = enabled,
                 )
             }
         }
-        is ExtensionSetting.Text -> ExtensionSettingValue(extensionId, setting) { value, save ->
-            var draft by remember(value) { mutableStateOf(value) }
+        is ExtensionSetting.Text -> ExtensionSettingValue(extensionId, setting, revision) { value, save, enabled ->
+            // An external update must not overwrite an unapplied edit.
+            var edit by rememberSaveable(setting) { mutableStateOf<String?>(null) }
+            LaunchedEffect(value) { if (edit == value) edit = null }
+            val draft = edit ?: value
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(setting.label, color = MaterialTheme.colorScheme.onSurface)
-                AeroTextField(value = draft, placeholder = "", onValueChange = { draft = it }, modifier = Modifier.fillMaxWidth())
+                AeroTextField(value = draft, placeholder = "", enabled = enabled,
+                    onValueChange = { input -> edit = input.takeUnless { it == value } },
+                    modifier = Modifier.fillMaxWidth())
                 if (draft != value) {
-                    AeroButton(text = readI18n("rwpp.extensions.applySetting"), onClick = { save(draft) })
+                    AeroButton(text = readI18n("rwpp.extensions.applySetting"), enabled = enabled,
+                        onClick = { if (save(draft)) edit = null })
                 }
             }
         }
@@ -249,30 +264,35 @@ private fun ExtensionSettingRow(extensionId: String, setting: ExtensionSetting<*
 private fun <T : Any> ExtensionSettingValue(
     extensionId: String,
     setting: ExtensionSetting<T>,
-    content: @Composable (T, (T) -> Unit) -> Unit,
+    panelRevision: MutableIntState,
+    content: @Composable (T, (T) -> Boolean, Boolean) -> Unit,
 ) {
-    var value by remember { mutableStateOf<T?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(setting) {
+    var error by remember(setting) { mutableStateOf<String?>(null) }
+    val revision = panelRevision.intValue
+    val value = setting.state?.collectAsState()?.value ?: remember(setting, revision) {
+        derivedStateOf { runCatching { setting.read() } }
+    }.value.getOrElse {
+        LaunchedEffect(setting, revision) { logger().warn("Could not read ${setting.label} for $extensionId", it) }
+        Text(readI18n("rwpp.extensions.readSettingFailed", setting.label), color = MaterialTheme.colorScheme.error)
+        return
+    }
+    val enabled = setting.enabledState?.collectAsState()?.value ?: runCatching { setting.isEnabled() }.getOrElse {
+        LaunchedEffect(setting) { logger().warn("Could not check ${setting.label} for $extensionId", it) }
+        Text(readI18n("rwpp.extensions.readSettingFailed", setting.label), color = MaterialTheme.colorScheme.error)
+        false
+    }
+    content(value, save@{ requested ->
         try {
-            value = setting.read()
+            if (!enabled || !(setting.enabledState?.value ?: setting.isEnabled())) return@save false
+            setting.write(requested)
+            panelRevision.intValue++
+            error = null
+            true
         } catch (failure: Exception) {
-            logger().warn("Could not read setting $setting.label for $extensionId", failure)
-            error = "rwpp.extensions.readSettingFailed"
+            logger().warn("Could not apply ${setting.label} for $extensionId", failure)
+            error = "rwpp.extensions.applySettingFailed"
+            false
         }
-    }
-    value?.let { current ->
-        content(current) { requested ->
-            try {
-                setting.write(requested)
-                value = setting.read()
-                error = null
-            } catch (failure: Exception) {
-                logger().warn("Could not apply setting $setting.label for $extensionId", failure)
-                error = "rwpp.extensions.applySettingFailed"
-            }
-        }
-    }
+    }, enabled)
     error?.let { Text(readI18n(it, setting.label), color = MaterialTheme.colorScheme.error) }
 }

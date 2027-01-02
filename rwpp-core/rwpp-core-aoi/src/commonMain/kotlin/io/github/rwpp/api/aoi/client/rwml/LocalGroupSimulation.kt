@@ -578,7 +578,13 @@ class LocalGroupSimulation(private val engine: RWGameEngine, private val project
         pruneBirthLineage()
         NativeObstacleCosts.flush(engine)
         if (SessionMode.nativeGuest) workFeedback.commit(frame, projection, delivery.reset)
-        if (SessionMode.nativeGuest) refreshLostGroups()
+        if (SessionMode.nativeGuest) {
+            val predicted = if (anchors.isEmpty()) emptySet() else anchors.keys.flatMapTo(HashSet()) {
+                pending[it]?.intent?.unitHandles.orEmpty()
+            }
+            projection.reconcileSamples(predicted)
+            refreshLostGroups()
+        }
         compareDigests(frame)
         NativeUnitAccounting.reconcile(engine)
         committedFrames++

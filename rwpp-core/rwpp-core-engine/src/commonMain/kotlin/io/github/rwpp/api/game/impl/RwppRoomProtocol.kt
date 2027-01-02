@@ -12,6 +12,7 @@ import com.corrodinggames.rts.gameFramework.network.Connection
 import com.corrodinggames.rts.gameFramework.network.NetworkEngine
 import com.corrodinggames.rts.gameFramework.network.Packet
 import io.github.rwml.api.Rwml
+import io.github.rwpp.api.aoi.api.runtime.ProtectedSessionBridge
 import io.github.rwpp.api.appKoin
 import io.github.rwpp.api.command.CommandText
 import io.github.rwpp.api.event.EventOwner
@@ -25,14 +26,21 @@ import io.github.rwpp.api.game.mode.RoomGameMode
 import io.github.rwpp.api.game.mode.gameModes
 import io.github.rwpp.api.game.mode.validGameModeId
 import io.github.rwpp.api.net.*
-import java.util.WeakHashMap
+import io.github.rwpp.api.net.impl.NativeCommandPayload
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.WeakHashMap
 
 object RwppRoomProtocol {
-    private val admissionVersions = WeakHashMap<Connection, Int>()
+    /** Same session boundary as NativeMapEdges. Read directly on the simulation thread. */
+    @Volatile var movementOptions = RwppRoomOptions()
+        internal set
+    private val registrations = WeakHashMap<Connection, RwppRoomHello>()
+    private val admitted = WeakHashMap<Connection, Boolean>()
     private val sentOptions = WeakHashMap<Connection, RwppRoomOptions>()
     private val sentModes = WeakHashMap<Connection, List<RoomGameMode>>()
     private val lastForcedSyncNanos = WeakHashMap<Connection, Long>()
@@ -47,6 +55,8 @@ object RwppRoomProtocol {
         NativeRoomOperations.install(owner)
         NativeRoomInputModeration.install(owner)
         val net = appKoin.get<Net>()
+        RoomWorldSync.install(owner, net)
+        ModWorldSync.install(owner, net)
         net.payloadRegistry.register(owner, optionsKey) { connection, options ->
             val network = GameEngine.getInstance()?.networkEngine ?: return@register
             if (!network.isServer && connection === network.clientConnection) room()?.setSessionRwppOptions(options)
@@ -69,52 +79,64 @@ object RwppRoomProtocol {
         }
     }
 
+    private fun requiredRoutes() = appKoin.get<Net>().payloadRegistry.registrationCapabilities(
+        buildList {
+            addAll(ProtectedSessionBridge.current.admissionKeys)
+            add(optionsKey)
+            add(RoomWorldSync.key)
+            if (!movementOptions.aoiEnabled) add(ModWorldSync.key)
+        }
+    )
+
     fun beforeNativeSend(network: NetworkEngine, packet: Packet) {
-        if (network.isServer || packet.type != 110 || isRcnRoomQuery(network.queryString) ||
-            NativeGameLifecycle.isRcnConnection() || !hasRwppClient()) return
-        packet.data = packet.data?.let(RwppRoomHello::append) ?: return
+        if (network.isServer || packet.type != 110) return
+        val version = clientVersion() ?: return
+        val body = packet.data ?: return
+        val routes = requiredRoutes() ?: byteArrayOf()
+        packet.data = if (isRcnRoomQuery(network.queryString) || NativeCommandPayload.isRcn(network)) {
+            RwppRoomHello.encodeRelay(body, version, routes)
+        } else {
+            RwppRoomHello.append(body, version, routes)
+        }
     }
 
     fun onNativePacketStarting(network: NetworkEngine, packet: Packet) {
         if (!network.isServer || packet.type != 110) return
         val connection = packet.connection ?: return
-        synchronized(admissionVersions) {
-            admissionVersions[connection] = RwppRoomHello.parse(packet.data ?: ByteArray(0))
+        val body = packet.data ?: return
+        val relay = connection.parent != null && NativeCommandPayload.isRcn(network)
+        val registration = if (relay) RwppRoomHello.decodeRelay(body) else null
+        if (registration != null) packet.data = registration.first
+        if (room()?.rwppOptions?.value?.exclusive != true) return
+        val hello = if (relay) registration?.second else RwppRoomHello.parse(body)
+        synchronized(registrations) {
+            if (hello == null) registrations.remove(connection) else registrations[connection] = hello
         }
     }
 
+    // Called by onPlayerJoining before the engine assigns a slot, including reconnects.
     fun admissionRejection(connection: Connection): String? {
         if (room()?.rwppOptions?.value?.exclusive != true) return null
-        // RCN forwards unmodified registration. The native command carrier negotiates after joining.
-        if (GameEngine.getInstance().networkEngine.usingRelayServer) return null
-        val reported = synchronized(admissionVersions) { admissionVersions[connection] }
-        return when (reported) {
-            RwppRoomHello.VERSION -> null
-            null, RwppRoomHello.MISSING -> CommandText.text("rwpp.room.exclusive.required")
-            // Name both versions: the usual cause is one side running an older extension build.
-            else -> CommandText.text(
-                "rwpp.room.exclusive.incompatibleVersion",
-                reported.toString(),
-                RwppRoomHello.VERSION.toString(),
-            )
+        val hello = synchronized(registrations) { registrations.remove(connection) }
+        val version = clientVersion() ?: return CommandText.text("rwpp.room.exclusive.hostUnavailable")
+        if (hello == null) return CommandText.text("rwpp.room.exclusive.required", version)
+        if (hello.version != version) {
+            return CommandText.text("rwpp.room.exclusive.incompatibleVersion", hello.version, version)
         }
+        val routes = requiredRoutes()
+        if (routes == null || !hello.supports(routes)) {
+            return CommandText.text("rwpp.room.exclusive.incompatibleBuild", version)
+        }
+        // Seed only our own validated control frame. Optional extensions are advertised after registration.
+        appKoin.get<Net>().payloadRegistry.dispatchEnvelope(routes, connection, PacketDirection.CLIENT_TO_SERVER, true)
+        synchronized(admitted) { admitted[connection] = true }
+        return null
     }
 
-    fun isAdmitted(connection: Connection) = synchronized(admissionVersions) {
-        admissionVersions[connection] == RwppRoomHello.VERSION
-    }
+    fun isAdmitted(connection: Connection) = synchronized(admitted) { admitted[connection] == true }
 
     fun broadcastOptions(network: NetworkEngine) {
-        val options = room()?.rwppOptions?.value
-        val net = appKoin.get<Net>()
-        for (candidate in network.connections) {
-            val peer = candidate as? Connection ?: continue
-            if (options?.hybridSync == true && peer.connected && peer.player != null &&
-                eligiblePeer(network, peer) && !net.supportsPayload(peer, optionsKey)
-            ) {
-                runCatching { net.negotiatePayloadsToClient(peer) }
-                    .onFailure { io.github.rwpp.api.logging.logger().warn("Could not re-negotiate RWPP options with peer", it) }
-            }
+        for (peer in network.connections) if (peer is Connection && peer.connected && peer.player != null) {
             onPeerPayload(peer)
         }
     }
@@ -129,12 +151,8 @@ object RwppRoomProtocol {
         }
     }
 
-    fun supportsOptions(net: Net, connection: Connection?): Boolean =
-        net.supportsPayload(connection, optionsKey)
-
     fun eligiblePeer(network: NetworkEngine, peer: Connection): Boolean =
-        if (network.usingRelayServer) peer.parent != null
-        else isAdmitted(peer) || appKoin.get<Net>().supportsPayload(peer, optionsKey)
+        (!network.usingRelayServer || peer.parent != null) && isAdmitted(peer)
 
     fun onPeerPayload(connection: Connection, force: Boolean = false) {
         val currentRoom = room() ?: return
@@ -216,10 +234,9 @@ object RwppRoomProtocol {
 
     private fun room() = appKoin.get<Game>().gameRoom as? GameRoomImpl
 
-    private fun hasRwppClient() = runCatching {
-        io.github.rwpp.api.ApiRuntime.extensionContext.extensionId() == "io.github.rwpp" ||
-            Rwml.get()?.manager()?.handles().orEmpty().any { it.isEnabled && it.descriptor().id() == "io.github.rwpp" }
-    }.getOrDefault(false)
+    private fun clientVersion(): String? = Rwml.get()?.manager()?.handles().orEmpty()
+        .firstOrNull { it.isEnabled && it.descriptor().id() == "io.github.rwpp" }
+        ?.descriptor()?.version()?.takeIf(RwppRoomHello::validVersion)
 }
 
 internal object RoomGameModesCodec : PayloadCodec<List<RoomGameMode>> {
@@ -262,7 +279,6 @@ internal object RoomGameModesCodec : PayloadCodec<List<RoomGameMode>> {
             mode.displayName.none(Char::isISOControl))
     }
 }
-
 internal object RwppRoomOptionsCodec : PayloadCodec<RwppRoomOptions> {
     const val MAX_BYTES = 4_500_000
 
@@ -333,21 +349,111 @@ internal object RwppRoomOptionsCodec : PayloadCodec<RwppRoomOptions> {
     }
 }
 
-/** Fixed-length suffix on native registration packet 110, outside the original fields. */
-object RwppRoomHello {
-    const val MISSING = -1
-    const val VERSION = 9
-    private const val MAX_REGISTRATION_BYTES = 10_000
-    private val magic = byteArrayOf(0x52, 0x57, 0x50, 0x50, 0x52, 0x4d, 0x0d, 0x0a)
+/** Native registration (110). Release versions and wire schemas are independent. */
+internal class RwppRoomHello private constructor(
+    val version: String,
+    private val protocol: Int,
+    private val routeDigest: ByteArray,
+) {
+    fun supports(expected: ByteArray) = protocol == VERSION && routeDigest.contentEquals(digest(expected))
 
-    fun append(body: ByteArray): ByteArray = if (parse(body) == MISSING && body.size <= MAX_REGISTRATION_BYTES - magic.size - 1) {
-        body + byteArrayOf(VERSION.toByte()) + magic
-    } else body
+    companion object {
+        const val VERSION = 9
+        private const val MAX_REGISTRATION_BYTES = 10_000
+        private val magic = byteArrayOf(0x52, 0x57, 0x50, 0x50, 0x4a, 0x4e, 0x0d, 0x0a)
+        private val release = Regex("[A-Za-z0-9][A-Za-z0-9._+~-]{0,95}")
+        fun validVersion(value: String) = release.matches(value)
 
-    fun parse(body: ByteArray): Int {
-        val start = body.size - magic.size
-        if (start < 1 || body.size > MAX_REGISTRATION_BYTES) return MISSING
-        for (i in magic.indices) if (body[start + i] != magic[i]) return MISSING
-        return body[start - 1].toInt() and 0xff
+        private fun digest(routes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(routes)
+
+        // RCN rebuilds 110 from its native fields. Restore gameTitle (Connection.packageName)
+        // before native dispatch so other join hooks see the original package name.
+        private const val MARKER = ";RWPP/"
+        private val relaySuffix = Regex("([0-9]{1,3})/(${release.pattern})/([0-9a-f]{64})")
+
+        fun encodeRelay(body: ByteArray, version: String, routes: ByteArray): ByteArray {
+            if (!validVersion(version)) return body
+            val field = titleField(body) ?: return body
+            if (MARKER in field.title) return body
+            val suffix = "$MARKER$VERSION/$version/${digest(routes).toHexString()}"
+            if (body.size + suffix.length > MAX_REGISTRATION_BYTES) return body
+            return field.replace(body, field.title + suffix)
+        }
+
+        fun decodeRelay(body: ByteArray): Pair<ByteArray, RwppRoomHello>? {
+            val field = titleField(body) ?: return null
+            val start = field.title.indexOf(MARKER)
+            if (start < 0) return null
+            val suffix = relaySuffix.matchEntire(field.title.substring(start + MARKER.length)) ?: return null
+            val (protocol, version, hash) = suffix.destructured
+            val original = field.replace(body, field.title.substring(0, start))
+            return original to RwppRoomHello(version, protocol.toInt(), hash.hexToByteArray())
+        }
+
+        private class TitleField(val title: String, val start: Int, val end: Int) {
+            fun replace(body: ByteArray, value: String): ByteArray {
+                val buffer = ByteArrayOutputStream(body.size + value.length - title.length)
+                DataOutputStream(buffer).use {
+                    it.write(body, 0, start)
+                    it.writeUTF(value)
+                    it.write(body, end, body.size - end)
+                }
+                return buffer.toByteArray()
+            }
+        }
+
+        private fun titleField(body: ByteArray): TitleField? {
+            if (body.size > MAX_REGISTRATION_BYTES) return null
+            return try {
+                with(DataInputStream(ByteArrayInputStream(body))) {
+                    if (readUTF() != "com.corrodinggames.rts" || readInt() != 5) return null
+                    readInt() // game version
+                    readInt() // version code
+                    readUTF() // player name
+                    if (readBoolean()) readUTF() // optional password hash
+                    val start = body.size - available()
+                    val title = readUTF()
+                    val end = body.size - available()
+                    readUTF() // client ID
+                    readInt() // checksum
+                    readUTF() // integrity response
+                    readUTF() // extra challenge
+                    TitleField(title, start, end)
+                }
+            } catch (_: IOException) {
+                null
+            }
+        }
+
+        fun append(body: ByteArray, version: String, routes: ByteArray): ByteArray {
+            if (!validVersion(version) || parse(body) != null) return body
+            val size = 1 + version.length + routes.size
+            if (size > MAX_REGISTRATION_BYTES - body.size - magic.size - 3) return body
+            val buffer = ByteArrayOutputStream(body.size + size + magic.size + 3)
+            DataOutputStream(buffer).use {
+                it.write(body)
+                it.writeByte(version.length)
+                it.writeBytes(version)
+                it.write(routes)
+                it.writeShort(size)
+                it.writeByte(VERSION)
+                it.write(magic)
+            }
+            return buffer.toByteArray()
+        }
+
+        fun parse(body: ByteArray): RwppRoomHello? {
+            val end = body.size - magic.size - 3
+            if (end < 2 || body.size > MAX_REGISTRATION_BYTES) return null
+            for (i in magic.indices) if (body[end + 3 + i] != magic[i]) return null
+            val size = ((body[end].toInt() and 255) shl 8) or (body[end + 1].toInt() and 255)
+            if (size !in 2..end) return null
+            val start = end - size
+            val length = body[start].toInt() and 255
+            if (length !in 1..96 || length >= size) return null
+            val version = String(body, start + 1, length, Charsets.US_ASCII)
+            if (!validVersion(version)) return null
+            return RwppRoomHello(version, body[end + 2].toInt() and 255, digest(body.copyOfRange(start + 1 + length, end)))
+        }
     }
 }

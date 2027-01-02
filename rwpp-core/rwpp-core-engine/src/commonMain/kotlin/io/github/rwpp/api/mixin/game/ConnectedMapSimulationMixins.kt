@@ -55,13 +55,6 @@ object ConnectedMapUnitMixin {
     private const val WAYPOINT = "Lcom/corrodinggames/rts/game/units/Waypoint;"
     private const val MOVE_DIRECTIVE = "Lcom/corrodinggames/rts/game/units/MoveDirective;"
 
-    @AsmInject(
-        method = "updateWaypointMovement(Lcom/corrodinggames/rts/gameFramework/GameEngine;FLcom/corrodinggames/rts/game/units/Waypoint;Lcom/corrodinggames/rts/game/units/MoveDirective;)V",
-        target = InjectionPoint.HEAD,
-        require = 1,
-    )
-    fun steer(callback: CallbackInfo, receiver: Any) = NativeMapEdges.steerTowardSeam(receiver as OrderableUnit)
-
     @Redirect(method = "isTargetInRange(${UNIT})Z", target = DISTANCE, require = 1)
     fun range(x: Float, y: Float, toX: Float, toY: Float) = NativeMapEdges.distanceSquared(x, y, toX, toY)
 
@@ -87,15 +80,19 @@ object ConnectedMapUnitMixin {
     @Redirect(method = "updateTurretFiring(Lcom/corrodinggames/rts/gameFramework/GameEngine;F)V", target = ANGLE, require = 1)
     fun aim(x: Float, y: Float, toX: Float, toY: Float) = NativeMapEdges.angle(x, y, toX, toY)
 
+    // Connected maps keep seam-aware queries. Closed exclusive rooms are
+    // handled at the collision phase boundary by ClientCollisionOrderMixin.
     @Redirect(method = "updateAllCollisions(F)V", target = COLLECT_NEARBY, require = 1)
     fun collisionCandidates(index: Any, x: Float, y: Float, radius: Float, targets: Any) =
         ConnectedMapSpatial.collectNearby(index as UnitGeoIndex, x, y, radius, targets as UnitList)
 
     @Redirect(method = "resolveUnitCollision(${UNIT}FZ)V", target = DISTANCE, require = 1)
-    fun collisionDistance(x: Float, y: Float, toX: Float, toY: Float) = NativeMapEdges.distanceSquared(x, y, toX, toY)
+    fun collisionDistance(x: Float, y: Float, toX: Float, toY: Float) =
+        NativeMapEdges.distanceSquared(x, y, toX, toY)
 
     @Redirect(method = "resolveUnitCollision(${UNIT}FZ)V", target = ANGLE, require = 1)
-    fun collisionDirection(x: Float, y: Float, toX: Float, toY: Float) = NativeMapEdges.angle(x, y, toX, toY)
+    fun collisionDirection(x: Float, y: Float, toX: Float, toY: Float) =
+        NativeMapEdges.angle(x, y, toX, toY)
 }
 
 @AsmMixin("com/corrodinggames/rts/game/units/PassiveTargetCallback")

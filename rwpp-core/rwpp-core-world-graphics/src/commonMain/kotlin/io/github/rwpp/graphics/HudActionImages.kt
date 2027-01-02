@@ -67,8 +67,9 @@ fun SpecialAction.hudIconRequest(target: GameUnit): HudIconRequest {
 }
 
 /** Native unit icon request used by unit type pickers outside the in-game action bar. */
-fun UnitTypeInterface.hudIconRequest(team: Team): HudIconRequest {
-    val texture = buildIcon
+fun UnitTypeInterface.hudIconRequest(team: Team): HudIconRequest = unitIconRequest(team, buildIcon)
+
+private fun UnitTypeInterface.unitIconRequest(team: Team, texture: BitmapOrTexture?): HudIconRequest {
     val width = texture?.width ?: 0
     val height = texture?.height ?: 0
     return HudIconRequest(
@@ -82,7 +83,7 @@ fun UnitTypeInterface.hudIconRequest(team: Team): HudIconRequest {
     )
 }
 
-/** One producer at the native drawAll boundary under renderLock; consumers only enqueue/read. */
+/** Native drawing is serialized by renderLock, including when an editor pauses drawAll. */
 object ActionImages {
     private val lock = Any()
     private val images = LinkedHashMap<HudIconKey, ImageBitmap?>()
@@ -104,6 +105,15 @@ object ActionImages {
 
     fun loadUnitType(type: UnitTypeInterface, team: Team, visible: Boolean = false): ImageBitmap? =
         request(type.hudIconRequest(team), visible)
+
+    /** Editor objects always use UnitType.drawUnit, even if the build menu supplies a static icon. */
+    fun loadUnitSprite(type: UnitTypeInterface, team: Team): ImageBitmap? {
+        return request(type.unitIconRequest(team, null), visible = true)
+    }
+
+    fun hasPendingImages(): Boolean = synchronized(lock) {
+        visiblePending.isNotEmpty() || pending.isNotEmpty() || inFlight.isNotEmpty()
+    }
 
     fun request(request: HudIconRequest, visible: Boolean = false): ImageBitmap? = synchronized(lock) {
         val key = request.key

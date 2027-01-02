@@ -68,8 +68,9 @@ import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Decoded tileset image plus the average color of every tile (minimap / far zoom). */
-class TilesetImage(val raster: TileRaster, val bitmap: ImageBitmap, val averageColors: IntArray)
+/** Large embedded sheets keep just the bitmap. The optimizer preserves their original bytes
+ * when there is no CPU raster to repack. */
+class TilesetImage(val raster: TileRaster?, val bitmap: ImageBitmap, val averageColors: IntArray)
 
 /** A map prepared off the UI thread, ready to become the current document. */
 class LoadedDocument(
@@ -161,6 +162,7 @@ class EditorState(val services: EditorServices) {
     private var historyIndex = -1
     var historyRevision by mutableIntStateOf(0)
         private set
+    private val strokeTilesets = mutableListOf<TmxTileset>()
     private val strokePatches = LinkedHashMap<Long, IntArray>()
     private var clipboard: TmxObject? = null
 
@@ -247,6 +249,7 @@ class EditorState(val services: EditorServices) {
         historyIndex = -1
         historyRevision++
         strokePatches.clear()
+        strokeTilesets.clear()
         selectedObjectId = -1
         lastPickedCandidates = emptyList()
         val rememberedKey = services.tilesetMemory.lastActiveTilesetKey
@@ -271,6 +274,8 @@ class EditorState(val services: EditorServices) {
         history.clear()
         historyIndex = -1
         historyRevision++
+        strokePatches.clear()
+        strokeTilesets.clear()
         issues = emptyList()
         selectedObjectId = -1
         lastPickedCandidates = emptyList()
@@ -304,6 +309,27 @@ class EditorState(val services: EditorServices) {
     }
 
     private fun loadImage(tileset: TmxTileset, directory: File?): TilesetImage? {
+        tileset.embeddedPng?.let { encoded ->
+            val bytes = runCatching { Base64.getMimeDecoder().decode(encoded) }.getOrNull()
+            if (bytes != null) {
+                val raster = TilesetImageLoader.decode(bytes)?.let { TilesetImageLoader.applyColorKey(it, tileset.imageTrans) }
+                val bitmap = if (raster != null) {
+                    imageBitmapFromArgb(raster.width, raster.height, raster.pixels)
+                } else {
+                    // Community maps can use a single embedded JPEG for the entire ground layer.
+                    // Keep the preview service's smaller limit and allow up to 64 MiB of ARGB here.
+                    runCatching {
+                        decodeImageLayerBitmap(bytes, 8192, tileset.imageTrans, fullSizePixelLimit = 4096L * 4096)?.bitmap
+                    }.getOrNull()
+                }
+                if (bitmap != null) {
+                    tileset.builtin = false
+                    tileset.missing = false
+                    tileset.syncGeometry(bitmap.width, bitmap.height)
+                    return TilesetImage(raster, bitmap, averageColors(tileset, raster, bitmap))
+                }
+            }
+        }
         val isBuiltinCandidate = tileset.embeddedPng == null &&
             tileset.image.isNotEmpty() &&
             services.builtins.isBuiltinImage(tileset.image)
@@ -314,11 +340,11 @@ class EditorState(val services: EditorServices) {
             builtinTilesetImageCache[cacheKey]?.let { cached ->
                 tileset.builtin = true
                 tileset.missing = false
-                tileset.syncGeometry(cached.raster.width, cached.raster.height)
+                tileset.syncGeometry(cached.bitmap.width, cached.bitmap.height)
                 return cached
             }
         }
-        val raster = services.imageLoader.load(tileset, directory) ?: return null
+        val raster = services.imageLoader.loadExternal(tileset, directory) ?: return null
         val loaded = TilesetImage(raster, imageBitmapFromArgb(raster.width, raster.height, raster.pixels), averageColors(tileset, raster))
         if (cacheKey != null && tileset.builtin) {
             builtinTilesetImageCache[cacheKey] = loaded
@@ -634,6 +660,16 @@ class EditorState(val services: EditorServices) {
     /** Paints with the NotTiled-style auto-tile brush OR the selected Macro Brush preset, honoring live symmetry. */
     fun paintAutoTile(centerX: Int, centerY: Int) {
         val current = map ?: return
+        val count = current.tilesets.size
+        try {
+            applyAutoTile(current, centerX, centerY)
+        } finally {
+            // Auto-tiling lazily imports terrain and transition sheets during the stroke.
+            for (i in count until current.tilesets.size) strokeTilesets += current.tilesets[i]
+        }
+    }
+
+    private fun applyAutoTile(current: TmxMap, centerX: Int, centerY: Int) {
         val macro = activeMacroPreset()
         if (macro != null) {
             val (primaryPair, itemsPair) = resolveMacroLayers(current, macro.targetLayer) ?: return
@@ -900,8 +936,40 @@ class EditorState(val services: EditorServices) {
         if (minX <= maxX && minY <= maxY) notifyTiles(minX, minY, maxX, maxY)
     }
 
+    /** A second pointer can turn a live stroke into navigation before it enters undo history. */
+    fun cancelStroke() {
+        if (strokeTilesets.isNotEmpty()) {
+            for (sheet in strokeTilesets) {
+                map?.tilesets?.remove(sheet)
+                imageMap.remove(sheet)
+            }
+            strokeTilesets.clear()
+            bumpStructure()
+        }
+        if (strokePatches.isEmpty()) return
+        var left = Int.MAX_VALUE
+        var top = Int.MAX_VALUE
+        var right = -1
+        var bottom = -1
+        for (patch in strokePatches.values) {
+            val layer = map?.layers?.getOrNull(patch[0]) as? TmxTileLayer ?: continue
+            val index = patch[1]
+            if (index !in layer.data.indices) continue
+            layer.data[index] = patch[2]
+            val x = index % layer.width
+            val y = index / layer.width
+            left = min(left, x)
+            top = min(top, y)
+            right = max(right, x)
+            bottom = max(bottom, y)
+        }
+        strokePatches.clear()
+        if (left <= right) notifyTiles(left, top, right, bottom)
+    }
+
     /** Ends a stroke: all patches since the last commit become one undo step. */
     fun commitStroke(labelKey: String) {
+        strokeTilesets.clear()
         if (strokePatches.isEmpty()) return
         val patches = strokePatches.values.toList()
         strokePatches.clear()
@@ -987,7 +1055,7 @@ class EditorState(val services: EditorServices) {
         insertLayer(layer, "mapeditor.history.addImageLayer", position)
     }
 
-    fun attachImageLayerImage(index: Int, sourcePath: String, bytes: ByteArray) {
+    fun attachImageLayerImage(index: Int, sourcePath: String, bytes: ByteArray, embed: Boolean = false) {
         val current = map ?: return
         val layer = current.layers.getOrNull(index) as? TmxImageLayer ?: return
         val decoded = decodeImageLayerBitmap(bytes, maxDimension = 2048, transHex = layer.imageTrans)
@@ -995,24 +1063,39 @@ class EditorState(val services: EditorServices) {
             setStatus("mapeditor.status.imageInvalid", error = true)
             return
         }
-        val beforeSource = layer.imageSource
-        val beforeW = layer.imageWidth
-        val beforeH = layer.imageHeight
-        val beforeMissing = layer.missing
+        val before = layer.copyShallow()
         val beforeImg = layerImageMap[layer]
-        fun applyState(src: String, w: Int, h: Int, missing: Boolean, img: DecodedImageLayer?) {
-            layer.imageSource = src
-            layer.imageWidth = w
-            layer.imageHeight = h
-            layer.missing = missing
+        val after = layer.copyShallow().apply {
+            // Android's picker copy is temporary. Keep its bytes in the TMX image data.
+            imageSource = if (embed) "" else sourcePath
+            properties.remove(TmxTileset.EMBEDDED_PNG)
+            imageDataText = if (embed) Base64.getEncoder().encodeToString(bytes) else null
+            imageDataEncoding = if (embed) "base64" else null
+            imageFormat = if (embed) sourcePath.substringAfterLast('.', "").lowercase().takeIf {
+                it in setOf("png", "jpg", "jpeg", "bmp", "webp")
+            } else null
+            imageWidth = decoded.sourceWidth
+            imageHeight = decoded.sourceHeight
+            missing = false
+        }
+        fun applyState(snapshot: TmxImageLayer, img: DecodedImageLayer?) {
+            layer.imageSource = snapshot.imageSource
+            layer.imageDataText = snapshot.imageDataText
+            layer.imageDataEncoding = snapshot.imageDataEncoding
+            layer.imageFormat = snapshot.imageFormat
+            layer.properties.remove(TmxTileset.EMBEDDED_PNG)
+            snapshot.embeddedPng?.let { layer.properties[TmxTileset.EMBEDDED_PNG] = it }
+            layer.imageWidth = snapshot.imageWidth
+            layer.imageHeight = snapshot.imageHeight
+            layer.missing = snapshot.missing
             if (img == null) layerImageMap.remove(layer) else layerImageMap[layer] = img
         }
-        applyState(sourcePath, decoded.sourceWidth, decoded.sourceHeight, false, decoded)
+        applyState(after, decoded)
         pushHistory(
             HistoryEntry(
                 labelKey = "mapeditor.history.attachImage",
-                undo = { applyState(beforeSource, beforeW, beforeH, beforeMissing, beforeImg) },
-                redo = { applyState(sourcePath, decoded.sourceWidth, decoded.sourceHeight, false, decoded) },
+                undo = { applyState(before, beforeImg) },
+                redo = { applyState(after, decoded) },
             ),
         )
         bumpStructure()
@@ -1531,7 +1614,7 @@ class EditorState(val services: EditorServices) {
             if (preset.customUnit != null) properties["customUnit"] = preset.customUnit else properties["unit"] = preset.unit
             TmxObject(
                 id = current.allocateObjectId(),
-                name = "$unitName (t:$team)",
+                name = unitName,
                 type = "unit",
                 x = px,
                 y = py,
@@ -1875,8 +1958,8 @@ class EditorState(val services: EditorServices) {
         if (tileset.source != null) tileset.source = null
         val mapDir = file?.absoluteFile?.parentFile
         val reloaded = loadImage(tileset, mapDir) ?: beforeImg?.also {
-            tileset.syncGeometry(it.raster.width, it.raster.height)
-        }?.let { TilesetImage(it.raster, it.bitmap, averageColors(tileset, it.raster)) }
+            tileset.syncGeometry(it.bitmap.width, it.bitmap.height)
+        }?.let { TilesetImage(it.raster, it.bitmap, averageColors(tileset, it.raster, it.bitmap)) }
         if (reloaded != null) imageMap[tileset] = reloaded
         val after = tileset.copyDefinition()
         val afterImg = imageMap[tileset]
@@ -2331,17 +2414,35 @@ class EditorState(val services: EditorServices) {
         const val MIN_ZOOM = 0.02f
         const val MAX_ZOOM = 8f
 
-        fun averageColors(tileset: TmxTileset, raster: TileRaster): IntArray {
+        private fun averageColors(tileset: TmxTileset, raster: TileRaster?, bitmap: ImageBitmap): IntArray {
+            if (raster != null) return averageColors(tileset, raster)
+            // Read a strip at a time instead of duplicating the whole atlas in the Java heap.
+            val rows = min(bitmap.height, tileset.tileHeight.coerceIn(1, 64))
+            val pixels = IntArray(bitmap.width * rows)
+            var top = -rows
+            return sampleColors(tileset, bitmap.width, bitmap.height) { x, y ->
+                if (y < top || y >= top + rows) {
+                    top = y
+                    bitmap.readPixels(pixels, 0, top, bitmap.width, min(rows, bitmap.height - top))
+                }
+                pixels[(y - top) * bitmap.width + x]
+            }
+        }
+
+        fun averageColors(tileset: TmxTileset, raster: TileRaster): IntArray =
+            sampleColors(tileset, raster.width, raster.height) { x, y -> raster.pixels[y * raster.width + x] }
+
+        private inline fun sampleColors(tileset: TmxTileset, width: Int, height: Int, pixelAt: (Int, Int) -> Int): IntArray {
             val count = max(tileset.tileCount, 0)
             return IntArray(count) { local ->
-                val (sx, sy, sw, sh) = tileset.sourceRect(local).let { listOf(it[0], it[1], it[2], it[3]) }
+                val (sx, sy, sw, sh) = tileset.sourceRect(local)
                 var a = 0L; var r = 0L; var g = 0L; var b = 0L; var n = 0L
                 val step = max(1, min(sw, sh) / 5)
                 var y = sy
-                while (y < sy + sh && y < raster.height) {
+                while (y < sy + sh && y < height) {
                     var x = sx
-                    while (x < sx + sw && x < raster.width) {
-                        val pixel = raster.pixels[y * raster.width + x]
+                    while (x < sx + sw && x < width) {
+                        val pixel = pixelAt(x, y)
                         val alpha = pixel ushr 24
                         a += alpha; r += ((pixel shr 16) and 0xFF) * alpha; g += ((pixel shr 8) and 0xFF) * alpha; b += (pixel and 0xFF) * alpha
                         n++

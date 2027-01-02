@@ -102,6 +102,7 @@ class ProjectionSession(
     private var budgetTick = -1L
     private val observations = HashMap<Int, Pair<EntityState, Long>>()
     private var observer = observer
+    internal var nativeCorrections = false
 
     fun setObserver(value: Boolean) {
         observer = value
@@ -146,7 +147,21 @@ class ProjectionSession(
             val actions = if (world.visibility.canControl(team, e)) e.actions else emptyList()
             val before = baseline[handle]
             if (localSimulation && !full && before != null && before.type == e.type && before.ownerTeam == e.ownerTeam) {
-                if (before.actions != actions) current[handle] = before.copy(actions = actions)
+                // Native guests simulate between samples. Only send changes for already admitted
+                // units, staggered by handle so large battles don't burst on the same tick.
+                val sample = nativeCorrections && policy != null &&
+                    (world.tick + handle) % policy.interval == 0L
+                // Idle hover/bob animation is private to each renderer.
+                if (sample && (before.x != e.x || before.y != e.y ||
+                        before.hitPoints != e.hitPoints || before.shield != e.shield ||
+                        before.maxHitPoints != e.maxHitPoints || before.maxShield != e.maxShield)
+                ) {
+                    current[handle] = before.copy(
+                        x = e.x, y = e.y, height = e.height, actions = actions,
+                        hitPoints = e.hitPoints.coerceAtLeast(0f), maxHitPoints = e.maxHitPoints,
+                        shield = e.shield.coerceAtLeast(0f), maxShield = e.maxShield,
+                    )
+                } else if (before.actions != actions) current[handle] = before.copy(actions = actions)
                 return@forEach
             }
             val observed = observations[handle]

@@ -17,6 +17,7 @@ import io.github.rwpp.mixin.performance.NativeJavaCanvasFontWidthMixin
 import io.github.rwpp.mixin.performance.NativePostDisplacementSkipMixin
 import io.github.rwpp.mixin.performance.NativeTriggerEnginePerfMixin
 import io.github.rwpp.mixin.performance.NativeUnitDetectPerfMixin
+import io.github.rwpp.api.mixin.event.TriggerMoveDeterminismMixin
 import kim.der.relaycn.asm.AsmRegistry
 import kim.der.relaycn.asm.transformer.AsmProcessor
 import org.newdawn.slick.Color
@@ -200,6 +201,18 @@ class NativeEnginePerformanceTest {
             mixins = listOf(NativeUnitDetectPerfMixin::class.java),
             expectedHooks = listOf(
                 Triple("isUnitCountInRange", "(Lcom/corrodinggames/rts/gameFramework/trigger/MapTrigger;)Z", "evaluateSpatialUnitDetect"),
+            ),
+        )
+        verifyWeave(
+            targetInternalName = "com/corrodinggames/rts/gameFramework/trigger/TriggerActivator",
+            mixins = listOf(TriggerMoveDeterminismMixin::class.java),
+            expectedHooks = listOf(
+                Triple(
+                    "activate",
+                    "(Lcom/corrodinggames/rts/gameFramework/trigger/TriggerEngine;" +
+                        "Lcom/corrodinggames/rts/gameFramework/trigger/MapTrigger;)V",
+                    "stableTriggerMove",
+                ),
             ),
         )
         verifyWeave(

@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import io.github.rwpp.api.ui.theme.LocalRwppThemeStyle
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -50,6 +51,7 @@ import io.github.rwpp.api.extension.MapOverlays
 import io.github.rwpp.api.game.Game
 import io.github.rwpp.api.logging.logger
 import io.github.rwpp.config.Settings
+import io.github.rwpp.game.camera.CameraConsole
 import io.github.rwpp.game.camera.mapViewSpans
 import io.github.rwpp.game.minimap.*
 import io.github.rwpp.graphics.hudImageFromPixels
@@ -230,8 +232,12 @@ private class MinimapDotBatches {
     private var projection: MinimapProjection? = null
     private val batches = LinkedHashMap<MinimapDotStyle, ArrayList<Offset>>()
 
-    fun resolve(next: List<MinimapDot>, nextProjection: MinimapProjection): Map<MinimapDotStyle, List<Offset>> {
-        if (nextProjection != projection || dots != next) {
+    private var layer: ImageBitmap? = null
+    private var layerDensity = 0f
+
+    fun draw(scope: DrawScope, next: List<MinimapDot>, nextProjection: MinimapProjection) {
+        if (nextProjection != projection || (dots !== next && dots != next)) {
+            layer = null
             batches.clear()
             for (dot in next) {
                 val style = MinimapDotStyle(dot.color, dot.radiusDp, dot.selected)
@@ -240,7 +246,35 @@ private class MinimapDotBatches {
             projection = nextProjection
         }
         dots = next
-        return batches
+        // Replaying a Skia picture normally expands every round point again on every HUD
+        // redraw. Keep the unchanged marker plane separate from the live camera and pings.
+        val width = nextProjection.width.roundToInt()
+        val height = nextProjection.height.roundToInt()
+        if (!nativeWorldCanvas || next.size < 512 || width !in 1..2048 || height !in 1..2048) {
+            scope.drawBatches()
+            return
+        }
+        val image = layer?.takeIf { layerDensity == scope.density } ?: run {
+            // A picture on the render thread can still reference the previous image.
+            val bitmap = ImageBitmap(width, height)
+            CanvasDrawScope().draw(scope, scope.layoutDirection, androidx.compose.ui.graphics.Canvas(bitmap),
+                scope.size) { drawBatches() }
+            layerDensity = scope.density
+            layer = bitmap
+            bitmap
+        }
+        scope.drawImage(image)
+    }
+
+    private fun DrawScope.drawBatches() {
+        for ((style, positions) in batches) if (style.selected) {
+            drawPoints(positions, PointMode.Points, Color.White,
+                (style.radiusDp * 2 + 1.95f).dp.toPx(), StrokeCap.Round)
+        }
+        for ((style, positions) in batches) {
+            drawPoints(positions, PointMode.Points, Color(style.color),
+                (style.radiusDp * 2).dp.toPx(), StrokeCap.Round)
+        }
     }
 }
 
@@ -259,8 +293,9 @@ internal fun GameScreen.AeroMinimap(reservedControlsHeight: Dp, compactAndroid: 
     var clickTime by remember { mutableLongStateOf(0L) }
     OnGameUpdate {
         val engine = GameEngine.getInstance()
+        val cameraWidth = CameraConsole.worldWidth(engine)
         cameraTarget?.let {
-            engine.centerCameraOn(it.x, it.y)
+            engine.setCamera(it.x - cameraWidth / 2f, it.y - engine.viewHeight / 2f)
             engine.clampCamera()
             cameraTarget = null
         }
@@ -268,7 +303,7 @@ internal fun GameScreen.AeroMinimap(reservedControlsHeight: Dp, compactAndroid: 
         clickSignals = AeroMinimapOrders.snapshot(now)
         if (clickSignals.isNotEmpty()) clickTime = now
         camera.value =
-            MinimapCamera(engine.cameraWorldX, engine.cameraWorldY, engine.gameAreaWorldWidth, engine.viewHeight)
+            MinimapCamera(engine.cameraWorldX, engine.cameraWorldY, cameraWidth, engine.viewHeight)
         if (schedule.unitsDue(now)) {
             val sampled = sampler.sample(engine, schedule.fogDue(now), settings.minimapUsePlayerColors)
             frame = sampled?.let { data ->
@@ -400,15 +435,7 @@ internal fun GameScreen.AeroMinimap(reservedControlsHeight: Dp, compactAndroid: 
                         )
                     }
                     if (snapshot.dots.size >= 64) {
-                        val batches = dotBatches.resolve(snapshot.dots, projection)
-                        for ((style, positions) in batches) if (style.selected) {
-                            drawPoints(positions, PointMode.Points, Color.White,
-                                (style.radiusDp * 2 + 1.95f).dp.toPx(), StrokeCap.Round)
-                        }
-                        for ((style, positions) in batches) {
-                            drawPoints(positions, PointMode.Points, Color(style.color),
-                                (style.radiusDp * 2).dp.toPx(), StrokeCap.Round)
-                        }
+                        dotBatches.draw(this, snapshot.dots, projection)
                     } else snapshot.dots.forEach { dot ->
                         val position = projection.worldToMap(dot.x, dot.y)
                         val radius = dot.radiusDp.dp.toPx()

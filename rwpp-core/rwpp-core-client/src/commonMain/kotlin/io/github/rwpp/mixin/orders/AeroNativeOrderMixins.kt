@@ -94,7 +94,7 @@ object AeroNativeOrderClickMixin {
 
     @WrapMethod(method = "orderPatrolWaypoint(FFLandroid/graphics/Point;Z)V", require = 1)
     fun patrol(x: Float, y: Float, point: Point?, append: Boolean, original: Operation<kotlin.Unit>) {
-        AeroOrderCapture.run(x, y, false) { original.call(x, y, point, append) }
+        AeroOrderCapture.run(x, y, attack = false, patrol = true) { original.call(x, y, point, append) }
     }
 
     @WrapMethod(method = "orderAttack(Lcom/corrodinggames/rts/game/units/Unit;)V", require = 1)

@@ -18,7 +18,10 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import io.github.rwpp.mapeditor.editor.EditorState
@@ -27,6 +30,10 @@ import io.github.rwpp.mapeditor.platform.imageBitmapFromArgb
 import io.github.rwpp.mapeditor.tmx.FLIP_D
 import io.github.rwpp.mapeditor.tmx.FLIP_H
 import io.github.rwpp.mapeditor.tmx.FLIP_V
+import io.github.rwpp.mapeditor.game.previewLayers
+import io.github.rwpp.mapeditor.game.previewTerrain
+import io.github.rwpp.mapeditor.platform.drawPreviewMarkers
+import io.github.rwpp.mapeditor.platform.releasePreviewBitmap
 import io.github.rwpp.mapeditor.tmx.TmxImageLayer
 import io.github.rwpp.mapeditor.tmx.TmxMap
 import io.github.rwpp.mapeditor.tmx.TmxTileLayer
@@ -39,14 +46,107 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Draws tile layers and interleaved `<imagelayer>`s through a two-tier multi-LOD chunk cache:
- * - Coarse LODs (levels 2..5) live in a dedicated cache so zooming in never evicts zoomed-out
- *   tiles, eliminating reloads and black flashes when switching zoom.
- * - Detail LODs (levels 0..1) live in a generous LRU cache sized for high-res viewports.
- * - Coarser chunks downsample in a single blit from already-cached finer chunks when available,
- *   and very far LODs (level >= 3) rasterize directly from precomputed tile average colors.
+ * Near views use detailed chunks. The minimap and distant views share a one-pixel-per-tile
+ * texture, following RELAY-CN/TMX-Web-Edit (src/render/avgColor.ts, Apache-2.0). Split it
+ * into pages so a stroke only rebuilds touched pages and initial work fits a frame budget.
+ * Each tile run owns its pages to preserve offsets and interleaved image layers.
  */
 class TileRenderer(private val state: EditorState) {
+    /** Complete terrain image, independent of viewport, LOD caches and per-frame budgets.
+     * Call on the editor thread so an in-progress edit cannot change the document mid-export.
+     */
+    fun renderPreview(maxEdge: Int = 2048): ImageBitmap {
+        val map = checkNotNull(state.map)
+        val worldW = map.width.toLong() * map.tileWidth
+        val worldH = map.height.toLong() * map.tileHeight
+        require(worldW > 0 && worldH > 0)
+        val zoom = min(1.0, maxEdge.toDouble() / max(worldW, worldH)).toFloat()
+        val width = max(1, (worldW * zoom).roundToInt())
+        val height = max(1, (worldH * zoom).roundToInt())
+        val bitmap = ImageBitmap(width, height)
+        try {
+            paintPreview(map, bitmap, zoom)
+            return bitmap
+        } catch (failure: Throwable) {
+            releasePreviewBitmap(bitmap)
+            throw failure
+        }
+    }
+
+    private fun paintPreview(map: TmxMap, bitmap: ImageBitmap, zoom: Float) {
+        val width = bitmap.width
+        val height = bitmap.height
+        val canvas = Canvas(bitmap)
+        val lookup = TilesetLookup(map, state)
+        // At a pixel per tile or less, use bounded pages instead of millions of individual blits.
+        // Oversized sprites still need the original tile geometry.
+        val thumbnail = max(map.tileWidth, map.tileHeight) * zoom <= 1.001f &&
+            map.tilesets.all { it.tileWidth == map.tileWidth && it.tileHeight == map.tileHeight }
+        val paint = Paint().apply { filterQuality = FilterQuality.Low }
+        CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, canvas, Size(width.toFloat(), height.toFloat())) {
+            drawRect(parseTmxColor(map.extraAttrs["backgroundcolor"]) ?: Color(0xFF0B0E12))
+            for (resolved in map.previewLayers()) {
+                if (!resolved.visible || resolved.opacity <= 0f) continue
+                when (val layer = resolved.item) {
+                    is TmxImageLayer -> {
+                        // Missing-resource outlines belong to the editor, never to an exported image.
+                        if (state.layerImage(layer) != null) {
+                            drawImageLayerPass(RenderPass.ImagePass(layer, resolved.opacity, resolved.offsetX, resolved.offsetY), zoom, 0f, 0f)
+                        }
+                    }
+                    is TmxTileLayer -> {
+                        if (!layer.previewTerrain()) continue
+                        if (thumbnail) {
+                            val layers = listOf(ResolvedTileLayer(layer, resolved.opacity))
+                            val w = min(map.width, layer.width)
+                            val h = min(map.height, layer.height)
+                            val stepX = map.tileWidth * zoom
+                            val stepY = map.tileHeight * zoom
+                            for (y in 0 until h step PAGE) for (x in 0 until w step PAGE) {
+                                val pw = min(PAGE, w - x)
+                                val ph = min(PAGE, h - y)
+                                val left = (x * stepX + resolved.offsetX * zoom).roundToInt()
+                                val top = (y * stepY + resolved.offsetY * zoom).roundToInt()
+                                val right = ((x + pw) * stepX + resolved.offsetX * zoom).roundToInt()
+                                val bottom = ((y + ph) * stepY + resolved.offsetY * zoom).roundToInt()
+                                if (right <= left || bottom <= top) continue
+                                val page = averageTexture(layers, lookup, x, y, pw, ph)
+                                try {
+                                    canvas.drawImageRect(page, IntOffset.Zero, IntSize(pw, ph), IntOffset(left, top),
+                                        IntSize(right - left, bottom - top), scaledPaint)
+                                } finally {
+                                    releasePreviewBitmap(page)
+                                }
+                            }
+                            continue
+                        }
+                        paint.alpha = resolved.opacity
+                        for (y in 0 until min(map.height, layer.height)) for (x in 0 until min(map.width, layer.width)) {
+                            val gid = layer.data[y * layer.width + x]
+                            val raw = rawGid(gid)
+                            if (raw == 0) continue
+                            val ts = lookup.find(raw) ?: continue
+                            val local = raw - ts.firstGid
+                            if (ts.tileCount in 1..local) continue
+                            val srcX = ts.margin + local % ts.cols * ts.stepX
+                            val srcY = ts.margin + local / ts.cols * ts.stepY
+                            val image = ts.image.bitmap
+                            if (srcX + ts.tileWidth > image.width || srcY + ts.tileHeight > image.height) continue
+                            drawTile(
+                                canvas, image, srcX, srcY, ts.tileWidth, ts.tileHeight,
+                                ((x.toDouble() * map.tileWidth + resolved.offsetX) * zoom).toFloat(),
+                                ((y.toDouble() * map.tileHeight + map.tileHeight - ts.tileHeight + resolved.offsetY) * zoom).toFloat(),
+                                ts.tileWidth * zoom, ts.tileHeight * zoom, gid, paint,
+                            )
+                        }
+                    }
+                    else -> Unit // Trigger bounds, labels and selection overlays are editing aids.
+                }
+            }
+        }
+        drawPreviewMarkers(map, bitmap)
+    }
+
     private class Chunk(val bitmap: ImageBitmap, val pixels: Int, var generation: Int)
 
     private class ResolvedTileLayer(val layer: TmxTileLayer, val opacity: Float)
@@ -137,6 +237,9 @@ class TileRenderer(private val state: EditorState) {
     private var detailCachedPixels = 0L
     private var coarseCachedPixels = 0L
     private var generations = IntArray(0)
+    private var pageGenerations = IntArray(0)
+    private var pagesX = 0
+    private var pagesY = 0
     private var chunksX = 0
     private var chunksY = 0
     private var mapIdentity: TmxMap? = null
@@ -151,8 +254,9 @@ class TileRenderer(private val state: EditorState) {
     private var lastZoomChangeNanos = 0L
 
     /** Chunks still missing after the per-frame time budget; the canvas schedules another frame. */
-    var pending = false
-        private set
+    private var mainPending = false
+    private var miniPending = false
+    val pending get() = mainPending || (state.showMinimap && miniPending)
 
     /** True while the user is actively zooming (within debounce window). */
     val isActivelyZooming: Boolean
@@ -191,12 +295,16 @@ class TileRenderer(private val state: EditorState) {
 
     fun invalidateTiles(x0: Int, y0: Int, x1: Int, y1: Int) {
         ensureGrid()
-        if (chunksX == 0) return
+        if (chunksX == 0 || chunksY == 0) return
         val cx0 = max(0, min(x0, x1) / CHUNK)
         val cy0 = max(0, min(y0, y1) / CHUNK)
         val cx1 = min(chunksX - 1, max(x0, x1) / CHUNK)
         val cy1 = min(chunksY - 1, max(y0, y1) / CHUNK)
+        if (cx0 > cx1 || cy0 > cy1) return
         for (cy in cy0..cy1) for (cx in cx0..cx1) generations[cy * chunksX + cx]++
+        for (py in cy0 / PAGE_CHUNKS..cy1 / PAGE_CHUNKS) {
+            for (px in cx0 / PAGE_CHUNKS..cx1 / PAGE_CHUNKS) pageGenerations[py * pagesX + px]++
+        }
     }
 
     private fun ensureGrid() {
@@ -209,28 +317,29 @@ class TileRenderer(private val state: EditorState) {
             chunksX = if (map == null) 0 else (map.width + CHUNK - 1) / CHUNK
             chunksY = if (map == null) 0 else (map.height + CHUNK - 1) / CHUNK
             generations = IntArray(chunksX * chunksY)
+            pagesX = (chunksX + PAGE_CHUNKS - 1) / PAGE_CHUNKS
+            pagesY = (chunksY + PAGE_CHUNKS - 1) / PAGE_CHUNKS
+            pageGenerations = IntArray(pagesX * pagesY)
         }
     }
 
-    /** Level of detail: chunk pixels per world pixel is 1 / 2^lod. */
+    /** Detail levels 0..2 halve the raster each step. The last level uses tile averages. */
     internal fun levelFor(zoom: Float): Int = when {
         zoom >= 0.85f -> 0
         zoom >= 0.42f -> 1
         zoom >= 0.21f -> 2
-        zoom >= 0.105f -> 3
-        zoom >= 0.052f -> 4
         else -> MAX_LEVEL
     }
 
     private fun cacheFor(level: Int): LinkedHashMap<Long, Chunk> =
-        if (level < COARSE_LEVEL_START) detailCache else coarseCache
+        if (level < MAX_LEVEL) detailCache else coarseCache
 
     private fun getCached(cx: Int, cy: Int, level: Int, runIndex: Int): Chunk? =
         cacheFor(level)[key(cx, cy, level, runIndex)]
 
     private fun putCached(cx: Int, cy: Int, level: Int, runIndex: Int, chunk: Chunk) {
         val k = key(cx, cy, level, runIndex)
-        if (level < COARSE_LEVEL_START) {
+        if (level < MAX_LEVEL) {
             detailCache.remove(k)?.let { detailCachedPixels -= it.pixels }
             detailCache[k] = chunk
             detailCachedPixels += chunk.pixels
@@ -277,16 +386,16 @@ class TileRenderer(private val state: EditorState) {
         return passes
     }
 
-    fun DrawScope.drawTiles(zoom: Float, offsetX: Float, offsetY: Float, overviewBitmap: ImageBitmap? = null) {
+    fun DrawScope.drawTiles(zoom: Float, offsetX: Float, offsetY: Float, minimap: Boolean = false) {
         ensureGrid()
         val map = state.map ?: return
-        pending = false
+        if (minimap) miniPending = false else mainPending = false
         val nowNanos = System.nanoTime()
-        if (lastZoom != zoom) {
+        if (!minimap && lastZoom != zoom) {
             if (!lastZoom.isNaN()) lastZoomChangeNanos = nowNanos
             lastZoom = zoom
         }
-        val activeZoom = (nowNanos - lastZoomChangeNanos) < ZOOM_SETTLE_NANOS
+        val activeZoom = !minimap && isActivelyZooming
         if (cachedMetaMap !== map || cachedMetaTileRev != state.tileRevision || cachedMetaStructRev != state.structureRevision) {
             cachedMetaMap = map
             cachedMetaTileRev = state.tileRevision
@@ -297,32 +406,16 @@ class TileRenderer(private val state: EditorState) {
         val passes = cachedPasses
         val lookup = cachedLookup ?: return
         if (passes.isEmpty()) return
-        val level = levelFor(zoom)
+        val cellSize = max(map.tileWidth, map.tileHeight) * zoom
+        val level = if (minimap || cellSize < 4.2f || (activeZoom && cellSize < 8f)) MAX_LEVEL else levelFor(zoom)
         val scale = 1f / (1 shl level)
         val startNanos = nowNanos
         var renderedThisFrame = 0
-        var drewOverview = false
 
         for (pass in passes) {
             when (pass) {
                 is RenderPass.ImagePass -> drawImageLayerPass(pass, zoom, offsetX, offsetY)
                 is RenderPass.TileRun -> {
-                    // Draw the full-map overview immediately under the first tile run so holes never appear black.
-                    if (!drewOverview && overviewBitmap != null) {
-                        drewOverview = true
-                        val dstX = (offsetX + pass.offsetX * zoom).roundToInt()
-                        val dstY = (offsetY + pass.offsetY * zoom).roundToInt()
-                        val dstW = max(1, (map.pixelWidth * zoom).roundToInt())
-                        val dstH = max(1, (map.pixelHeight * zoom).roundToInt())
-                        drawContext.canvas.drawImageRect(
-                            overviewBitmap,
-                            IntOffset.Zero,
-                            IntSize(overviewBitmap.width, overviewBitmap.height),
-                            IntOffset(dstX, dstY),
-                            IntSize(dstW, dstH),
-                            scaledPaint,
-                        )
-                    }
                     renderedThisFrame = drawTileRun(
                         map = map,
                         run = pass,
@@ -335,6 +428,7 @@ class TileRenderer(private val state: EditorState) {
                         startNanos = startNanos,
                         renderedSoFar = renderedThisFrame,
                         activeZoom = activeZoom,
+                        minimap = minimap,
                     )
                 }
             }
@@ -417,50 +511,70 @@ class TileRenderer(private val state: EditorState) {
         startNanos: Long,
         renderedSoFar: Int,
         activeZoom: Boolean,
+        minimap: Boolean,
     ): Int {
-        val chunkWorldW = CHUNK * map.tileWidth
-        val chunkWorldH = CHUNK * map.tileHeight
+        val overview = level == MAX_LEVEL
+        val span = if (overview) PAGE else CHUNK
+        val columns = if (overview) pagesX else chunksX
+        val rows = if (overview) pagesY else chunksY
+        val revisions = if (overview) pageGenerations else generations
+        val chunkWorldW = span * map.tileWidth
+        val chunkWorldH = span * map.tileHeight
         val left = max(0, floor((-offsetX / zoom) / chunkWorldW).toInt())
         val top = max(0, floor((-offsetY / zoom) / chunkWorldH).toInt())
-        val right = min(chunksX - 1, floor(((size.width - offsetX) / zoom) / chunkWorldW).toInt())
-        val bottom = min(chunksY - 1, floor(((size.height - offsetY) / zoom) / chunkWorldH).toInt())
+        val right = min(columns - 1, floor(((size.width - offsetX) / zoom) / chunkWorldW).toInt())
+        val bottom = min(rows - 1, floor(((size.height - offsetY) / zoom) / chunkWorldH).toInt())
         if (left > right || top > bottom) return renderedSoFar
 
         var rendered = renderedSoFar
-        val paint = if (zoom >= scale) tilePaint else scaledPaint
+        val paint = if (overview) {
+            if (min(map.tileWidth, map.tileHeight) * zoom < 2f) scaledPaint else tilePaint
+        } else if (zoom >= scale) tilePaint else scaledPaint
         for (cy in top..bottom) for (cx in left..right) {
-            val generation = generations[cy * chunksX + cx]
+            val generation = revisions[cy * columns + cx]
             var chunk = getCached(cx, cy, level, run.runIndex)
+            var cropPage = false
             if (chunk == null || chunk.generation != generation) {
-                // During rapid wheel/pinch zoom, reuse cached LOD/overview at 60-120fps and defer heavy chunk rasterization by 80ms.
-                val canRasterize = if (activeZoom) {
-                    level >= FAST_AVERAGE_LEVEL && rendered < MAX_COARSE_CHUNKS_DURING_ZOOM &&
-                        (System.nanoTime() - startNanos) < ACTIVE_ZOOM_BUDGET_NANOS
-                } else {
-                    rendered < MIN_CHUNKS_PER_FRAME ||
-                        (rendered < MAX_CHUNKS_PER_FRAME && (System.nanoTime() - startNanos) < FRAME_BUDGET_NANOS)
-                }
-                if (!canRasterize) {
-                    pending = true
-                    chunk = chunk ?: findFallbackChunk(cx, cy, level, run.runIndex, generation)
-                } else {
+                val budget = if (activeZoom || minimap) ACTIVE_ZOOM_BUDGET_NANOS else FRAME_BUDGET_NANOS
+                val withinBudget = rendered == 0 ||
+                    (rendered < MAX_CHUNKS_PER_FRAME && System.nanoTime() - startNanos < budget)
+                if (withinBudget && (!activeZoom || overview)) {
                     rendered++
-                    chunk = renderChunk(map, run, lookup, cx, cy, level, scale, generation)
+                    chunk = if (overview) renderOverviewPage(map, run, lookup, cx, cy, generation)
+                        else renderChunk(map, run, lookup, cx, cy, level, scale, generation)
+                } else {
+                    if (minimap) miniPending = true else mainPending = true
+                    if (!overview && chunk == null) {
+                        chunk = findFallbackChunk(cx, cy, level, run.runIndex, generation)
+                        if (chunk == null) {
+                            // On phones the minimap is usually hidden, so zoom can reach an
+                            // uncached region before any detailed chunks exist there.
+                            val px = cx / PAGE_CHUNKS
+                            val py = cy / PAGE_CHUNKS
+                            val revision = pageGenerations[py * pagesX + px]
+                            chunk = getCached(px, py, MAX_LEVEL, run.runIndex)
+                            if (activeZoom && withinBudget && chunk?.generation != revision) {
+                                rendered++
+                                chunk = renderOverviewPage(map, run, lookup, px, py, revision)
+                            }
+                            cropPage = true
+                        }
+                    }
                 }
             }
             if (chunk == null) continue
             val worldX = cx * chunkWorldW
             val worldY = cy * chunkWorldH
-            val tilesW = min(CHUNK, map.width - cx * CHUNK)
-            val tilesH = min(CHUNK, map.height - cy * CHUNK)
+            val tilesW = min(span, map.width - cx * span)
+            val tilesH = min(span, map.height - cy * span)
             val dstLeft = (offsetX + worldX * zoom).roundToInt()
             val dstTop = (offsetY + worldY * zoom).roundToInt()
             val dstRight = (offsetX + (worldX + tilesW * map.tileWidth) * zoom).roundToInt()
             val dstBottom = (offsetY + (worldY + tilesH * map.tileHeight) * zoom).roundToInt()
             drawContext.canvas.drawImageRect(
                 chunk.bitmap,
-                IntOffset.Zero,
-                IntSize(chunk.bitmap.width, chunk.bitmap.height),
+                if (cropPage) IntOffset(cx * CHUNK % PAGE, cy * CHUNK % PAGE) else IntOffset.Zero,
+                if (cropPage) IntSize(tilesW, tilesH) else IntSize(chunk.bitmap.width, chunk.bitmap.height),
                 IntOffset(dstLeft, dstTop),
                 IntSize(max(1, dstRight - dstLeft), max(1, dstBottom - dstTop)),
                 paint,
@@ -472,7 +586,7 @@ class TileRenderer(private val state: EditorState) {
     private fun findFallbackChunk(cx: Int, cy: Int, targetLevel: Int, runIndex: Int, generation: Int): Chunk? {
         // Prefer nearest cached LOD (fresh generation first, then any cached level).
         var bestStale: Chunk? = null
-        for (delta in 1..MAX_LEVEL) {
+        for (delta in 1 until MAX_LEVEL) {
             val finer = targetLevel - delta
             if (finer >= 0) {
                 val c = getCached(cx, cy, finer, runIndex)
@@ -482,7 +596,7 @@ class TileRenderer(private val state: EditorState) {
                 }
             }
             val coarser = targetLevel + delta
-            if (coarser <= MAX_LEVEL) {
+            if (coarser < MAX_LEVEL) {
                 val c = getCached(cx, cy, coarser, runIndex)
                 if (c != null) {
                     if (c.generation == generation) return c
@@ -530,11 +644,6 @@ class TileRenderer(private val state: EditorState) {
             }
         }
 
-        // Fast path 2: at very far zoom (<= 2.5px per tile), rasterize directly from average colors.
-        if (level >= FAST_AVERAGE_LEVEL) {
-            return renderCoarseChunkFromAverages(map, run, lookup, cx, cy, tilesW, tilesH, width, height, level, generation)
-        }
-
         val bitmap = ImageBitmap(width, height)
         val canvas = Canvas(bitmap)
         val paint = Paint().apply { filterQuality = if (level == 0) FilterQuality.None else FilterQuality.Low }
@@ -580,23 +689,31 @@ class TileRenderer(private val state: EditorState) {
         }
     }
 
-    private fun renderCoarseChunkFromAverages(
+    private fun renderOverviewPage(
         map: TmxMap,
         run: RenderPass.TileRun,
         lookup: TilesetLookup,
         cx: Int,
         cy: Int,
-        tilesW: Int,
-        tilesH: Int,
-        width: Int,
-        height: Int,
-        level: Int,
         generation: Int,
     ): Chunk {
+        val baseX = cx * PAGE
+        val baseY = cy * PAGE
+        val tilesW = min(PAGE, map.width - baseX)
+        val tilesH = min(PAGE, map.height - baseY)
+        val bitmap = averageTexture(run.layers, lookup, baseX, baseY, tilesW, tilesH)
+        return Chunk(bitmap, tilesW * tilesH, generation).also {
+            putCached(cx, cy, MAX_LEVEL, run.runIndex, it)
+        }
+    }
+
+    private fun averageTexture(
+        layers: List<ResolvedTileLayer>,
+        lookup: TilesetLookup,
+        baseX: Int, baseY: Int, tilesW: Int, tilesH: Int,
+    ): ImageBitmap {
         val tilePixels = IntArray(tilesW * tilesH)
-        val baseX = cx * CHUNK
-        val baseY = cy * CHUNK
-        for (resolved in run.layers) {
+        for (resolved in layers) {
             val layer = resolved.layer
             val opacity = resolved.opacity
             val data = layer.data
@@ -620,10 +737,7 @@ class TileRenderer(private val state: EditorState) {
                 }
             }
         }
-        val bitmap = imageBitmapFromArgb(tilesW, tilesH, tilePixels)
-        return Chunk(bitmap, tilesW * tilesH, generation).also {
-            putCached(cx, cy, level, run.runIndex, it)
-        }
+        return imageBitmapFromArgb(tilesW, tilesH, tilePixels)
     }
 
     private fun drawTile(
@@ -689,12 +803,10 @@ class TileRenderer(private val state: EditorState) {
 
     companion object {
         const val CHUNK = 16
-        private const val MAX_LEVEL = 5
-        private const val COARSE_LEVEL_START = 2
-        private const val FAST_AVERAGE_LEVEL = 3
-        private const val MIN_CHUNKS_PER_FRAME = 1
+        private const val PAGE_CHUNKS = 16
+        private const val PAGE = CHUNK * PAGE_CHUNKS
+        private const val MAX_LEVEL = 3
         private const val MAX_CHUNKS_PER_FRAME = 64
-        private const val MAX_COARSE_CHUNKS_DURING_ZOOM = 24
         private const val FRAME_BUDGET_NANOS = 6_000_000L
         private const val ACTIVE_ZOOM_BUDGET_NANOS = 2_000_000L
         private const val ZOOM_SETTLE_NANOS = 80_000_000L
@@ -703,89 +815,20 @@ class TileRenderer(private val state: EditorState) {
     }
 }
 
-/** One pixel per tile overview used both by the minimap and as an instant zoom fallback layer. */
-class MapOverview(private val state: EditorState) {
-    private var builtMap: TmxMap? = null
-    private var builtRevision = -1
-    var bitmap: ImageBitmap? = null
-        private set
-
-    fun update(): ImageBitmap? {
-        val map = state.map ?: return null.also { bitmap = null; builtMap = null }
-        // Only rebuild on tileRevision or map changes — never on object selection/dragging (structureRevision).
-        if (builtMap === map && builtRevision == state.tileRevision && bitmap != null) return bitmap
-        builtMap = map
-        builtRevision = state.tileRevision
-        val total = map.width * map.height
-        val pixels = IntArray(total)
-        val sortedTs = map.tilesets.sortedBy { it.firstGid }
-        val firstGids = IntArray(sortedTs.size) { sortedTs[it].firstGid }
-        val nextBounds = LongArray(sortedTs.size) { idx ->
-            if (idx + 1 < sortedTs.size) sortedTs[idx + 1].firstGid.toLong() else Long.MAX_VALUE
-        }
-        val avgColors = Array(sortedTs.size) { state.image(sortedTs[it])?.averageColors }
-
-        for (resolved in map.resolvedLayers()) {
-            if (!resolved.visible || resolved.opacity <= 0f) continue
-            val layer = resolved.item as? TmxTileLayer ?: continue
-            val opacity = resolved.opacity
-            val data = layer.data
-            var lastIdx = -1
-            var lastFirst = 0
-            var lastNext = 0L
-            var lastColors: IntArray? = null
-            val limit = min(total, data.size)
-            for (index in 0 until limit) {
-                val raw = rawGid(data[index])
-                if (raw == 0) continue
-                val colors: IntArray?
-                val firstGid: Int
-                if (lastIdx >= 0 && raw >= lastFirst && raw < lastNext) {
-                    colors = lastColors
-                    firstGid = lastFirst
-                } else {
-                    var lo = 0
-                    var hi = firstGids.size - 1
-                    var found = -1
-                    while (lo <= hi) {
-                        val mid = (lo + hi) ushr 1
-                        if (firstGids[mid] <= raw) {
-                            found = mid
-                            lo = mid + 1
-                        } else {
-                            hi = mid - 1
-                        }
-                    }
-                    if (found < 0 || raw >= nextBounds[found]) continue
-                    lastIdx = found
-                    lastFirst = firstGids[found]
-                    lastNext = nextBounds[found]
-                    lastColors = avgColors[found]
-                    colors = lastColors
-                    firstGid = lastFirst
-                }
-                val color = colors?.getOrNull(raw - firstGid) ?: continue
-                if (color == 0) continue
-                pixels[index] = blendArgb(pixels[index], color, opacity)
-            }
-        }
-        return imageBitmapFromArgb(map.width, map.height, pixels).also { bitmap = it }
-    }
-}
-
 private fun blendArgb(under: Int, over: Int, opacity: Float): Int {
     val srcA = ((over ushr 24) * opacity).toInt().coerceIn(0, 255)
     if (srcA == 0) return under
+    if (srcA == 255) return over
     val dstA = under ushr 24
     if (dstA == 0) {
         return (srcA shl 24) or (over and 0x00FFFFFF)
     }
     val invSrcA = 255 - srcA
-    val outA = srcA + (dstA * invSrcA) / 255
-    if (outA == 0) return 0
-    val r = (((over shr 16) and 0xFF) * srcA + ((under shr 16) and 0xFF) * invSrcA) / 255
-    val g = (((over shr 8) and 0xFF) * srcA + ((under shr 8) and 0xFF) * invSrcA) / 255
-    val b = ((over and 0xFF) * srcA + (under and 0xFF) * invSrcA) / 255
+    val remaining = (dstA * invSrcA) / 255
+    val outA = srcA + remaining
+    val r = (((over shr 16) and 0xFF) * srcA + ((under shr 16) and 0xFF) * remaining) / outA
+    val g = (((over shr 8) and 0xFF) * srcA + ((under shr 8) and 0xFF) * remaining) / outA
+    val b = ((over and 0xFF) * srcA + (under and 0xFF) * remaining) / outA
     return (outA shl 24) or (r shl 16) or (g shl 8) or b
 }
 

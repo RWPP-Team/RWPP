@@ -180,7 +180,25 @@ val verifyExtension: (File, Boolean) -> Unit = { archive, android ->
     }
 }
 
+fun nativePayload(platform: String, toolchain: Provider<File>): TaskProvider<Exec> {
+    val source = rootProject.file("native")
+    val output = layout.buildDirectory.dir("generated/native/$platform")
+    return tasks.register<Exec>("compile${platform.replaceFirstChar { it.uppercase() }}NativeBatches") {
+        inputs.dir(source)
+        inputs.property("toolchain", toolchain.map { it.absolutePath })
+        inputs.property("zig", providers.environmentVariable("RWPP_ZIG").orElse(""))
+        inputs.property("ndk", providers.environmentVariable("ANDROID_NDK_HOME").orElse(""))
+        outputs.dir(output)
+        doFirst {
+            val python = if (System.getProperty("os.name").startsWith("Windows")) "python" else "python3"
+            commandLine(python, source.resolve("package.py"), platform, output.get().asFile, toolchain.get())
+        }
+    }
+}
+
+val jvmNative = nativePayload("jvm", provider { File(System.getProperty("java.home")) })
 val rwppJvmExtensionJar: TaskProvider<Jar> = tasks.register<Jar>("rwppJvmExtensionJar") {
+    from(jvmNative) { into("native"); include("**/*.dll", "**/*.so", "**/*.dylib") }
     group = "distribution"
     description = "Build the standalone $extensionName JVM extension containing all APIs and runtimes."
     archiveBaseName.set(extensionName)
@@ -446,7 +464,9 @@ val androidServices = tasks.register("generateExtensionAndroidServices") {
     }
 }
 
+val androidNative = nativePayload("android", androidSdkJar.map { it.parentFile.parentFile.parentFile })
 val rwppAndroidExtensionJar: TaskProvider<Jar> = tasks.register<Jar>("rwppAndroidExtensionJar") {
+    from(androidNative) { into("native"); include("**/*.so") }
     group = "distribution"
     description = "Build the standalone $extensionName Android extension (classes, DEX and resources)."
     archiveBaseName.set(extensionName)

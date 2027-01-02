@@ -52,6 +52,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isAltPressed as isPointerAltPressed
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.isSecondaryPressed
@@ -80,7 +81,8 @@ import io.github.rwpp.mapeditor.game.ShapeGeometry
 import io.github.rwpp.mapeditor.game.ShapeKind
 import io.github.rwpp.mapeditor.game.SymmetryMode
 import io.github.rwpp.mapeditor.game.SymmetryOps
-import io.github.rwpp.mapeditor.platform.imageBitmapFromArgb
+import io.github.rwpp.mapeditor.game.ObjectUnit
+import io.github.rwpp.mapeditor.game.resolveUnit
 import io.github.rwpp.mapeditor.tmx.FLIP_D
 import io.github.rwpp.mapeditor.tmx.FLIP_H
 import io.github.rwpp.mapeditor.tmx.FLIP_V
@@ -97,7 +99,7 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-private enum class DragMode { NONE, PAN, PINCH, PAINT, AUTOTILE, ERASE, RECT, PICK_RECT, OBJECT_MOVE, OBJECT_RESIZE, OBJECT_VERTEX, OBJECT_CREATE }
+private enum class DragMode { NONE, PENDING, CHILD, PAN, PINCH, PAINT, AUTOTILE, ERASE, RECT, PICK_RECT, OBJECT_MOVE, OBJECT_RESIZE, OBJECT_VERTEX, OBJECT_CREATE }
 
 private class CanvasInteraction {
     var mode = DragMode.NONE
@@ -125,24 +127,23 @@ fun MapCanvas(state: EditorState, actions: EditorActions, modifier: Modifier = M
         renderer.attach()
         onDispose { renderer.dispose() }
     }
-    val overview = remember(state) { MapOverview(state) }
-    val interaction = remember { CanvasInteraction() }
+    val interaction = remember(state, state.map) { CanvasInteraction() }
     val focusRequester = remember { FocusRequester() }
     val textMeasurer = rememberTextMeasurer(512)
     var hoverX by remember { mutableStateOf(Float.NaN) }
     var hoverY by remember { mutableStateOf(Float.NaN) }
     var dragPreview by remember { mutableIntStateOf(0) }
     var frameTick by remember { mutableIntStateOf(0) }
-    val unitIconCache = remember(state) { UnitIconCache() }
+    val unitIconCache = remember(state.map) { UnitIconCache() }
     val objectRenderCache = remember(state) { ObjectRenderCache() }
     val labelLayoutCache = remember(state) { LabelLayoutCache() }
 
-    LaunchedEffect(renderer) {
+    LaunchedEffect(renderer, unitIconCache) {
         var wasZooming = false
         while (true) {
             withFrameMillis {
                 val zoomingNow = renderer.isActivelyZooming
-                if (renderer.pending || (wasZooming && !zoomingNow)) {
+                if (unitIconCache.poll() || renderer.pending || (wasZooming && !zoomingNow)) {
                     frameTick++
                 }
                 wasZooming = zoomingNow
@@ -387,6 +388,30 @@ fun MapCanvas(state: EditorState, actions: EditorActions, modifier: Modifier = M
         if (interaction.mode != DragMode.NONE) dragPreview++
     }
 
+    fun cancelInteraction() {
+        when (interaction.mode) {
+            DragMode.PAINT, DragMode.ERASE, DragMode.AUTOTILE -> state.cancelStroke()
+            DragMode.OBJECT_MOVE, DragMode.OBJECT_RESIZE, DragMode.OBJECT_VERTEX -> {
+                interaction.targetBefore?.let { interaction.target?.assign(it) }
+                state.touchObjects()
+            }
+            else -> Unit
+        }
+        interaction.target = null
+        interaction.targetBefore = null
+        interaction.vertexIndex = -1
+        interaction.mode = DragMode.NONE
+        hoverX = Float.NaN
+        hoverY = Float.NaN
+        state.hoverTileX = -1
+        state.hoverTileY = -1
+        dragPreview++
+    }
+
+    DisposableEffect(interaction) {
+        onDispose { if (interaction.mode != DragMode.NONE) cancelInteraction() }
+    }
+
     fun release(x: Float, y: Float) {
         val map = state.map
         val mode = interaction.mode
@@ -465,11 +490,20 @@ fun MapCanvas(state: EditorState, actions: EditorActions, modifier: Modifier = M
             .focusRequester(focusRequester)
             .focusable()
             .onKeyEvent { event -> handleKey(event, state, actions, interaction) }
-            .pointerInput(state) {
+            .pointerInput(state, interaction) {
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent()
                         val pressed = event.changes.filter { it.pressed }
+                        // The minimap handles its events on the Main pass before this parent.
+                        // Keep ownership through the last lift, including drags outside its bounds.
+                        if (interaction.mode == DragMode.CHILD || event.changes.any { it.isConsumed }) {
+                            if (interaction.mode != DragMode.CHILD &&
+                                (interaction.mode != DragMode.NONE || !hoverX.isNaN())
+                            ) cancelInteraction()
+                            interaction.mode = if (pressed.isEmpty()) DragMode.NONE else DragMode.CHILD
+                            continue
+                        }
                         if (pressed.size >= 2) {
                             // Two-finger pinch-to-zoom & pan for Android / touchscreens.
                             val p0 = pressed[0].position
@@ -477,16 +511,8 @@ fun MapCanvas(state: EditorState, actions: EditorActions, modifier: Modifier = M
                             val cx = (p0.x + p1.x) / 2f
                             val cy = (p0.y + p1.y) / 2f
                             val dist = kotlin.math.hypot((p1.x - p0.x).toDouble(), (p1.y - p0.y).toDouble()).toFloat().coerceAtLeast(1f)
-                            if (interaction.mode != DragMode.PINCH) {
-                                if (interaction.mode == DragMode.PAINT || interaction.mode == DragMode.AUTOTILE || interaction.mode == DragMode.ERASE) {
-                                    state.commitStroke(
-                                        when (interaction.mode) {
-                                            DragMode.ERASE -> "mapeditor.history.erase"
-                                            DragMode.AUTOTILE -> "mapeditor.history.autotile"
-                                            else -> "mapeditor.history.paint"
-                                        },
-                                    )
-                                }
+                            if (interaction.mode != DragMode.PINCH || interaction.lastPinchDist == 0f) {
+                                cancelInteraction()
                                 interaction.mode = DragMode.PINCH
                                 interaction.lastX = cx
                                 interaction.lastY = cy
@@ -505,8 +531,19 @@ fun MapCanvas(state: EditorState, actions: EditorActions, modifier: Modifier = M
                             pressed.forEach { it.consume() }
                             continue
                         }
-                        if (interaction.mode == DragMode.PINCH) {
-                            if (pressed.isEmpty()) interaction.mode = DragMode.NONE
+                        // A pointer-up event can be the first event that exposes both contacts.
+                        // Never turn that lift (or the remaining finger) into a tap or stroke.
+                        if (interaction.mode == DragMode.PINCH ||
+                            event.changes.count { it.previousPressed || it.pressed } >= 2
+                        ) {
+                            if (interaction.mode != DragMode.PINCH) cancelInteraction()
+                            if (pressed.isEmpty()) {
+                                interaction.mode = DragMode.NONE
+                            } else {
+                                // Rebase when a second finger rejoins, without starting a stroke.
+                                interaction.mode = DragMode.PINCH
+                                interaction.lastPinchDist = 0f
+                            }
                             event.changes.forEach { it.consume() }
                             continue
                         }
@@ -519,23 +556,51 @@ fun MapCanvas(state: EditorState, actions: EditorActions, modifier: Modifier = M
                         when (event.type) {
                             PointerEventType.Press -> {
                                 runCatching { focusRequester.requestFocus() }
-                                // Recover cleanly if a previous drag missed its Release event.
-                                if (interaction.mode != DragMode.NONE) release(position.x, position.y)
-                                val primary = event.buttons.isPrimaryPressed
-                                val middle = !primary && event.buttons.isTertiaryPressed
-                                val secondary = !primary && !middle && event.buttons.isSecondaryPressed
-                                press(position.x, position.y, secondary = secondary, middle = middle)
+                                if (interaction.mode != DragMode.NONE) cancelInteraction()
+                                val middle = event.buttons.isTertiaryPressed
+                                val secondary = event.buttons.isSecondaryPressed
+                                if (change.type == PointerType.Touch && !secondary && !middle &&
+                                    state.tool != Tool.PAN && !interaction.spaceDown
+                                ) {
+                                    // Wait for a tap or a deliberate stroke before changing the document.
+                                    interaction.mode = DragMode.PENDING
+                                    interaction.startX = position.x
+                                    interaction.startY = position.y
+                                } else {
+                                    press(position.x, position.y, secondary, middle)
+                                }
                                 change.consume()
                             }
                             PointerEventType.Move -> {
                                 if (interaction.mode != DragMode.NONE && pressed.isEmpty() && !anyButtonDown) {
-                                    release(position.x, position.y)
+                                    cancelInteraction()
+                                }
+                                if (interaction.mode == DragMode.PENDING) {
+                                    val start = Offset(interaction.startX, interaction.startY)
+                                    if ((position - start).getDistance() < viewConfiguration.touchSlop ||
+                                        state.tool == Tool.FILL || state.tool == Tool.UNIT
+                                    ) {
+                                        change.consume()
+                                        continue
+                                    }
+                                    interaction.mode = DragMode.NONE
+                                    press(start.x, start.y, secondary = false, middle = false)
+                                }
+                                if (interaction.mode != DragMode.NONE && interaction.mode != DragMode.PAN &&
+                                    (interaction.spaceDown || event.buttons.isSecondaryPressed || event.buttons.isTertiaryPressed)
+                                ) {
+                                    cancelInteraction()
+                                    press(position.x, position.y, secondary = true, middle = false)
                                 }
                                 move(position.x, position.y)
                                 if (interaction.mode != DragMode.NONE) change.consume()
                             }
                             PointerEventType.Release -> {
-                                if (interaction.mode != DragMode.NONE && (pressed.isEmpty() || !anyButtonDown)) {
+                                if (interaction.mode == DragMode.PENDING && pressed.isEmpty()) {
+                                    interaction.mode = DragMode.NONE
+                                    press(interaction.startX, interaction.startY, secondary = false, middle = false)
+                                }
+                                if (interaction.mode != DragMode.NONE && pressed.isEmpty()) {
                                     release(position.x, position.y)
                                 }
                                 change.consume()
@@ -549,7 +614,7 @@ fun MapCanvas(state: EditorState, actions: EditorActions, modifier: Modifier = M
                                 hoverX = Float.NaN; hoverY = Float.NaN
                                 state.hoverTileX = -1; state.hoverTileY = -1
                                 if (interaction.mode != DragMode.NONE && pressed.isEmpty() && !anyButtonDown) {
-                                    release(position.x, position.y)
+                                    cancelInteraction()
                                 }
                             }
                             else -> Unit
@@ -569,11 +634,11 @@ fun MapCanvas(state: EditorState, actions: EditorActions, modifier: Modifier = M
             val oy = state.offsetY
             clipRect {
                 drawRect(Color(0xFF1A1F26), Offset(ox, oy), Size(map.pixelWidth * zoom, map.pixelHeight * zoom))
-                val overviewBitmap = overview.update()
-                with(renderer) { drawTiles(zoom, ox, oy, overviewBitmap) }
+                with(renderer) { drawTiles(zoom, ox, oy) }
                 drawGrid(state)
                 drawSymmetryGuides(state)
                 drawRect(Color(0x99FFFFFF), Offset(ox, oy), Size(map.pixelWidth * zoom, map.pixelHeight * zoom), style = Stroke(1f))
+                unitIconCache.beginFrame()
                 if (state.showObjects) {
                     drawObjects(
                         state = state,
@@ -584,11 +649,12 @@ fun MapCanvas(state: EditorState, actions: EditorActions, modifier: Modifier = M
                         activelyZooming = renderer.isActivelyZooming,
                     )
                 }
-                drawToolPreview(state, interaction, hoverX, hoverY)
+                drawToolPreview(state, interaction, hoverX, hoverY, unitIconCache)
+                unitIconCache.endFrame()
             }
         }
         if (state.showMinimap && state.map != null) {
-            Minimap(state, overview, Modifier.align(Alignment.BottomStart).padding(8.dp))
+            Minimap(state, renderer, Modifier.align(Alignment.BottomStart).padding(8.dp)) { frameTick }
         }
     }
 }
@@ -681,14 +747,71 @@ private fun DrawScope.drawGrid(state: EditorState) {
     }
 }
 
-private class UnitIconCache {
-    val atlasBitmaps = HashMap<String, ImageBitmap?>()
-    val liveUnitIcons = HashMap<String, ImageBitmap?>()
-    val unitPreviews = HashMap<String, io.github.rwpp.mapeditor.game.UnitPreviewTile?>()
+/** A native request returns null until the engine finishes drawing. Poll once per distinct
+ * unit/team outside the draw pass, invalidating the canvas only when pixels arrive. */
+internal class UnitIconCache {
+    private data class Key(val name: String, val team: Int)
+    private class Retry(var due: Long = Long.MIN_VALUE, var delayMs: Long = 32)
+    private val images = LinkedHashMap<Key, ImageBitmap>(128, 0.75f, true)
+    private val pending = LinkedHashMap<Key, Retry>()
+    private val visible = HashSet<Key>()
+    private var nextPoll = 0L
+
+    fun beginFrame() = visible.clear()
+
+    fun endFrame() {
+        pending.keys.retainAll(visible)
+        // Evict only offscreen sprites. Evicting a visible one would request it again on
+        // every redraw of a large map, continuously displacing another visible sprite.
+        val iterator = images.keys.iterator()
+        while (images.size + pending.size > 256 && iterator.hasNext()) {
+            if (iterator.next() !in visible) iterator.remove()
+        }
+    }
+
+    fun image(name: String, team: Int): ImageBitmap? {
+        val key = Key(name, team)
+        visible.add(key)
+        images[key]?.let { return it }
+        if (key !in pending && visible.size <= 512) {
+            pending[key] = Retry()
+            nextPoll = Long.MIN_VALUE
+        }
+        return null
+    }
+
+    fun poll(): Boolean {
+        if (pending.isEmpty()) return false
+        val now = System.nanoTime() / 1_000_000L
+        if (now < nextPoll) return false
+        val load = UnitTypeIconBridge.loadUnitTypeIcon ?: return false
+        nextPoll = Long.MAX_VALUE
+        var changed = false
+        var budget = 16
+        val iterator = pending.iterator()
+        while (iterator.hasNext()) {
+            val (key, retry) = iterator.next()
+            if (now >= retry.due && budget > 0) {
+                budget--
+                val bitmap = load(key.name, key.team)
+                if (bitmap != null) {
+                    iterator.remove()
+                    images[key] = bitmap
+                    changed = true
+                    continue
+                }
+                retry.due = now + retry.delayMs
+                retry.delayMs = (retry.delayMs * 2).coerceAtMost(2000L)
+            }
+            nextPoll = minOf(nextPoll, retry.due)
+        }
+        return changed
+    }
 }
 
 private class ObjectRenderEntry(
     val obj: TmxObject,
+    val unit: ObjectUnit?,
     val groupOpacity: Float,
     val gx: Double,
     val gy: Double,
@@ -723,6 +846,7 @@ private class ObjectRenderCache {
             val gy = resolved.offsetY
             for (obj in group.objects) {
                 if (!obj.visible) continue
+                val unit = obj.resolveUnit(map)
                 val bounds = state.objectBounds(obj)
                 val bw = bounds[2]
                 val bh = bounds[3]
@@ -730,12 +854,13 @@ private class ObjectRenderCache {
                 // Points/polylines/units get area 0 so they ALWAYS draw on top of enclosing zones.
                 val area = when {
                     isPointLike -> 0.0
-                    obj.isUnit -> min(bw * bh, 400.0)
+                    unit != null -> min(bw * bh, 400.0)
                     else -> max(0.0, bw * bh)
                 }
                 val effectiveType = ObjectTypes.effectiveType(obj)
                 val propId = obj.properties["id"]?.takeIf { it.isNotBlank() }
                 val label = when {
+                    unit != null -> unit.label
                     obj.name.isNotBlank() -> obj.name
                     propId != null && effectiveType.isNotBlank() -> "$effectiveType#$propId"
                     propId != null -> "#$propId"
@@ -743,6 +868,7 @@ private class ObjectRenderCache {
                 }
                 list += ObjectRenderEntry(
                     obj = obj,
+                    unit = unit,
                     groupOpacity = opacity,
                     gx = gx,
                     gy = gy,
@@ -847,7 +973,7 @@ private fun DrawScope.drawObjects(
         val color = Color.fromArgb(entry.colorArgb).copy(alpha = groupOpacity)
         val pivot = Offset((ox + (obj.x + entry.gx) * zoom).toFloat(), (oy + (obj.y + entry.gy) * zoom).toFloat())
         val rot = obj.rotation?.toFloat() ?: 0f
-        val drewIcon = drawObjectImage(state, obj, offset, size, pivot, rot, unitIconCache)
+        val drewIcon = drawObjectImage(state, entry, offset, size, pivot, rot, unitIconCache)
         // Larger enclosing zones use a lighter fill so stacking many outer zones never washes out small inner objects.
         val screenArea = size.width * size.height
         val fillAlpha = when {
@@ -967,14 +1093,14 @@ private fun DrawScope.drawObjects(
             }
         }
 
-        if (!selected && !activelyZooming && zoom >= 0.35f && !drewIcon && !obj.isText && entry.label.isNotEmpty()) {
+        if (!selected && !activelyZooming && zoom >= 0.35f && (entry.unit != null || !drewIcon) && !obj.isText && entry.label.isNotEmpty()) {
             pendingLabels += PendingLabelDraw(
                 text = entry.label,
                 objLeft = offset.x,
                 objTop = offset.y,
                 objWidth = size.width,
                 objHeight = size.height,
-                isPointOrSmall = entry.isPointLike || size.width < 36f || size.height < 18f,
+                isPointOrSmall = entry.unit != null || entry.isPointLike || size.width < 36f || size.height < 18f,
                 color = color,
                 area = entry.area,
             )
@@ -1055,7 +1181,7 @@ private fun DrawScope.drawObjects(
         val obj = sel.obj
         val label = sel.label
         val forceShow = state.alwaysShowSelectedObjectName
-        val shouldShow = label.isNotEmpty() && (forceShow || (zoom >= 0.35f && !selectedDrewIcon && !obj.isText))
+        val shouldShow = label.isNotEmpty() && (forceShow || (zoom >= 0.35f && (sel.unit != null || !selectedDrewIcon) && !obj.isText))
         if (shouldShow) {
             val offset = Offset((ox + sel.bx * zoom).toFloat(), (oy + sel.by * zoom).toFloat())
             val size = Size((sel.bw * zoom).toFloat(), (sel.bh * zoom).toFloat())
@@ -1095,7 +1221,7 @@ private const val MAX_VISIBLE_LABELS = 140
 /** Draws unit icons from the official atlases, or the tile of a gid object (with flip flags & Tiled rotation pivot). */
 private fun DrawScope.drawObjectImage(
     state: EditorState,
-    obj: TmxObject,
+    entry: ObjectRenderEntry,
     offset: Offset,
     size: Size,
     pivot: Offset,
@@ -1103,17 +1229,14 @@ private fun DrawScope.drawObjectImage(
     unitIconCache: UnitIconCache,
 ): Boolean {
     val map = state.map ?: return false
-    var bitmap: ImageBitmap? = null
-    var source: IntArray? = null
+    val obj = entry.obj
     val gid = obj.gid
-    if (gid != null) {
-        val tileset = map.tilesetFor(gid)
-        val image = tileset?.let { state.image(it) }
-        if (tileset != null && image != null) {
-            bitmap = image.bitmap
-            source = tileset.sourceRect(rawGid(gid) - tileset.firstGid)
-        }
-        if (bitmap == null || source == null) return false
+    val unit = entry.unit
+    if (unit == null) {
+        if (gid == null) return false
+        val tileset = map.tilesetFor(gid) ?: return false
+        val bitmap = state.image(tileset)?.bitmap ?: return false
+        val source = tileset.sourceRect(rawGid(gid) - tileset.firstGid)
         if (source[0] + source[2] > bitmap.width || source[1] + source[3] > bitmap.height) return false
         val rw = max(1f, ((if (obj.width > 0.0) obj.width else map.tileWidth.toDouble()) * state.zoom).toFloat())
         val rh = max(1f, ((if (obj.height > 0.0) obj.height else map.tileHeight.toDouble()) * state.zoom).toFloat())
@@ -1144,48 +1267,18 @@ private fun DrawScope.drawObjectImage(
             )
         }
         return true
-    } else if (obj.isUnit) {
-        val unitName = obj.properties["customUnit"]?.takeIf { it.isNotBlank() }
-            ?: obj.properties["unit"]?.takeIf { it.isNotBlank() }
-        val teamId = obj.properties["team"]?.toIntOrNull() ?: -1
-        if (unitName != null) {
-            val liveKey = "$unitName|$teamId"
-            val live = if (liveKey in unitIconCache.liveUnitIcons) {
-                unitIconCache.liveUnitIcons[liveKey]
-            } else {
-                UnitTypeIconBridge.loadUnitTypeIcon?.invoke(unitName, teamId).also {
-                    unitIconCache.liveUnitIcons[liveKey] = it
-                }
-            }
-            if (live != null) {
-                bitmap = live
-                source = intArrayOf(0, 0, live.width, live.height)
-            } else {
-                val preview = if (unitName in unitIconCache.unitPreviews) {
-                    unitIconCache.unitPreviews[unitName]
-                } else {
-                    runCatching { state.services.units.forObject(obj) }.getOrNull().also {
-                        unitIconCache.unitPreviews[unitName] = it
-                    }
-                }
-                if (preview != null) {
-                    bitmap = unitIconCache.atlasBitmaps.getOrPut(preview.tileset.image.lowercase()) {
-                        state.services.unitAtlas(preview.tileset.image)?.let { imageBitmapFromArgb(it.width, it.height, it.pixels) }
-                    }
-                    source = preview.tileset.sourceRect(preview.localId)
-                }
-            }
-        }
     }
-    if (bitmap == null || source == null) return false
-    if (source[0] + source[2] > bitmap.width || source[1] + source[3] > bitmap.height) return false
-    val side = max(8f, min(max(size.width, size.height), map.tileWidth * state.zoom * 1.6f))
+    val bitmap = unitIconCache.image(unit.type, unit.teamId) ?: return false
+    val cell = map.tileWidth * state.zoom
+    val extent = max(size.width, size.height).takeIf { it > 0f } ?: cell
+    val side = max(8f, min(extent, cell * 1.6f))
     val center = offset + Offset(size.width / 2f, size.height / 2f)
     val topLeft = center - Offset(side / 2f, side / 2f)
     rotate(rot, center) {
         drawImage(
-            bitmap, IntOffset(source[0], source[1]), IntSize(source[2], source[3]),
+            bitmap, IntOffset.Zero, IntSize(bitmap.width, bitmap.height),
             IntOffset(topLeft.x.toInt(), topLeft.y.toInt()), IntSize(side.toInt(), side.toInt()),
+            alpha = entry.groupOpacity,
             filterQuality = FilterQuality.None,
         )
     }
@@ -1215,7 +1308,7 @@ private fun DrawScope.drawSymmetryGuides(state: EditorState) {
     }
 }
 
-private fun DrawScope.drawToolPreview(state: EditorState, interaction: CanvasInteraction, hoverX: Float, hoverY: Float) {
+private fun DrawScope.drawToolPreview(state: EditorState, interaction: CanvasInteraction, hoverX: Float, hoverY: Float, unitIconCache: UnitIconCache) {
     val map = state.map ?: return
     val zoom = state.zoom
     val cellW = map.tileWidth * zoom
@@ -1261,7 +1354,7 @@ private fun DrawScope.drawToolPreview(state: EditorState, interaction: CanvasInt
         drawRect(Color(0xFF80FFB0), Offset(left, top), Size(abs(interaction.lastX - interaction.startX), abs(interaction.lastY - interaction.startY)), style = Stroke(2f))
         return
     }
-    if (hoverX.isNaN() || interaction.mode == DragMode.PAN) return
+    if (hoverX.isNaN() || interaction.mode == DragMode.PAN || interaction.mode == DragMode.PINCH) return
     val tx = floor((hoverX - state.offsetX) / cellW).toInt()
     val ty = floor((hoverY - state.offsetY) / cellH).toInt()
     when (state.tool) {
@@ -1327,7 +1420,7 @@ private fun DrawScope.drawToolPreview(state: EditorState, interaction: CanvasInt
         Tool.PICKER -> drawRect(Color(0xCC66CCFF), tileScreen(tx, ty), Size(cellW, cellH), style = Stroke(1.5f))
         Tool.UNIT -> state.unitPreset?.let { preset ->
             val unitName = preset.customUnit ?: preset.unit
-            val live = UnitTypeIconBridge.loadUnitTypeIcon?.invoke(unitName, state.placeTeam.toIntOrNull() ?: -1)
+            val live = unitIconCache.image(unitName, state.placeTeam.toIntOrNull() ?: -1)
             val snapOn = state.snapObjectsToGrid != shiftHeld
             val topLeft = if (snapOn) tileScreen(tx, ty) else Offset(hoverX - cellW / 2f, hoverY - cellH / 2f)
             if (live != null) {
@@ -1366,13 +1459,12 @@ private fun DrawScope.drawStampGhost(state: EditorState, stamp: Stamp, tx: Int, 
 }
 
 @Composable
-private fun Minimap(state: EditorState, overview: MapOverview, modifier: Modifier) {
+private fun Minimap(state: EditorState, renderer: TileRenderer, modifier: Modifier, frame: () -> Int) {
     val map = state.map ?: return
     val maxSide = 180f
-    val scale = min(maxSide / map.width, maxSide / map.height)
-    val width = (map.width * scale).dp
-    val height = (map.height * scale).dp
-    var dragging by remember { mutableStateOf(false) }
+    val scale = min(maxSide / map.pixelWidth, maxSide / map.pixelHeight)
+    val width = (map.pixelWidth * scale).coerceAtLeast(1f).dp
+    val height = (map.pixelHeight * scale).coerceAtLeast(1f).dp
     Canvas(
         modifier
             .size(width, height)
@@ -1383,15 +1475,12 @@ private fun Minimap(state: EditorState, overview: MapOverview, modifier: Modifie
                     while (true) {
                         val event = awaitPointerEvent()
                         val change = event.changes.firstOrNull() ?: continue
-                        val jump = event.type == PointerEventType.Press || (dragging && event.type == PointerEventType.Move)
-                        if (event.type == PointerEventType.Press) dragging = true
-                        if (event.type == PointerEventType.Release) dragging = false
-                        if (jump) {
+                        if (change.pressed && (event.type == PointerEventType.Press || event.type == PointerEventType.Move)) {
                             val fx = (change.position.x / size.width).coerceIn(0f, 1f)
                             val fy = (change.position.y / size.height).coerceIn(0f, 1f)
                             state.centerOn(fx * map.pixelWidth.toDouble(), fy * map.pixelHeight.toDouble())
                         }
-                        if (event.type != PointerEventType.Move || dragging) change.consume()
+                        event.changes.forEach { it.consume() }
                     }
                 }
             },
@@ -1399,11 +1488,10 @@ private fun Minimap(state: EditorState, overview: MapOverview, modifier: Modifie
         state.tileRevision
         state.structureRevision
         clipRect {
-            overview.update()?.let { bitmap ->
-                drawImage(bitmap, IntOffset.Zero, IntSize(bitmap.width, bitmap.height), IntOffset.Zero, IntSize(size.width.toInt(), size.height.toInt()), filterQuality = FilterQuality.None)
-            }
+            frame()
             val sx = size.width / map.pixelWidth
             val sy = size.height / map.pixelHeight
+            with(renderer) { drawTiles(min(sx, sy), 0f, 0f, minimap = true) }
             val left = (-state.offsetX / state.zoom) * sx
             val top = (-state.offsetY / state.zoom) * sy
             val w = (state.viewportWidth / state.zoom) * sx

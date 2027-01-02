@@ -892,6 +892,10 @@ private fun ReplayInfo(
         AeroDivider()
         ReplayDetailRow(label = readI18n("rwpp.replay.clientVersion"), value = replay.versionStr)
         AeroDivider()
+        if (inspection?.rwppMarked == true) {
+            ReplayDetailRow(label = readI18n("rwpp.replay.format"), value = "RWPP replay")
+            AeroDivider()
+        }
         if (replay.playerCountStr != null) {
             ReplayDetailRow(label = readI18n("rwpp.replay.capacityMode"), value = replay.playerCountStr)
             AeroDivider()

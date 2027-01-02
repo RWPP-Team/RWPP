@@ -40,6 +40,7 @@ internal class HudEditSession(components: List<HudComponentState>, settings: Set
         saved(settings::aeroGroupOrders),
         saved(settings::aeroWorldUnitGroups),
         saved(settings::commandTooltipScale),
+        saved(settings::commandButtonHeightScale),
         saved(settings::minimapUsePlayerColors),
         saved(settings::maxDisplayUnitGroupCount),
         saved(settings::showExtraButton),

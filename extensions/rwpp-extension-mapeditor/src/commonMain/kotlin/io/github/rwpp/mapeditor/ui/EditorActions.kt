@@ -17,6 +17,7 @@ interface EditorActions {
     fun openGameMap()
     fun save()
     fun saveAs()
+    fun exportPreview()
     fun openSettings()
     fun openValidation()
     fun toggleSurvival()

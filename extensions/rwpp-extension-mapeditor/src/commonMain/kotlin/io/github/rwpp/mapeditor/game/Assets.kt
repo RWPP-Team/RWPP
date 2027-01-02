@@ -17,7 +17,6 @@ import io.github.rwpp.mapeditor.tmx.TmxParser
 import io.github.rwpp.mapeditor.tmx.TmxTileset
 import io.github.rwpp.mapeditor.tmx.basename
 import java.io.File
-import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 
 /** Reads the game's asset tree: active resource packs first, then the install directory. */
@@ -124,19 +123,11 @@ class BuiltinTilesets(private val source: GameAssetSource) {
     }
 }
 
-/** Loads tileset bitmaps from embedded data, the built-in bitmap folder or the map's directory. */
+/** Loads tileset files from the built-in bitmap folder or the map's directory. */
 class TilesetImageLoader(private val builtins: BuiltinTilesets) {
     private val builtinRasterCache = ConcurrentHashMap<String, TileRaster>()
 
-    fun load(tileset: TmxTileset, mapDirectory: File?): TileRaster? {
-        tileset.embeddedPng?.let { embedded ->
-            decode(runCatching { Base64.getMimeDecoder().decode(embedded.replace(Regex("\\s+"), "")) }.getOrNull())?.let {
-                tileset.builtin = false
-                tileset.missing = false
-                tileset.syncGeometry(it.width, it.height)
-                return applyColorKey(it, tileset.imageTrans)
-            }
-        }
+    fun loadExternal(tileset: TmxTileset, mapDirectory: File?): TileRaster? {
         if (tileset.image.isNotEmpty() && builtins.isBuiltinImage(tileset.image)) {
             val cacheKey = "${basename(tileset.image).lowercase()}|${tileset.imageTrans.orEmpty().lowercase()}"
             val cached = builtinRasterCache[cacheKey] ?: decode(builtins.readBuiltinImage(tileset.image))?.let { decoded ->

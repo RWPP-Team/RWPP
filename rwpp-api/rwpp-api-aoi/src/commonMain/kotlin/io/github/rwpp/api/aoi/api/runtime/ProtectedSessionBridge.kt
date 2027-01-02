@@ -27,9 +27,9 @@ interface ProtectedSessionBridge {
     val serverPayloadKey: PayloadKey<*>? get() = null
 
     fun install(context: ExtensionContext, owner: EventOwner) = Unit
+    fun smoothWorldCorrection(unit: Unit, oldX: Float, oldY: Float) {}
     fun hasMods(network: NetworkEngine): Boolean = false
-    fun peersNegotiated(network: NetworkEngine, restricted: Boolean): Boolean = true
-    suspend fun preparePeerSync(network: NetworkEngine, restricted: Boolean) = Unit
+    val admissionKeys: List<PayloadKey<*>> get() = emptyList()
     suspend fun prepareUnitCatalog(network: NetworkEngine) = Unit
     suspend fun prepareRoomMap(network: NetworkEngine, originalPath: String, openStream: () -> InputStream) = Unit
     fun resetRoomMaps() = Unit

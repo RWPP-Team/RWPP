@@ -1,169 +1,129 @@
 package io.github.rwpp.net
 
+import java.io.IOException
+import java.net.InetSocketAddress
+import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class RcnMapClientTest {
     private val sampleSha = "a".repeat(128)
+    private val signedUrl = "https://downloads.rw.nebulapause.com/download.php?token=fresh"
 
     @Test
-    fun buildsQueryUrlsWithFiltersAndPlayerGroup() {
+    fun buildsDocumentedSearchAndGetUrls() {
         assertEquals(
-            "https://maps.rw.nebulapause.com/index.php?page=2&pageSize=12&nameKey=%E6%B2%99%E6%BC%A0&mapType=pvp&playerCount=4",
-            RcnMapClient.buildQueryUrl(
-                baseUrl = RcnMapClient.INDEX_URL,
-                page = 2,
-                nameKey = " 沙漠 ",
-                mapType = "pvp",
-                playerCount = "4",
-            ),
+            "https://maps.rw.nebulapause.com/api/mapLists.php?type=search&page=2&pageSize=12&nameKey=%E6%B2%99%E6%BC%A0&mapType=pvp&playerCount=4",
+            RcnMapClient.buildQueryUrl(page = 2, nameKey = " 沙漠 ", mapType = "pvp", playerCount = "4"),
         )
         assertEquals(
-            "https://maps.rw.nebulapause.com/api/mapLists.php?page=1&pageSize=12&playerGroup=other",
-            RcnMapClient.buildQueryUrl(
-                baseUrl = RcnMapClient.LIST_API_URL,
-                page = 1,
-                playerCount = "other",
-            ),
+            "https://maps.rw.nebulapause.com/api/mapLists.php?type=search&page=1&pageSize=12&playerGroup=other",
+            RcnMapClient.buildQueryUrl(page = 0, playerCount = "other"),
         )
+        assertEquals("${RcnMapClient.LIST_API_URL}?type=get&id=123", RcnMapClient.buildGetUrl(123))
+        assertFailsWith<IllegalArgumentException> { RcnMapClient.buildGetUrl(0) }
     }
 
     @Test
-    fun parsesJsonListAndFallsBackOnNon200() {
-        assertNull(RcnMapClient.parseJson("""{"code":401,"msg":"unauthorized"}"""))
-        assertNull(RcnMapClient.parseJson("<html>not json</html>"))
-
-        val page = assertNotNull(
-            RcnMapClient.parseJson(
-                """
-                {
-                  "code": 200,
-                  "data": {
-                    "total": 25,
-                    "page": 1,
-                    "records": [
-                      {
-                        "id": 101,
-                        "sha512": "$sampleSha",
-                        "filename": "Desert Clash.TMX",
-                        "thumbnail_url": "https://images.nebulapause.com/thumb.png",
-                        "author_username": "Commander",
-                        "map_type": "pve",
-                        "player_count": 4,
-                        "download_count": 321
-                      },
-                      {
-                        "map_id": 102,
-                        "name": "Direct Map",
-                        "download_url": "https://downloads.rw.nebulapause.com/direct.tmx",
-                        "map_type": "pvp",
-                        "has_download": false
-                      }
-                    ]
-                  }
-                }
-                """.trimIndent(),
-                requestedPage = 1,
-            ),
+    fun parsesPublicApiPaginationAndDownloadAvailability() {
+        val page = RcnMapClient.parseJson(
+            """{"code":200,"data":{"current":2,"size":12,"count":2,"total":99,"visible_total":26,"has_more":false,"records":[
+                {"id":101,"sha512":"$sampleSha","map_metadata":{"filename":"加载速度慢5.TMX"},"author_username":"Commander","map_type":"pve","player_count":4,"download_count":321,"has_download":true},
+                {"id":102,"filename":"Blocked","has_download":false,"download_url":"$signedUrl","infringement_redirect_url":"https://example.com/report"}
+            ]}}""",
         )
-
-        assertEquals(25, page.total)
-        assertEquals(1, page.page)
-        assertTrue(page.hasMore)
+        assertEquals(26, page.total)
+        assertEquals(2, page.page)
+        assertFalse(page.hasMore)
         assertEquals(2, page.items.size)
-
-        val first = page.items[0]
-        assertEquals(101, first.id)
-        assertEquals("Desert Clash", first.name)
-        assertEquals("作者: Commander", first.author)
-        assertEquals(listOf("生存", "4P"), first.tags)
-        assertEquals(321, first.downloadCount)
-        assertTrue(first.canDownload)
-
-        val second = page.items[1]
-        assertEquals(102, second.id)
-        assertEquals("Direct Map", second.name)
-        assertEquals("https://downloads.rw.nebulapause.com/direct.tmx", second.directDownloadUrl)
-        assertTrue(second.canDownload)
+        assertEquals("加载速度慢5", page.items[0].name)
+        assertEquals("Blocked", page.items[1].name)
+        assertEquals("作者: Commander", page.items[0].author)
+        assertEquals(listOf("生存", "4P"), page.items[0].tags)
+        assertEquals(321, page.items[0].downloadCount)
+        assertTrue(page.items[0].canDownload)
+        assertFalse(page.items[1].canDownload)
     }
 
     @Test
-    fun parsesHtmlCardsMetadataAndGuardToken() {
-        val html = """
-            <div data-request-guard="guard.token.123" data-total="30816" data-current="1" data-has-more="1">
-              <article class="map-card"
-                data-map-id="8251"
-                data-map-sha512="$sampleSha"
-                data-download-sha512="$sampleSha"
-                data-image-url="https://images.nebulapause.com/full.png"
-                data-thumbnail-url="https://images.nebulapause.com/thumb.png">
-                <h3 class="map-name">A &amp; B 地图</h3>
-                <p class="map-meta map-author">作者: 未知</p>
-                <span class="map-download-count">总下载 565</span>
-                <div class="map-tags">
-                  <span class="map-tag map-tag--attribute">PVP</span>
-                  <span class="map-tag map-tag--size">15000x40000</span>
-                  <span class="map-tag map-tag--attribute">矿点 925</span>
-                </div>
-                <button class="download-button" type="button">下载地图</button>
-              </article>
-              <article class="map-card"
-                data-map-id="8252"
-                data-map-sha512="short"
-                data-thumbnail-url="https://images.nebulapause.com/thumb2.png">
-                <h3 class="map-name">No Download</h3>
-              </article>
-            </div>
-        """.trimIndent()
-
-        val page = RcnMapClient.parseHtml(html, requestedPage = 1)
-        assertEquals("guard.token.123", page.guardToken)
-        assertEquals(30816, page.total)
-        assertEquals(1, page.page)
-        assertTrue(page.hasMore)
-        assertEquals("", page.error)
-        assertEquals(2, page.items.size)
-
-        val first = page.items[0]
-        assertEquals(8251, first.id)
-        assertEquals("A & B 地图", first.name)
-        assertEquals("作者: 未知", first.author)
-        assertEquals(565, first.downloadCount)
-        assertEquals(listOf("PVP", "15000x40000", "矿点 925"), first.tags)
-        assertEquals("https://images.nebulapause.com/thumb.png", first.thumbnailUrl)
-        assertEquals("https://images.nebulapause.com/full.png", first.imageUrl)
-        assertTrue(first.canDownload)
-
-        val second = page.items[1]
-        assertEquals(8252, second.id)
-        assertFalse(second.canDownload)
+    fun respectsVisibleCountAndBusinessNoContent() {
+        val page = RcnMapClient.parseJson("""{"code":200,"data":{"current":1,"size":1,"count":1,"total":99,"visible_total":1,"records":[{"id":1,"filename":"Only map"}]}}""")
+        assertFalse(page.hasMore)
+        assertEquals(1, page.total)
+        assertTrue(RcnMapClient.parseJson("""{"code":204,"msg":"No results"}""").items.isEmpty())
     }
 
     @Test
-    fun detectsTemporaryRateLimitWithoutGuard() {
-        val limited = RcnMapClient.parseHtml("<html><body>访问暂时受限</body></html>")
-        assertTrue(limited.error.isNotEmpty())
-        assertTrue(limited.items.isEmpty())
+    fun reportsAnonymousAccessFailuresInsteadOfParsingWebPages() {
+        val failure = assertFailsWith<RcnMapApiException> {
+            RcnMapClient.parseJson("""{"code":401,"message":"认证失败","message_api":"缺少认证令牌"}""")
+        }
+        assertEquals(401, failure.statusCode)
+        assertTrue(failure.message.orEmpty().contains("缺少认证令牌"))
+        assertFailsWith<IOException> { RcnMapClient.parseJson("<html>not JSON</html>") }
+        assertFailsWith<RcnMapApiException> { RcnMapClient.parseJson("""{"code":429,"msg":"Limited"}""") }
     }
 
     @Test
-    fun parsesDownloadLinkApiResponses() {
-        val ok = RcnMapClient.parseDownloadLinkResponse(
-            """{"code":200,"msg":"操作成功","data":{"download_url":"https://downloads.rw.nebulapause.com/download.php?token=abc"}}""",
-        )
-        assertEquals("https://downloads.rw.nebulapause.com/download.php?token=abc", ok.downloadUrl)
-        assertFalse(ok.invalidGuard)
+    fun validatesSignedDownloadResponseAndRespectsBlockedRecords() {
+        assertEquals(signedUrl, RcnMapClient.parseDownloadUrl("""{"code":200,"data":{"has_download":true,"download_url":"$signedUrl"}}"""))
+        assertFailsWith<RcnMapApiException> { RcnMapClient.parseDownloadUrl("""{"code":404,"msg":"Not found"}""") }
+        assertFailsWith<RcnMapApiException> { RcnMapClient.parseDownloadUrl("""{"code":200,"data":{"has_download":false,"download_url":"$signedUrl"}}""") }
+        assertFailsWith<IOException> { RcnMapClient.parseDownloadUrl("""{"code":200,"data":{"has_download":true,"download_url":"http://example.com/map.tmx"}}""") }
+    }
 
-        val expired = RcnMapClient.parseDownloadLinkResponse(
-            """{"code":403,"msg":"请求已失效：请刷新页面后重试。","data":{"reason":"invalid_page_guard"}}""",
-        )
-        assertNull(expired.downloadUrl)
-        assertTrue(expired.invalidGuard)
-        assertEquals("请求已失效：请刷新页面后重试。", expired.errorMessage)
+    @Test
+    fun obtainsFreshDownloadSignatureForEveryClick() = runBlocking {
+        val requests = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requests += request.url.query.orEmpty()
+            assertEquals(null, request.header("Authorization"))
+            assertEquals(RcnMapClient.USER_AGENT, request.header("User-Agent"))
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body("""{"code":200,"data":{"has_download":true,"download_url":"$signedUrl"}}""".toResponseBody()).build()
+        }.build()
+        val item = RcnMapItem(123, sampleSha, "Map", directDownloadUrl = "https://example.com/expired")
+        repeat(2) { assertEquals(signedUrl, RcnMapClient.resolveDownloadUrl(client, item)) }
+        assertEquals(listOf("type=get&id=123", "type=get&id=123"), requests)
+    }
+
+    @Test
+    fun omitsAuthorizationOnTheWireAndPreservesRateLimitDiagnostics() = runBlocking {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        var authorization: String? = "not checked"
+        var userAgent: String? = null
+        server.createContext("/") { exchange ->
+            authorization = exchange.requestHeaders.getFirst("Authorization")
+            userAgent = exchange.requestHeaders.getFirst("User-Agent")
+            exchange.sendResponseHeaders(204, -1)
+            exchange.close()
+        }
+        server.start()
+        try {
+            val client = RcnMapClient.configuredClient(OkHttpClient())
+            assertFalse(client.retryOnConnectionFailure)
+            client.newCall(Request.Builder().url("http://127.0.0.1:${server.address.port}/")
+                .header("Authorization", "Bearer sample").build()).execute().use { assertEquals(204, it.code) }
+            assertEquals(null, authorization)
+            assertEquals(RcnMapClient.USER_AGENT, userAgent)
+        } finally { server.stop(0) }
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(429).message("Limited")
+                .header("Retry-After", "120").body("""{"code":429,"msg":"Daily quota reached"}""".toResponseBody()).build()
+        }.build()
+        val failure = assertFailsWith<RcnMapApiException> { RcnMapClient.load(client, 1) }
+        assertEquals(429, failure.statusCode)
+        assertEquals(120L, failure.retryAfterSeconds)
     }
 
     @Test

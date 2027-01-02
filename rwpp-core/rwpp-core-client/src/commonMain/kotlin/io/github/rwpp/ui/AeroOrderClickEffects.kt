@@ -26,6 +26,8 @@ import io.github.rwpp.game.camera.connectedMapPeriods
 import io.github.rwpp.game.graphics.AeroOrderClick
 import io.github.rwpp.game.graphics.AeroOrderClicks
 
+internal val patrolColor = Color(0xff00d2d2)
+
 internal fun DrawScope.drawAeroOrderPulse(point: Offset, age: Float, color: Color, reverse: Boolean = false) {
     val progress = age.coerceIn(0f, 1f)
     val tint = color.copy(alpha = 1f - progress)
@@ -83,6 +85,7 @@ internal fun GameScreen.AeroOrderClickEffects() {
                     (copy.y - camera.y) * zoom * size.height / current.height)
                 val clickColor = when {
                     click.reverse -> Color(0xff4ee6ff)
+                    click.patrol -> patrolColor
                     click.attack -> attack
                     else -> accent
                 }

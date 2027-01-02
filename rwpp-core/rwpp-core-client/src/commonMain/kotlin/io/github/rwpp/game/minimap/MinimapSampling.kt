@@ -15,7 +15,8 @@ import com.corrodinggames.rts.game.units.OrderableUnit
 import com.corrodinggames.rts.gameFramework.GameEngine
 import io.github.rwpp.game.hud.isAeroLiveObserver
 import io.github.rwpp.game.replay.aeroPresentationTeam
-import io.github.rwpp.game.replay.aeroUnitVisible
+import io.github.rwpp.game.replay.aeroUnitVisibleInFrame
+import io.github.rwpp.game.replay.aeroViewerTeams
 import io.github.rwpp.game.replay.aeroViewerFogGrid
 import io.github.rwpp.graphics.readHudTexturePixels
 import com.corrodinggames.rts.game.map.Map as GameMap
@@ -141,6 +142,7 @@ internal class MinimapRefreshSchedule {
 internal class NativeMinimapSampler {
     private var map: GameMap? = null
     private var resourceDots: List<MinimapDot> = emptyList()
+    private var publishedDots: List<MinimapDot> = emptyList()
     private var terrain = IntArray(0)
     private var publishedTerrainPixels = IntArray(0)
     private val resolution = MINIMAP_TERRAIN_RESOLUTION
@@ -180,6 +182,7 @@ internal class NativeMinimapSampler {
             if (world == null) {
                 map = null
                 resourceDots = emptyList()
+                publishedDots = emptyList()
                 terrain = IntArray(0)
                 publishedTerrainPixels = IntArray(0)
                 return@synchronized null
@@ -206,6 +209,7 @@ internal class NativeMinimapSampler {
                 )
             }
             map = current
+            publishedDots = emptyList()
             // Resource sites never move for one map, and the native list can be cleared while the
             // game runs. Sample it once per map so the dots survive a selection change.
             resourceDots = minimapResourceDots(
@@ -243,46 +247,62 @@ internal class NativeMinimapSampler {
         }
 
         val resourceDots = this.resourceDots
-        val dots = ArrayList<MinimapDot>(GameUnit.unitList.size + resourceDots.size)
-        for (nativeUnit in GameUnit.unitList) {
-            val unit = nativeUnit as? GameUnit ?: continue
+        val viewers = aeroViewerTeams(engine)
+        val previous = publishedDots
+        // Copy the unchanged prefix only when a marker actually changes.
+        val units = GameUnit.unitList
+        val items = units.items()
+        var changed: ArrayList<MinimapDot>? = null
+        var count = 0
+        for (i in 0 until units.size) {
+            val unit = items[i] ?: continue
             if (!minimapUnitMarkerVisible(
                     dead = unit.dead,
                     hasTeam = unit.team != null,
                     transported = unit.transportedBy != null,
-                    visibleToPlayer = aeroUnitVisible(world, unit),
+                    visibleToPlayer = aeroUnitVisibleInFrame(world, unit, viewers),
                     shouldShowOnMinimap = unit.shouldShowOnMinimap(),
                     virtualUnit = unit.isVirtualUnit,
                 )
             ) continue
             val team = unit.team
-            dots.add(
-                MinimapDot(
-                    unit.x,
-                    unit.y,
-                    minimapUnitColor(
-                        team.color,
-                        team === playerTeam,
-                        playerTeam != null && team.isEnemy(playerTeam),
-                        usePlayerColors,
-                        // Matches the native spectator branch, which paints every unit with
-                        // Team.lookupTeamColor(allyTeam) so teammates share one colour.
-                        if (observerColors) Team.lookupTeamColor(team.allyTeam) else null,
-                    ),
-                    minimapUnitRadiusDp(unit.isBuilding),
-                    unit.selected,
-                )
+            val color = minimapUnitColor(
+                team.color,
+                team === playerTeam,
+                playerTeam != null && team.isEnemy(playerTeam),
+                usePlayerColors,
+                if (observerColors) Team.lookupTeamColor(team.allyTeam) else null,
             )
+            val radius = minimapUnitRadiusDp(unit.isBuilding)
+            // Only reuse immutable display values. Visibility is checked again on every sample.
+            val old = previous.getOrNull(count)
+            if (old != null && !old.resource && old.x == unit.x && old.y == unit.y &&
+                old.color == color && old.radiusDp == radius && old.selected == unit.selected
+            ) {
+                changed?.add(old)
+            } else {
+                if (changed == null) {
+                    changed = ArrayList(units.size + resourceDots.size)
+                    for (index in 0 until count) changed.add(previous[index])
+                }
+                changed.add(MinimapDot(unit.x, unit.y, color, radius, unit.selected))
+            }
+            count++
         }
-
-        if (resourceDots.isNotEmpty()) dots.addAll(resourceDots)
+        if (changed != null || previous.size != count + resourceDots.size ||
+            resourceDots.isNotEmpty() && previous.getOrNull(count) !== resourceDots.first()
+        ) {
+            val next = changed ?: ArrayList(previous.subList(0, count))
+            next.addAll(resourceDots)
+            publishedDots = next
+        }
         return MinimapFrameData(
             terrainPixels = publishedTerrainPixels,
             terrainWidth = resolution,
             terrainHeight = resolution,
             worldWidth = current.mapWidthInTiles * current.tileWidth.toFloat(),
             worldHeight = current.mapHeightInTiles * current.tileHeight.toFloat(),
-            dots = dots,
+            dots = publishedDots,
             native = AeroMinimapSignals.snapshot(),
         )
     }

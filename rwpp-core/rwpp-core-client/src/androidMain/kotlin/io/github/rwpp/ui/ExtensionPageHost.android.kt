@@ -29,16 +29,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.systemBars
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.verticalScroll
@@ -357,6 +352,14 @@ internal object AndroidExtensionPageHost {
         }.getOrDefault(false)
     }
 
+    fun foregroundPage(): Activity? = synchronized(lock) {
+        // An editor dialog can own window focus while the Activity remains resumed.
+        hosts.entries.firstOrNull { (activity, page) ->
+            !activity.isFinishing && !activity.isDestroyed &&
+                page.owners.lifecycle.currentState == Lifecycle.State.RESUMED
+        }?.key
+    }
+
     fun hasActivePage(): Boolean = synchronized(lock) {
         hosts.keys.any { !it.isFinishing && !it.isDestroyed }
     }
@@ -386,6 +389,7 @@ internal object AndroidExtensionPageHost {
                 CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides owners) {
                     ExtensionPageActivityContent(
                         page = page,
+                        foregroundInsets = androidContentInsets(activity.window),
                         onClose = {
                             if (!activity.isFinishing && !activity.isDestroyed) {
                                 activity.finish()
@@ -484,6 +488,7 @@ internal object AndroidExtensionPageHost {
     @Composable
     private fun ExtensionPageActivityContent(
         page: ExtensionPage,
+        foregroundInsets: Modifier,
         onClose: () -> Unit,
     ) {
         val appSettings = remember { appKoin.get<Settings>() }
@@ -501,8 +506,6 @@ internal object AndroidExtensionPageHost {
         LaunchedEffect(registered) {
             if (!registered) onClose()
         }
-
-        val foregroundInsets = Modifier.windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))
 
         AeroAutoClearFocusHost(
             modifier = Modifier.fillMaxSize().background(BACKDROP_COLOR),

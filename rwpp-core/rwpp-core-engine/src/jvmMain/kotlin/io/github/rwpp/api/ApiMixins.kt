@@ -47,6 +47,8 @@ object ApiMixins {
         ClientEventMixin::class.java,
         UnitMetadataEventMixin::class.java,
         MapTriggerEventMixin::class.java,
+        NativeTriggerCommandAccessMixin::class.java,
+        TriggerMoveDeterminismMixin::class.java,
         NetworkEventMixin::class.java,
         RefreshUiEventMixin::class.java,
         ModReloadEventHooks::class.java,

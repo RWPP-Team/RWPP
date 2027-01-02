@@ -86,6 +86,8 @@ class SettingsEditSessionTest {
         val session = SettingsEditSession.capture(settings, native::get, { key, value -> native[key] = value }, native.keys)
         assertFalse(session.hasChanges())
 
+        assertFalse(settings.extendIntoCutout)
+        settings.extendIntoCutout = true
         settings.globalUiScale = 1.5f
         settings.backgroundImagePath = null
         native["showFps"] = false
@@ -96,6 +98,7 @@ class SettingsEditSessionTest {
 
         session.restore()
         assertSame(injectedReference, settings)
+        assertFalse(injectedReference.extendIntoCutout)
         assertEquals(1.2f, injectedReference.globalUiScale)
         assertEquals("entry.png", injectedReference.backgroundImagePath)
         assertEquals(entryNative, native)

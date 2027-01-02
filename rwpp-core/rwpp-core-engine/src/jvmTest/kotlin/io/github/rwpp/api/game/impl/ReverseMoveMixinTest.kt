@@ -8,7 +8,12 @@
 package io.github.rwpp.api.game.impl
 
 import com.corrodinggames.rts.game.units.Unit as NativeUnit
+import com.corrodinggames.rts.game.units.OrderableUnit
 import com.corrodinggames.rts.game.units.Waypoint
+import io.github.rwpp.api.mixin.game.ReverseSteeringScope
+import kim.der.relaycn.asm.api.annotation.CallbackInfo
+import kim.der.relaycn.asm.api.annotation.AsmMixin
+import kim.der.relaycn.asm.api.annotation.Redirect
 import com.corrodinggames.rts.game.units.WaypointType
 import com.corrodinggames.rts.game.units.actions.ActionId
 import com.corrodinggames.rts.game.units.land.Tank
@@ -36,6 +41,49 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class ReverseMoveMixinTest {
+    @AsmMixin("com/corrodinggames/rts/game/units/OrderableUnit")
+    object ForwardingSteeringMod {
+        @JvmStatic
+        @Redirect(
+            method = "updateMoveThrottle(FLcom/corrodinggames/rts/game/units/MoveDirective;Lcom/corrodinggames/rts/game/units/Waypoint;Z)V",
+            target = "com/corrodinggames/rts/game/units/OrderableUnit.turnBodyTowards(FFZZ)F",
+            require = 1,
+        )
+        fun turn(self: Any, delta: Float, angle: Float, switch: Boolean, allow: Boolean): Float =
+            (self as OrderableUnit).turnBodyTowards(delta, angle, switch, allow)
+
+        @JvmStatic
+        @Redirect(
+            method = "updateQueueFollow(FLcom/corrodinggames/rts/game/units/af;Lcom/corrodinggames/rts/game/units/MoveDirective;Lcom/corrodinggames/rts/game/units/Waypoint;)V",
+            target = "com/corrodinggames/rts/game/units/OrderableUnit.turnBodyTowardsPoint(FF)F",
+            require = 1,
+        )
+        fun point(self: Any, delta: Float, angle: Float): Float =
+            (self as OrderableUnit).turnBodyTowardsPoint(delta, angle)
+    }
+
+    @Test
+    fun steeringCoexistsWithThirdPartyRedirectsInEitherRegistrationOrder() {
+        val loader = javaClass.classLoader
+        val target = "com/corrodinggames/rts/game/units/OrderableUnit"
+        val bytes = loader.getResourceAsStream("$target.class")!!.use { it.readBytes() }
+        val handlers = listOf(ForwardingSteeringMod::class.java, OrderableUnitReverseMoveMixin::class.java)
+        for (order in listOf(handlers, handlers.reversed())) {
+            AsmRegistry.clear()
+            try {
+                order.forEach { AsmRegistry.register(it) }
+                val node = ClassNode().also { ClassReader(AsmProcessor().transform(target, bytes, loader)).accept(it, 0) }
+                for ((caller, hook) in listOf("updateMoveThrottle" to "turn", "updateQueueFollow" to "point")) {
+                    val calls = node.methods.single { it.name == caller }.instructions.toArray().filterIsInstance<MethodInsnNode>()
+                    assertEquals(1, calls.count { it.owner == handlers.first().name.replace('.', '/') && it.name == hook })
+                    assertTrue(calls.any { it.owner == handlers.last().name.replace('.', '/') })
+                }
+            } finally {
+                AsmRegistry.clear()
+            }
+        }
+    }
+
     @Test
     fun mixinSignaturesAvoidReEntrantTargetClassLoadingAndRuntimeCallbacksUseObjects() {
         val forbidden = setOf(
@@ -115,52 +163,20 @@ class ReverseMoveMixinTest {
             val unitNode = ClassNode().also {
                 ClassReader(AsmProcessor().transform(unitTarget, unitBytes, loader)).accept(it, 0)
             }
-            val throttleMethod = unitNode.methods.single { it.name == "updateMoveThrottle" }
-            val calls = throttleMethod.instructions.toArray().filterIsInstance<MethodInsnNode>()
-            assertTrue(
-                calls.any {
-                    it.owner == "io/github/rwpp/api/mixin/game/OrderableUnitReverseMoveMixin" &&
-                        it.name == "beginThrottleStep"
-                },
-                "updateMoveThrottle must invoke beginThrottleStep at HEAD",
-            )
-            assertTrue(
-                calls.any {
-                    it.owner == "io/github/rwpp/api/mixin/game/OrderableUnitReverseMoveMixin" &&
-                        it.name == "endThrottleStep"
-                },
-                "updateMoveThrottle must invoke endThrottleStep at RETURN",
-            )
-            assertTrue(
-                calls.any {
-                    it.owner == "io/github/rwpp/api/mixin/game/OrderableUnitReverseMoveMixin" &&
-                        it.name == "steerReverseMove"
-                },
-                "updateMoveThrottle must wrap turnBodyTowards with steerReverseMove",
-            )
-            val queueFollowMethod = unitNode.methods.single { it.name == "updateQueueFollow" }
-            val queueCalls = queueFollowMethod.instructions.toArray().filterIsInstance<MethodInsnNode>()
-            assertTrue(
-                queueCalls.any {
-                    it.owner == "io/github/rwpp/api/mixin/game/OrderableUnitReverseMoveMixin" &&
-                        it.name == "beginQueueFollowStep"
-                },
-                "updateQueueFollow must invoke beginQueueFollowStep at HEAD",
-            )
-            assertTrue(
-                queueCalls.any {
-                    it.owner == "io/github/rwpp/api/mixin/game/OrderableUnitReverseMoveMixin" &&
-                        it.name == "endQueueFollowStep"
-                },
-                "updateQueueFollow must invoke endQueueFollowStep at RETURN",
-            )
-            assertTrue(
-                queueCalls.any {
-                    it.owner == "io/github/rwpp/api/mixin/game/OrderableUnitReverseMoveMixin" &&
-                        it.name == "alignReverseQueueFollow"
-                },
-                "updateQueueFollow must wrap turnBodyTowardsPoint with alignReverseQueueFollow",
-            )
+            fun calls(method: String) = unitNode.methods.single { it.name == method }
+                .instructions.toArray().filterIsInstance<MethodInsnNode>()
+            for ((method, scope, turn) in listOf(
+                Triple("updateMoveThrottle", "Throttle", "turnBodyTowards"),
+                Triple("updateQueueFollow", "Follow", "turnBodyTowardsPoint"),
+            )) {
+                val calls = calls(method)
+                assertEquals(1, calls.count { it.owner == unitTarget && it.name == turn })
+                assertEquals(1, calls.count { it.name == "begin$scope" })
+                assertTrue(calls.any { it.name == "end$scope" })
+                assertFalse(calls.any { it.name == "call" || it.name == "valueOf" })
+            }
+            assertEquals(1, calls("turnBodyTowards").count { it.name == "steerReverseMove" })
+            assertEquals(1, calls("turnBodyTowardsPoint").count { it.name == "turnBodyTowards" })
         } finally {
             AsmRegistry.clear()
         }
@@ -189,6 +205,58 @@ class ReverseMoveMixinTest {
 
         copied.resetToMove()
         assertNull(actionIdField.get(copied))
+    }
+
+    @Test
+    fun ordinarySteeringKeepsNativeTurnAndFollowSemantics() {
+        val wp = Waypoint().apply { setMoveTo(120f, 90f) }
+        for (angle in listOf(-179f, -45f, 0f, 110f, 180f)) {
+            for (canSwitch in listOf(false, true)) for (allow in listOf(false, true)) {
+                val reference = allocateTank(0.6f, false)
+                val actual = allocateTank(0.6f, false)
+                val expected = reference.turnBodyTowards(1f, angle, canSwitch, allow)
+                val callback = CallbackInfo(null, true)
+                OrderableUnitReverseMoveMixin.beginThrottle(actual, 0.5f, null, wp)
+                OrderableUnitReverseMoveMixin.steerReverseMove(callback, actual, 1f, angle)
+                assertFalse(callback.isCancelled())
+                val result = ForwardingSteeringMod.turn(actual, 1f, angle, canSwitch, allow)
+                OrderableUnitReverseMoveMixin.endThrottle()
+                assertEquals(expected.toRawBits(), result.toRawBits())
+                assertEquals(reference.angle.toRawBits(), actual.angle.toRawBits())
+                assertEquals(reference.reversing, actual.reversing)
+                val follow = reference.turnBodyTowardsPoint(1f, angle)
+                OrderableUnitReverseMoveMixin.beginFollow(actual, 0.5f, null, null, null)
+                OrderableUnitReverseMoveMixin.steerReverseMove(callback, actual, 1f, angle)
+                assertFalse(callback.isCancelled())
+                val aligned = ForwardingSteeringMod.point(actual, 1f, angle)
+                OrderableUnitReverseMoveMixin.endFollow()
+                assertEquals(follow.toRawBits(), aligned.toRawBits())
+                assertEquals(reference.angle.toRawBits(), actual.angle.toRawBits())
+                assertEquals(reference.reversing, actual.reversing)
+            }
+        }
+    }
+
+    @Test
+    fun nestedTurnsConsumeOnlyTheirOwnMarkerAndClearSkippedTurns() {
+        val scope = ReverseSteeringScope()
+        val outer = Any()
+        val inner = Any()
+        scope.enter(outer, true)
+        scope.enter(outer, false)
+        assertFalse(scope.consume(outer))
+        scope.enter(inner, true)
+        assertFalse(scope.consume(outer))
+        assertTrue(scope.consume(inner))
+        assertFalse(scope.consume(inner))
+        scope.leave()
+        scope.leave()
+        assertTrue(scope.consume(outer))
+        assertFalse(scope.consume(outer))
+        scope.leave()
+        scope.enter(inner, true)
+        scope.leave()
+        assertFalse(scope.consume(inner))
     }
 
     @Test

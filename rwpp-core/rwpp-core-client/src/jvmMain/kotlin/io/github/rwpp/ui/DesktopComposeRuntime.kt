@@ -87,6 +87,12 @@ internal object DesktopComposeRuntime {
         }
     }
 
+    private val extensionIconsRequested = java.util.concurrent.atomic.AtomicBoolean()
+
+    fun requestExtensionIconFrame() {
+        if (extensionIconsRequested.compareAndSet(false, true)) requestFrame()
+    }
+
     fun requestFrame() {
         framePacer.request()
     }
@@ -214,6 +220,22 @@ internal object DesktopComposeRuntime {
         // Runs on the Slick thread that owns the LWJGL window, outside the AWT GL bridge.
         // The HUD frame pacer can skip a Compose frame, so this state must not be gated by it.
         val engine = GameEngine.getInstance()
+        if (extensionIconsRequested.getAndSet(false) && engine != null) {
+            // A paused menu never binds JavaCanvas to the window. Borrow Slick's current
+            // graphics only for the native icon pass, including the final GL readback.
+            synchronized(engine.renderLock) {
+                val canvas = engine.graphics as? com.corrodinggames.rts.java.JavaCanvas
+                if (canvas != null) {
+                    val previous = canvas.slickGraphics
+                    try {
+                        if (previous == null) canvas.slickGraphics = container.graphics
+                        if (renderExtensionIcons()) requestExtensionIconFrame()
+                    } finally {
+                        canvas.slickGraphics = previous
+                    }
+                }
+            }
+        }
         val nativeWorld = engine?.let {
             nativeMapOwnsSurface(
                 it.gameLoopActive, it.map?.mapLoaded == true, it.currentMapPath,

@@ -21,7 +21,7 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 
-internal enum class AeroOrderKind { MOVE, REVERSE_MOVE, ATTACK, PATROL, GUARD, BUILD, REPAIR, RECLAIM, RALLY }
+internal enum class AeroOrderKind { MOVE, REVERSE_MOVE, ATTACK, PATROL, PATROL_RETURN, GUARD, BUILD, REPAIR, RECLAIM, RALLY }
 
 internal fun aeroOrderKind(type: String): AeroOrderKind? = when (type.lowercase()) {
     "move", "loadinto", "loadup", "unloadat", "touchtarget" -> AeroOrderKind.MOVE
@@ -89,28 +89,39 @@ internal data class AeroOrder(
     val grid: AeroPlacementGrid? = null
 )
 
-/** Preserve kind, owner and queue position when merging same-destination orders. */
-internal fun aeroOrderGroups(orders: List<AeroOrder>, merge: Boolean): List<AeroOrder> =
-    if (!merge) orders else orders.groupBy {
-        listOf(
-            floor(it.to.x / 24f).toInt(),
-            floor(it.to.y / 24f).toInt(),
-            it.kind,
-            it.step,
-            it.team,
-            it.preview,
-            it.grid
+private data class OrderGroupKey(
+    val x: Int, val y: Int, val kind: AeroOrderKind, val step: Int, val team: Int,
+    val preview: Boolean, val grid: AeroPlacementGrid?, val returnFrom: Offset,
+)
+
+private class OrderGroup(val first: AeroOrder) {
+    var count = 0
+    var x = 0.0
+    var y = 0.0
+}
+
+/** Preserve the first destination and iteration order without building a list for each cell. */
+internal fun aeroOrderGroups(orders: List<AeroOrder>, merge: Boolean): List<AeroOrder> {
+    if (!merge || orders.isEmpty()) return orders
+    val groups = LinkedHashMap<OrderGroupKey, OrderGroup>(orders.size)
+    for (order in orders) {
+        val key = OrderGroupKey(
+            floor(order.to.x / 24f).toInt(), floor(order.to.y / 24f).toInt(),
+            order.kind, order.step, order.team, order.preview, order.grid,
+            if (order.kind == AeroOrderKind.PATROL_RETURN) order.from else Offset.Zero,
+        )
+        val group = groups.getOrPut(key) { OrderGroup(order) }
+        group.count += order.count
+        group.x += (order.from.x * order.count).toDouble()
+        group.y += (order.from.y * order.count).toDouble()
+    }
+    return groups.values.map { group ->
+        val count = group.count
+        if (count == 1 && group.first.count == 1) group.first else group.first.copy(
+            from = Offset(group.x.toFloat() / count, group.y.toFloat() / count), count = count
         )
     }
-        .values.map { group ->
-            val count = group.sumOf { it.count }
-            group.first().copy(
-                from = Offset(
-                    group.sumOf { (it.from.x * it.count).toDouble() }.toFloat() / count,
-                    group.sumOf { (it.from.y * it.count).toDouble() }.toFloat() / count
-                ), count = count
-            )
-        }
+}
 
 internal fun aeroHealthVisible(selected: Boolean, hovered: Boolean, alwaysShow: Boolean, hp: Float): Boolean =
     aeroHealthVisible(selected, hovered, alwaysShow, hp, selectedUnitCount = 1)

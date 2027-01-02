@@ -9,6 +9,7 @@ package io.github.rwpp.mixin.graphics
 
 import com.corrodinggames.rts.gameFramework.GameObject
 import io.github.rwpp.graphics.NativeObjectOpacity
+import io.github.rwpp.graphics.beforeUnitDraw
 import kim.der.relaycn.asm.api.annotation.AsmMixin
 import kim.der.relaycn.asm.api.annotation.At
 import kim.der.relaycn.asm.api.annotation.InjectionPoint
@@ -22,7 +23,19 @@ object NativeObjectOpacityMixin {
             target = "com/corrodinggames/rts/gameFramework/GameObject.draw(F)Z"
         ), require = 1
     )
-    fun draw(obj: GameObject, delta: Float): Boolean = NativeObjectOpacity.drawObject(obj, delta)
+    fun draw(obj: GameObject, delta: Float): Boolean {
+        beforeUnitDraw(obj)
+        return NativeObjectOpacity.drawObject(obj, delta)
+    }
+
+    @Redirect(
+        method = "drawGame(Lcom/corrodinggames/rts/gameFramework/render/CanvasLike;F)V",
+        target = "com.corrodinggames.rts.gameFramework.GameObject.drawOverlay(FZ)V", require = 2
+    )
+    fun overlay(obj: GameObject, delta: Float, icons: Boolean) {
+        beforeUnitDraw(null)
+        obj.drawOverlay(delta, icons)
+    }
 
     @Redirect(
         method = "drawGame(Lcom/corrodinggames/rts/gameFramework/render/CanvasLike;F)V", at = At(
@@ -38,5 +51,8 @@ object NativeObjectOpacityMixin {
             target = "com/corrodinggames/rts/gameFramework/GameObject.drawMinimap(F)Z"
         ), require = 1
     )
-    fun icon(obj: GameObject, delta: Float): Boolean = NativeObjectOpacity.drawWorldIcon(obj, delta)
+    fun icon(obj: GameObject, delta: Float): Boolean {
+        beforeUnitDraw(null)
+        return NativeObjectOpacity.drawWorldIcon(obj, delta)
+    }
 }

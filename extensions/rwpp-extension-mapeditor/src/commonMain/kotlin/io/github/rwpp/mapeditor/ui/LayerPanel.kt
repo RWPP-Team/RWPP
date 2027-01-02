@@ -281,7 +281,11 @@ fun LayerPanel(
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Text(
-                                                text = basename(item.imageSource).ifBlank { readI18n("mapeditor.layer.noImage") },
+                                                text = basename(item.imageSource).ifBlank {
+                                                    if (item.embeddedPng != null || item.imageDataText != null) {
+                                                        readI18n("mapeditor.layer.embeddedImage")
+                                                    } else readI18n("mapeditor.layer.noImage")
+                                                },
                                                 fontSize = 10.sp,
                                                 color = if (item.missing) colors.error else colors.onSurfaceVariant,
                                                 maxLines = 1,

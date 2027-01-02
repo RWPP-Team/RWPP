@@ -27,8 +27,6 @@ import io.github.rwpp.api.event.GlobalEventChannel
 import io.github.rwpp.api.event.events.DisconnectEvent
 import io.github.rwpp.api.event.events.RoomReturnedEvent
 import io.github.rwpp.api.game.Game
-import io.github.rwpp.api.game.impl.RwppRoomHello
-import io.github.rwpp.api.game.impl.RwppRoomProtocol
 import io.github.rwpp.api.net.*
 import java.io.InputStream
 import java.io.ByteArrayOutputStream
@@ -56,9 +54,9 @@ internal object AoiRoomMaps {
         override fun encode(value: ByteArray) = value
         override fun decode(payload: ByteArray) = payload
     }
-    private val terrainKey = PayloadKey("rwpp:aoi-terrain", 1, PacketDirection.SERVER_TO_CLIENT,
+    internal val terrainKey = PayloadKey("rwpp:aoi-terrain", 1, PacketDirection.SERVER_TO_CLIENT,
         bytesCodec, MapArchive.CHUNK + HEADER_BYTES)
-    private val acknowledgementKey = PayloadKey("rwpp:aoi-terrain-ack", 1, PacketDirection.CLIENT_TO_SERVER,
+    internal val acknowledgementKey = PayloadKey("rwpp:aoi-terrain-ack", 1, PacketDirection.CLIENT_TO_SERVER,
         bytesCodec, HASH_BYTES + 1)
     private data class Terrain(val bytes: ByteArray, val hash: ByteArray)
     private class Pending(val connection: Connection, val bytes: ByteArray, val hash: ByteArray) {
@@ -159,22 +157,12 @@ internal object AoiRoomMaps {
     private fun readyOrOffer(peer: Connection): Boolean {
         val terrain = host ?: return false
         val engine = GameEngine.getInstance()
-        // Match AoiUnitCatalog: relay-forwarded peers are represented by their parent connection,
-        // so a relay room must not be judged by the direct-connection admission map.
-        if (engine == null || !RwppRoomProtocol.eligiblePeer(engine.networkEngine, peer)) {
-            // Same cause as an admission rejection: this peer never reported the current room
-            // protocol version. State the requirement instead of a generic "not ready".
-            engine?.networkEngine?.sendCommandError(
-                AoiText.text("veil.nativeRoom.syncVersionMismatch", RwppRoomHello.VERSION.toString()), peer,
-            )
-            return false
-        }
         if (acknowledgements[peer] == true) return true
         if (acknowledgements[peer] == false) {
             engine?.networkEngine?.sendSystemMessage(AoiText.text("veil.nativeRoom.terrainRejected"))
             return false
         }
-        if (offered[peer] === terrain || !net.supportsPayload(peer, terrainKey)) return false
+        if (offered[peer] === terrain) return false
         offered[peer] = terrain
         GameScope.launch {
             runCatching {

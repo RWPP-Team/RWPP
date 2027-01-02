@@ -51,8 +51,12 @@ internal class AeroDenseSelection {
 
     private data class Region(val from: Int, val until: Int, val clip: Rect?)
 
-    private val horizontalOrder = compareBy<Point> { it.x }.thenBy { it.y }
-    private val verticalOrder = compareBy<Point> { it.y }.thenBy { it.x }
+    // A split never separates equal coordinates. Use the point index as a stable tie breaker.
+    private fun sortKey(value: Float, index: Int): Long {
+        val bits = value.toRawBits()
+        val ordered = if (bits < 0) bits xor Int.MAX_VALUE else bits
+        return (ordered.toLong() shl 32) or index.toLong()
+    }
 
     fun layout(
         marks: List<AeroSelectionMark>, referenceSide: Float, accent: Color,
@@ -73,24 +77,35 @@ internal class AeroDenseSelection {
         val grouped = BooleanArray(marks.size)
         val boxes = ArrayList<AeroDenseSelectionBox>()
         val suffixEdge = FloatArray(points.size)
+        val byX = LongArray(points.size) { sortKey(points[it].x, it) }
+        val byY = LongArray(points.size) { sortKey(points[it].y, it) }
+        val scratch = LongArray(points.size)
+        var sorted = false
         val regions = ArrayDeque<Region>()
         regions.addLast(Region(0, points.size, null))
         while (regions.isNotEmpty()) {
             val (from, until, clip) = regions.removeLast()
-            val first = points[from]
-            var bounds = first.bounds
+            val first = points[byX[from].toInt()]
+            var minX = first.bounds.left
+            var maxX = first.bounds.right
+            var minY = first.bounds.top
+            var maxY = first.bounds.bottom
             var left = first.x
             var right = first.x
             var top = first.y
             var bottom = first.y
             for (index in from + 1 until until) {
-                val point = points[index]
-                bounds = bounds.enclose(point.bounds)
+                val point = points[byX[index].toInt()]
+                minX = minOf(minX, point.bounds.left)
+                maxX = maxOf(maxX, point.bounds.right)
+                minY = minOf(minY, point.bounds.top)
+                maxY = maxOf(maxY, point.bounds.bottom)
                 left = minOf(left, point.x)
                 right = maxOf(right, point.x)
                 top = minOf(top, point.y)
                 bottom = maxOf(bottom, point.y)
             }
+            var bounds = Rect(minX, minY, maxX, maxY)
             if (clip != null) bounds = bounds.intersect(clip)
             val count = until - from
             val required = aeroDenseSelectionRequiredUnits(bounds.width, bounds.height, referenceSide)
@@ -101,7 +116,7 @@ internal class AeroDenseSelection {
                 var color = firstColor
                 var emphasized = false
                 for (index in from until until) {
-                    val point = points[index]
+                    val point = points[byX[index].toInt()]
                     grouped[point.index] = true
                     if (point.mark.color != firstColor) color = accent
                     emphasized = emphasized || point.mark.emphasized
@@ -114,10 +129,15 @@ internal class AeroDenseSelection {
             // of the cut. Prefer a wider gap, with a weight that avoids repeatedly peeling off one unit.
             if (left == right && top == bottom || count < MIN_UNITS * 2) continue
             val horizontal = right.toDouble() - left >= bottom.toDouble() - top
-            points.subList(from, until).sortWith(if (horizontal) horizontalOrder else verticalOrder)
+            if (!sorted) {
+                byX.sort()
+                byY.sort()
+                sorted = true
+            }
+            val axis = if (horizontal) byX else byY
             var nearEdge = Float.POSITIVE_INFINITY
             for (index in until - 1 downTo from) {
-                val footprint = points[index].bounds
+                val footprint = points[axis[index].toInt()].bounds
                 nearEdge = minOf(nearEdge, if (horizontal) footprint.left else footprint.top)
                 suffixEdge[index] = nearEdge
             }
@@ -127,10 +147,11 @@ internal class AeroDenseSelection {
             var separatesFootprints = false
             var farEdge = Float.NEGATIVE_INFINITY
             for (index in from + 1 until until) {
-                val previous = points[index - 1]
+                val previous = points[axis[index - 1].toInt()]
                 farEdge = maxOf(farEdge, if (horizontal) previous.bounds.right else previous.bounds.bottom)
                 val before = if (horizontal) previous.x else previous.y
-                val after = if (horizontal) points[index].x else points[index].y
+                val next = points[axis[index].toInt()]
+                val after = if (horizontal) next.x else next.y
                 if (before >= after) continue
                 val emptyGap = suffixEdge[index].toDouble() - farEdge
                 val separates = emptyGap > 0.0
@@ -145,6 +166,19 @@ internal class AeroDenseSelection {
                 separatesFootprints = separates
             }
             if (split < 0) continue
+            // Stable partition of the other axis keeps both child ranges sorted.
+            // Use the actual split coordinate, not the rounded midpoint of the gap.
+            val other = if (horizontal) byY else byX
+            val pivot = points[axis[split].toInt()]
+            var low = from
+            var high = split
+            for (i in from until until) {
+                val key = other[i]
+                val point = points[key.toInt()]
+                val before = if (horizontal) point.x < pivot.x else point.y < pivot.y
+                scratch[if (before) low++ else high++] = key
+            }
+            scratch.copyInto(other, from, from, until)
             val afterClip = if (horizontal) bounds.copy(left = position) else bounds.copy(top = position)
             val beforeClip = if (horizontal) bounds.copy(right = position) else bounds.copy(bottom = position)
             if (until - split >= MIN_UNITS) regions.addLast(Region(split, until, afterClip))

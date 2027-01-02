@@ -41,6 +41,7 @@ import io.github.rwpp.api.ui.scrollbar.LazyVerticalGridScrollbar
 import io.github.rwpp.generated.Res
 import io.github.rwpp.generated.download
 import io.github.rwpp.net.RcnMapClient
+import io.github.rwpp.net.RcnMapApiException
 import io.github.rwpp.net.RcnMapItem
 import io.github.rwpp.net.downloadRcnMap
 import io.github.rwpp.sound.Sounds
@@ -77,7 +78,6 @@ class ResourceBrowserScreen : Screen {
         var retry by remember { mutableIntStateOf(0) }
         var canLoadMore by remember { mutableStateOf(false) }
         var totalMaps by remember { mutableIntStateOf(0) }
-        var guardToken by remember { mutableStateOf("") }
         var searchError by remember { mutableStateOf<String?>(null) }
         var keyword by remember { mutableStateOf("") }
         var searchInput by remember { mutableStateOf("") }
@@ -117,13 +117,12 @@ class ResourceBrowserScreen : Screen {
             showTransfer = true
             transferJob = scope.launch {
                 try {
-                    net.downloadRcnMap(item, guardToken) { progress = it }
+                    net.downloadRcnMap(item) { progress = it }
                     installed = true
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
-                    downloadError = failure.message?.takeIf(String::isNotBlank)
-                        ?: readI18n("rwpp.browser.transferFailed")
+                    downloadError = resourceBrowserFailureMessage(failure)
                 }
             }
         }
@@ -144,25 +143,15 @@ class ResourceBrowserScreen : Screen {
                     mapType = mapType,
                     playerCount = playerCount,
                 )
-                if (result.guardToken.isNotEmpty()) {
-                    guardToken = result.guardToken
-                }
-                if (result.error.isNotEmpty()) {
-                    searchError = result.error
-                } else {
-                    if (result.total > 0) {
-                        totalMaps = result.total
-                    }
-                    val known = allMaps.mapTo(hashSetOf(), RcnMapItem::stableKey)
-                    val fresh = result.items.filter { known.add(it.stableKey) }
-                    allMaps.addAll(fresh)
-                    canLoadMore = result.hasMore && fresh.isNotEmpty()
-                }
+                totalMaps = result.total
+                val known = allMaps.mapTo(hashSetOf(), RcnMapItem::stableKey)
+                val fresh = result.items.filter { known.add(it.stableKey) }
+                allMaps.addAll(fresh)
+                canLoadMore = result.hasMore && fresh.isNotEmpty()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                searchError = failure.message?.takeIf(String::isNotBlank)
-                    ?: readI18n("rwpp.browser.transferFailed")
+                searchError = resourceBrowserFailureMessage(failure)
             } finally {
                 isLoading = false
             }
@@ -207,8 +196,6 @@ class ResourceBrowserScreen : Screen {
                             fontSize = 12.sp,
                             fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
                         )
 
                         if (downloadError == null) {
@@ -309,8 +296,6 @@ class ResourceBrowserScreen : Screen {
                         text = searchError.orEmpty(),
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.error,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
                     )
                     AeroButton(
                         text = readI18n("rwpp.browser.retrySearch"),
@@ -565,5 +550,16 @@ private fun RcnMapCard(
                 }
             }
         }
+    }
+}
+
+private fun resourceBrowserFailureMessage(failure: Exception): String {
+    val detail = failure.message?.takeIf(String::isNotBlank) ?: readI18n("rwpp.browser.transferFailed")
+    val apiFailure = failure as? RcnMapApiException
+    return when (apiFailure?.statusCode) {
+        401, 403 -> readI18n("rwpp.browser.anonymousUnavailable", detail)
+        429 -> apiFailure.retryAfterSeconds?.let { readI18n("rwpp.browser.rateLimitedRetry", detail, it) }
+            ?: readI18n("rwpp.browser.rateLimited", detail)
+        else -> detail
     }
 }

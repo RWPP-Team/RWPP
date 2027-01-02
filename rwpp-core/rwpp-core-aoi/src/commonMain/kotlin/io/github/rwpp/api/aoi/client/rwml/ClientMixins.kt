@@ -192,6 +192,14 @@ object ClientConnectionMixin {
 @AsmMixin("com/corrodinggames/rts/game/units/Unit")
 object ProtectedConstructionOverlayMixin {
     @JvmStatic
+    @AsmInject(method = "checkDeath()V", cancellable = true, require = 1, allow = 1)
+    fun deferPredictedDeath(callback: CallbackInfo, receiver: Any) {
+        if (!SessionMode.nativeGuest) return
+        val unit = receiver as com.corrodinggames.rts.game.units.Unit
+        if (unit.hp <= 0f && ProtectedNativeRuntime.retainConfirmedUnit(unit)) callback.cancel()
+    }
+
+    @JvmStatic
     @AsmInject(method = "getConstructionProgress()F", cancellable = true, require = 1, allow = 1)
     fun showConstructionProgress(callback: CallbackInfo, receiver: Any) {
         val unit = receiver as com.corrodinggames.rts.game.units.Unit

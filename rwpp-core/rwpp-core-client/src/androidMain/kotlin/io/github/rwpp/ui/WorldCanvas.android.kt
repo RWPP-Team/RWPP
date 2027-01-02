@@ -81,8 +81,9 @@ internal actual fun registerNativeWorldCanvas(
 internal actual fun drawNativeWorldCanvases(engine: GameEngine) = AndroidWorldCanvases.draw(engine)
 
 internal actual fun requestWorldPresentationFrame() = Unit
-internal actual class WorldRangeShaderBinding actual constructor() {
+internal actual class WorldRangeShaderBinding actual constructor(orders: AeroOrderBatch, accent: androidx.compose.ui.graphics.Color) {
     actual fun register(density: Density, frame: () -> WorldVisuals): AutoCloseable = AutoCloseable {}
     actual fun drew(frame: WorldVisuals): Boolean = false
+    actual fun drewOrders(frame: WorldVisuals): Boolean = false
     actual fun drewSimpleEffects(frame: WorldVisuals): Boolean = false
 }
