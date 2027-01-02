@@ -110,8 +110,10 @@ private fun WallpaperLayer(path: String) {
 internal fun rememberWallpaperHidden(): Boolean =
     UI.nativeWorldOwnsSurface || rememberNavigatorHoldsGameScreen() || rememberNavigatorPausesMenuBackground()
 
-internal fun nativeMapOwnsSurface(loopActive: Boolean, mapLoaded: Boolean, path: String?): Boolean {
-    if (!loopActive || !mapLoaded || path.isNullOrBlank()) return false
+internal fun nativeMapOwnsSurface(loopActive: Boolean, mapLoaded: Boolean, path: String?, networkGameStarted: Boolean): Boolean {
+    if (!loopActive || !mapLoaded) return false
+    // MultiplayerBattleroomActivity clears currentMapPath for maps streamed from the host.
+    if (path.isNullOrBlank()) return networkGameStarted
     val normalized = path.replace('\\', '/').trimStart('/').removePrefix("assets/")
     return !normalized.startsWith("maps/menu_background/", ignoreCase = true)
 }

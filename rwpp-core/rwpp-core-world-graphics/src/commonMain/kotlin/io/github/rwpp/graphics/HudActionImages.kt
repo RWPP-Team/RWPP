@@ -11,6 +11,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import com.corrodinggames.rts.game.Team
 import com.corrodinggames.rts.game.units.UnitTypeInterface
 import com.corrodinggames.rts.game.units.actions.SpecialAction
+import com.corrodinggames.rts.game.units.actions.SpecialActionCategory
+import com.corrodinggames.rts.game.units.custom.CustomUnitMetadata
+import com.corrodinggames.rts.game.units.custom.actions.ExtraAction
 import com.corrodinggames.rts.gameFramework.render.BitmapOrTexture
 import com.corrodinggames.rts.game.units.Unit as GameUnit
 
@@ -29,7 +32,7 @@ data class HudIconKey(
     val iconId: Int, val iconVersion: Int, val left: Int, val top: Int,
     val sourceWidth: Int, val sourceHeight: Int, val overlayId: Int, val overlayVersion: Int,
     val overlayLeft: Int, val overlayTop: Int, val overlayWidth: Int, val overlayHeight: Int,
-    val overlayColor: Int,
+    val overlayColor: Int, val conversionEmblem: Boolean = false,
 )
 
 data class HudIconRequest(
@@ -40,8 +43,17 @@ data class HudIconRequest(
 
 fun SpecialAction.hudIconRequest(target: GameUnit): HudIconRequest {
     val shown = getUnitShownInUI(target)
-    val type = shown?.unitTypeInterface ?: unitType
-    val texture = icon ?: type?.buildIcon
+    // Faction selectors often use convertTo and put the emblem on the destination building.
+    // Preserve explicit UI references and leave animated units to the native preview renderer.
+    val conversion = (this as? ExtraAction)?.config?.takeIf {
+        shown == null && it.displayType == SpecialActionCategory.rally &&
+            it.unitShownInUI == null && it.guiBuildUnit == null
+    }?.convertToUnit?.resolvedType
+    val type = shown?.unitTypeInterface ?: unitType ?: conversion
+    val explicit = icon ?: type?.buildIcon
+    val texture = explicit ?: (conversion as? CustomUnitMetadata)?.takeIf {
+        it === type && it.isBuilding && it.total_frames == 1
+    }?.image
     val crop = iconRect
     val left = (crop?.left ?: 0).coerceIn(0, ((texture?.width ?: 1) - 1).coerceAtLeast(0))
     val top = (crop?.top ?: 0).coerceIn(0, ((texture?.height ?: 1) - 1).coerceAtLeast(0))
@@ -61,7 +73,8 @@ fun SpecialAction.hudIconRequest(target: GameUnit): HudIconRequest {
             techLevel, team.color, team.getDisplaySlot(), System.identityHashCode(shown),
             texture?.id ?: -1, texture?.version ?: 0, left, top, width, height,
             overlay?.id ?: -1, overlay?.version ?: 0,
-            overlayLeft, overlayTop, overlayWidth, overlayHeight, buttonColor
+            overlayLeft, overlayTop, overlayWidth, overlayHeight, buttonColor,
+            conversionEmblem = explicit == null && texture != null && overlay == null,
         ), type, shown, team, texture, overlay
     )
 }

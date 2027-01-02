@@ -17,6 +17,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import com.corrodinggames.rts.gameFramework.GameEngine
+import io.github.rwpp.api.ui.host.beginWindowOverlay
+import io.github.rwpp.api.ui.host.endWindowOverlay
 import io.github.rwpp.api.ui.host.withWindowFixedFunctionGlState
 import io.github.rwpp.graphics.DesktopAeroRangeShader
 import io.github.rwpp.graphics.WorldVisuals
@@ -88,7 +90,7 @@ private object DesktopOverlayRenderer {
         val viewWorldRight = cameraX + clipW / scaleX
         val viewWorldBottom = cameraY + maxH / scaleY
 
-        beginWindowQuads(width, height, clipWInt)
+        val srgb = beginWindowQuads(width, height, clipWInt)
         var lastColorKey = Long.MIN_VALUE
         fun setColor(argb: Int, alphaMul: Float) {
             val a = ((argb ushr 24) and 0xFF) / 255f * alphaMul
@@ -171,18 +173,14 @@ private object DesktopOverlayRenderer {
         }
         GL11.glEnd()
 
-        endWindowQuads()
+        endWindowQuads(srgb)
     }
 
-    private fun beginWindowQuads(width: Int, height: Int, clipWInt: Int) {
+    private fun beginWindowQuads(width: Int, height: Int, clipWInt: Int): Boolean {
         GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER, 0)
         GL20.glUseProgram(0)
-        GL11.glPushAttrib(
-            GL11.GL_ENABLE_BIT or GL11.GL_COLOR_BUFFER_BIT or GL11.GL_SCISSOR_BIT or GL11.GL_CURRENT_BIT or GL11.GL_VIEWPORT_BIT
-        )
+        val srgb = beginWindowOverlay()
         GL11.glViewport(0, 0, width, height)
-        GL13.glActiveTexture(GL13.GL_TEXTURE0)
-        GL11.glDisable(GL11.GL_TEXTURE_2D)
         GL11.glDisable(GL11.GL_DEPTH_TEST)
         GL11.glDisable(GL11.GL_STENCIL_TEST)
         GL11.glDisable(GL11.GL_CULL_FACE)
@@ -203,14 +201,15 @@ private object DesktopOverlayRenderer {
         GL11.glMatrixMode(GL11.GL_MODELVIEW)
         GL11.glPushMatrix()
         GL11.glLoadIdentity()
+        return srgb
     }
 
-    private fun endWindowQuads() {
+    private fun endWindowQuads(srgb: Boolean) {
         GL11.glPopMatrix()
         GL11.glMatrixMode(GL11.GL_PROJECTION)
         GL11.glPopMatrix()
         GL11.glMatrixMode(GL11.GL_MODELVIEW)
-        GL11.glPopAttrib()
+        endWindowOverlay(srgb)
         com.corrodinggames.rts.java.JavaCanvas.currentShader = null
         com.corrodinggames.rts.java.JavaCanvas.lastBoundGraphics = null
         org.newdawn.slick.opengl.TextureImpl.unbind()
@@ -225,11 +224,11 @@ private object DesktopOverlayRenderer {
         val width = Display.getWidth()
         val height = Display.getHeight()
         if (!DesktopOrderInstances.prepare(frame, sheet, entry.accent, entry.density.density, width, height)) return false
-        beginWindowQuads(width, height, (engine.gameAreaWidth * (width / frame.width)).toInt().coerceIn(0, width))
+        val srgb = beginWindowQuads(width, height, (engine.gameAreaWidth * (width / frame.width)).toInt().coerceIn(0, width))
         return try {
             DesktopOrderInstances.draw(frame.phase)
         } finally {
-            endWindowQuads()
+            endWindowQuads(srgb)
         }
     }
 
@@ -255,11 +254,11 @@ private object DesktopOverlayRenderer {
         val zoom = frame.zoom
         if (sx <= 0f || sy <= 0f || zoom <= 0f || !sx.isFinite() || !sy.isFinite() || !zoom.isFinite()) return false
         val clip = (engine.gameAreaWidth * sx).toInt().coerceIn(0, width)
-        beginWindowQuads(width, height, clip)
+        val srgb = beginWindowQuads(width, height, clip)
         try {
             if (frame.damageNumbers.isNotEmpty()) DesktopDamageDigits.draw(frame, scale, sx, sy, clip, height)
         } catch (failure: Exception) {
-            endWindowQuads()
+            endWindowQuads(srgb)
             warnHudFailure("damage atlas", failure)
             return false
         }
@@ -304,7 +303,7 @@ private object DesktopOverlayRenderer {
             }
         } finally {
             GL11.glEnd()
-            endWindowQuads()
+            endWindowQuads(srgb)
         }
         return true
     }
@@ -424,7 +423,7 @@ internal object DesktopWorldCanvases : AutoCloseable {
             GL13.glActiveTexture(GL13.GL_TEXTURE0)
             GL11.glDisable(GL11.GL_SCISSOR_TEST)
             GL11.glColorMask(true, true, true, true)
-            GL11.glDisable(32928) // GL_FRAMEBUFFER_SRGB
+            GL11.glDisable(GL30.GL_FRAMEBUFFER_SRGB)
             direct.resetGLAll()
             val canvas = surface!!.canvas
             val checkpoint = canvas.save()

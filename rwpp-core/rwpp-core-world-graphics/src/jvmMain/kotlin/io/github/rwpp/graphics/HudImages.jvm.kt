@@ -189,6 +189,10 @@ internal actual fun renderNextHudIcons() {
     if (iconTarget?.poll() == false) return
     val (request, generation) = ActionImages.takeRequest() ?: return
     try {
+        conversionEmblemImage(request)?.let {
+            ActionImages.publish(request.key, generation, it)
+            return
+        }
         renderIcon({ drawHudIcon(request, it) }) { it.submit(request.key, generation) }
     } catch (failure: Exception) {
         ActionImages.failed(request.key, generation, failure)

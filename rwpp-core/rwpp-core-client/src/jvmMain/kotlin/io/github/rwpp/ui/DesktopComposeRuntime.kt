@@ -237,7 +237,10 @@ internal object DesktopComposeRuntime {
             }
         }
         val nativeWorld = engine?.let {
-            nativeMapOwnsSurface(it.gameLoopActive, it.map?.mapLoaded == true, it.currentMapPath)
+            nativeMapOwnsSurface(
+                it.gameLoopActive, it.map?.mapLoaded == true, it.currentMapPath,
+                networkGameStarted = it.networkEngine?.let { net -> net.networked && net.gameStarted } == true,
+            )
         } ?: false
         val wallpaperChanged = UI.nativeWorldOwnsSurface != nativeWorld
         if (wallpaperChanged) UI.nativeWorldOwnsSurface = nativeWorld

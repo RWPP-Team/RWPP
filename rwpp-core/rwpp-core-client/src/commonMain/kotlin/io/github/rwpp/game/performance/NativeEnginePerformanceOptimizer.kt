@@ -25,6 +25,7 @@ import com.corrodinggames.rts.gameFramework.trigger.TriggerType
 import com.corrodinggames.rts.gameFramework.trigger.UnitDetectElement
 import io.github.rwpp.api.extension.WorldGraphicsBridge
 import io.github.rwpp.graphics.drawScaledMapText
+import io.github.rwpp.graphics.isMultiplayerWorld
 import io.github.rwpp.logic.GameVisualSettings
 import java.lang.reflect.Field
 import java.util.IdentityHashMap
@@ -696,6 +697,8 @@ internal object NativeEnginePerformanceOptimizer {
         val image = imageObj as? InGameImage ?: return false
         if (image.isDisabled) return true
         val engine = GameEngine.getInstance() as? RWGameEngine ?: return false
+        // Vanilla runs the whole pass, including clearing EffectEngine.screenBaseTexture.
+        if (engine.isMultiplayerWorld()) return false
         val dispField = postDisplacementImageField ?: return false
         val dispImage = runCatching { dispField.get(engine) }.getOrNull()
         if (dispImage !== image) return false

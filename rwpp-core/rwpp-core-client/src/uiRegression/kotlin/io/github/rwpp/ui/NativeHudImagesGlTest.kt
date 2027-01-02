@@ -2,6 +2,14 @@ package io.github.rwpp.ui
 
 import android.graphics.Rect
 import com.corrodinggames.rts.game.RWGameEngine
+import com.corrodinggames.rts.game.units.actions.SpecialActionCategory
+import com.corrodinggames.rts.game.units.custom.CustomUnitMetadata
+import com.corrodinggames.rts.game.units.custom.actions.CustomActionConfig
+import com.corrodinggames.rts.game.units.custom.actions.ExtraAction
+import com.corrodinggames.rts.game.units.custom.actions.ExtraActionActionType
+import com.corrodinggames.rts.game.units.land.Tank
+import io.github.rwpp.graphics.hudIconRequest
+import io.github.rwpp.graphics.renderNativeHudIcon
 import com.corrodinggames.rts.gameFramework.GameEngine
 import com.corrodinggames.rts.java.JavaBitmap
 import com.corrodinggames.rts.java.JavaCanvas
@@ -10,6 +18,8 @@ import io.github.rwpp.graphics.HudIconKey
 import io.github.rwpp.graphics.HudIconRequest
 import io.github.rwpp.graphics.releaseNativeHudTarget
 import io.github.rwpp.graphics.withNativeHudCanvas
+import io.github.rwpp.graphics.WorldTextureFrame
+import io.github.rwpp.mixin.graphics.WorldMapTextureFilterMixin
 import org.junit.Assume
 import org.lwjgl.opengl.ContextAttribs
 import org.lwjgl.opengl.Pbuffer
@@ -68,6 +78,82 @@ class NativeHudImagesGlTest {
             image.readPixels(pixels)
             assertEquals(0xffe04020.toInt(), pixels[20 * 96 + 48], "top must remain red after GPU readback")
             assertEquals(0xff2040e0.toInt(), pixels[76 * 96 + 48], "bottom must remain blue after GPU readback")
+            // Compare the native renderer and RWPP redirect using the same two-colour atlas.
+            val tile = texture
+            val paint = com.corrodinggames.rts.gameFramework.render.UniquePaint().apply { setFilterBitmap(false) }
+            val src = Rect(0, 0, 4, 2)
+            val dst = android.graphics.RectF(0f, 0f, 96f, 96f)
+            fun tilePixels(redirect: Boolean): IntArray = synchronized(engine.renderLock) {
+                val result = withNativeHudCanvas { canvas ->
+                    if (redirect) {
+                        WorldTextureFrame.draw(WorldTextureFrame.useSmoothing(requested = true, multiplayer = true)) {
+                            WorldMapTextureFilterMixin.drawMapTile(canvas, tile, src, dst, paint)
+                        }
+                    } else canvas.drawImage(tile, src, dst, paint)
+                }
+                IntArray(96 * 96).also { result.readPixels(it) }
+            }
+            val vanilla = tilePixels(false)
+            assertEquals(0xffe04020.toInt(), vanilla[48 * 96 + 48])
+            assertContentEquals(vanilla, tilePixels(true), "Multiplayer tile edges must match native sampling")
+            val emblem = System.getenv("RWPP_TEST_EMBLEM")?.let { path ->
+                java.io.File(path).inputStream().use {
+                    JavaCanvas.createBitmapFromImageData(JavaCanvas.readImageDataFromStream(it), path)
+                        .also { bitmap -> bitmap.disposePixelData() }
+                }
+            } ?: tile
+            try {
+                val building = (unsafe.allocateInstance(CustomUnitMetadata::class.java) as CustomUnitMetadata).apply {
+                    isBuilding = true
+                    total_frames = 1
+                    this.image = emblem
+                }
+                val config = CustomActionConfig().apply {
+                    aiUse = ExtraActionActionType.upgrade
+                    convertTo = "faction"
+                    convertToUnit = CustomUnitMetadata.createResolvedUnitReference(building)
+                    displayType = SpecialActionCategory.rally
+                }
+                val owner = (unsafe.allocateInstance(Tank::class.java) as Tank).apply {
+                    team = com.corrodinggames.rts.game.Team.blankPlayer
+                }
+                val action = ExtraAction(config, config.convertToUnit)
+                val request = action.hudIconRequest(owner)
+                assertSame(emblem, request.icon)
+                assertSame(emblem, ExtraAction(config, null).hudIconRequest(owner).icon)
+                val rendered = synchronized(engine.renderLock) { renderNativeHudIcon(request) }
+                val output = IntArray(96 * 96)
+                rendered.readPixels(output)
+                assertTrue(output.count { it ushr 24 > 0 } > 500)
+                assertEquals(0, output.first() ushr 24)
+                if (emblem !== tile) {
+                    val png = javax.imageio.ImageIO.read(java.io.File(System.getenv("RWPP_TEST_EMBLEM")))
+                    val center = png.getRGB(png.width / 2, png.height / 2)
+                    val actual = output[48 * 96 + 48]
+                    assertEquals(center ushr 24, actual ushr 24, "Keep the original emblem alpha")
+                    for (shift in listOf(0, 8, 16)) {
+                        val delta = ((center ushr shift) and 255) - ((actual ushr shift) and 255)
+                        assertTrue(kotlin.math.abs(delta) <= 2, "Allow only premultiplication rounding")
+                    }
+                    println("Emblem alpha: ${center ushr 24} -> ${actual ushr 24}")
+                }
+                ActionImages.clear()
+                assertNull(ActionImages.request(request, visible = true))
+                synchronized(engine.renderLock) {
+                    ActionImages.renderPending()
+                    org.lwjgl.opengl.GL11.glFinish()
+                    ActionImages.renderPending()
+                }
+                val cached = IntArray(output.size)
+                assertNotNull(ActionImages.request(request)).readPixels(cached)
+                assertContentEquals(output, cached)
+                building.total_frames = 2
+                assertNull(action.hudIconRequest(owner).icon)
+                config.iconImage = tile
+                assertSame(tile, action.hudIconRequest(owner).icon)
+            } finally {
+                if (emblem !== tile) emblem.disposeBitmap()
+            }
             assertSame(renderer, engine.graphics)
             val key = HudIconKey(JavaBitmap::class.java, "native-readback", 0, 1, 0, 0, 0,
                 texture.id, texture.version, 0, 0, 4, 4, -1, 0, 0, 0, 0, 0, 0)

@@ -17,6 +17,37 @@ import kim.der.relaycn.asm.api.annotation.AsmInject
 import kim.der.relaycn.asm.api.annotation.AsmMixin
 import kim.der.relaycn.asm.api.annotation.CallbackInfo
 import kim.der.relaycn.asm.api.annotation.InjectionPoint
+import kim.der.relaycn.asm.api.annotation.Operation
+import kim.der.relaycn.asm.api.annotation.WrapMethod
+import org.lwjgl.opengl.*
+import org.newdawn.slick.opengl.TextureImpl
+
+/** Lazy team colouring reads back the source once, then caches the coloured GPU copy. */
+@AsmMixin("com/corrodinggames/rts/java/JavaBitmap")
+object NativeTextureReadbackMixin {
+    @WrapMethod(method = "recreateImageDataFromTexture()V", require = 1)
+    fun readSource(original: Operation<Unit>) = withSlickTextureReadback { original.call() }
+}
+
+internal fun <T> withSlickTextureReadback(read: () -> T): T {
+    val active = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE)
+    GL11.glPushClientAttrib(GL11.GL_CLIENT_PIXEL_STORE_BIT)
+    try {
+        GL13.glActiveTexture(GL13.GL_TEXTURE0)
+        // Slick caches the last Texture object independently of the actual GL binding.
+        TextureImpl.unbind()
+        GL15.glBindBuffer(GL21.GL_PIXEL_PACK_BUFFER, 0)
+        GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT, 1)
+        GL11.glPixelStorei(GL11.GL_PACK_ROW_LENGTH, 0)
+        GL11.glPixelStorei(GL11.GL_PACK_SKIP_PIXELS, 0)
+        GL11.glPixelStorei(GL11.GL_PACK_SKIP_ROWS, 0)
+        return read()
+    } finally {
+        TextureImpl.unbind()
+        GL11.glPopClientAttrib()
+        GL13.glActiveTexture(active)
+    }
+}
 
 @AsmMixin("com/corrodinggames/rts/gameFramework/render/BitmapOrTextureLazyColoring")
 object NativeTextureSourceMixin {
